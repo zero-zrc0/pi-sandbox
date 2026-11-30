@@ -15,6 +15,7 @@ import {
   type Decision,
   type FinalCallResult,
   type NodeResult,
+  type Reason,
   type StepCapture,
   type StepState,
   type UnitDecision,
@@ -22,7 +23,9 @@ import {
   type UnitPreparation,
 } from "./contracts";
 import type { PermissionMode } from "../contracts";
+import { isReasonCode } from "./reasons";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
+import type { ChainEffectiveBaseline } from "#approve-core/chain/facts";
 
 /**
  * Chain runtime.
@@ -88,7 +91,7 @@ export interface ChainAuditEntry {
   readonly revisionBefore: number;
   readonly revisionAfter: number;
   readonly outcome: "applied" | "noop" | "fault" | "timeout" | "cancelled";
-  readonly reason?: string;
+  readonly reason?: Reason;
 }
 
 /**
@@ -114,7 +117,7 @@ export interface ChainUnitChange {
   readonly revision: number;
   readonly decision: CallDecision;
   readonly askFor?: "allow" | "escalate";
-  readonly reason: string;
+  readonly reason?: string | Reason;
 }
 
 export interface ChainReviewChange {
@@ -123,7 +126,7 @@ export interface ChainReviewChange {
   readonly nodeId: string;
   readonly revision: number;
   readonly decision: "approve" | "deny";
-  readonly reason: string;
+  readonly reason?: Reason;
 }
 
 export interface NodeHost {
@@ -155,7 +158,7 @@ export interface NodeRunRecord {
 
 export interface ChainFault {
   readonly nodeId: string;
-  readonly reason: string;
+  readonly reason: Reason;
 }
 
 export interface HumanRequest {
@@ -163,39 +166,42 @@ export interface HumanRequest {
   readonly call: CallState;
   readonly summary: CallSummary;
   readonly state: StepState;
+  readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
+  readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
   readonly mode?: PermissionMode;
   readonly signal: AbortSignal;
 }
 
 export interface HumanResponse {
   readonly decision: "approve" | "deny" | "cancel";
-  readonly reason: string;
+  readonly reason?: Reason;
 }
 
 export type HumanApprover = (
   request: HumanRequest,
 ) => HumanResponse | Promise<HumanResponse>;
 
-/**
- * One call as the session memory sees it. A matching memory result is stored as
- * a separate review outcome for pending units and never rewrites their rule
- * verdicts.
- */
+/** Per-call input shared by session review and the host-derived baseline. */
 export interface SessionReviewRequest {
   readonly toolCallId: string;
   readonly toolName: string;
+  readonly parentToolCallId?: string;
   readonly arguments: Readonly<Record<string, unknown>>;
 }
 
 export interface SessionReviewDecision {
-  readonly decision: "approve" | "deny";
-  readonly reason: string;
+  /** A remembered review resolves eligible asks without changing rule verdicts. */
+  readonly decision?: "approve" | "deny";
+  readonly reason?: Reason;
+  /** Host-computed file reach and restrictions for the effective mode. */
+  readonly effectiveBaseline?: ChainEffectiveBaseline;
 }
 
 /**
- * The host's session memory. Returning `undefined` means "the memory has no
- * opinion", which is the normal case; the port must never throw, because a
- * memory failure must not decide a call.
+ * The host's per-call session input. Returning `undefined` means there is
+ * neither a matching review nor a baseline. A memory failure must not decide a
+ * call; when a baseline cannot be computed, the host must provide an empty
+ * baseline so known file access remains fail closed.
  */
 export type SessionReviewPort = (
   request: SessionReviewRequest,
@@ -206,7 +212,7 @@ type HumanOutcome =
   | { readonly kind: "cancelled" }
   | { readonly kind: "deadline" };
 
-export type ChainRunStatus = "completed" | "needs-human" | "cancelled" | "deadline";
+export type ChainRunStatus = "completed" | "pending" | "cancelled" | "deadline";
 
 export type OrderChainNodesResult =
   | { readonly ok: true; readonly nodes: readonly NodeBinding[] }
@@ -370,6 +376,13 @@ function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
 }
 
+function boundedReason(code: Reason["code"], detail: string): Reason {
+  const clipped = detail.length > MAX_REASON_LENGTH
+    ? `${detail.slice(0, MAX_REASON_LENGTH - 3)}...`
+    : detail;
+  return { code, detail: clipped };
+}
+
 /**
  * Map one adopted batch onto the audit unit changes: the applied
  * decisions of the batch plus the revision it produced. Nothing is read back
@@ -387,7 +400,7 @@ function unitChanges(
     revision,
     decision: decision.decision,
     ...(decision.askFor === undefined ? {} : { askFor: decision.askFor }),
-    reason: decision.reason,
+    ...(decision.reason === undefined ? {} : { reason: decision.reason }),
   }));
 }
 
@@ -402,7 +415,7 @@ function reviewChanges(
     nodeId,
     revision,
     decision: review.decision,
-    reason: review.reason,
+    ...(review.reason === undefined ? {} : { reason: review.reason }),
   }));
 }
 
@@ -463,7 +476,7 @@ function faultAskBatches(decisions: readonly UnitDecision[]): UnitDecision[][] {
  */
 function applyFaultAsk(
   state: StepState,
-  reason: string,
+  reason: Reason,
 ):
   | {
       readonly ok: true;
@@ -477,7 +490,7 @@ function applyFaultAsk(
       toolCallId: call.toolCallId,
       unitId: unit.unitId,
       decision: call.hostExecutionRequest === undefined ? "ask" as const : "deny" as const,
-      reason: reason.slice(0, MAX_REASON_LENGTH),
+      reason,
     })));
   if (decisions.length === 0) return { ok: true, state, changes: [] };
 
@@ -499,12 +512,23 @@ function applyFaultAsk(
 function validHumanResponse(value: unknown): HumanResponse | null {
   if (!value || typeof value !== "object") return null;
   const decision = (value as { decision?: unknown }).decision;
-  const reason = (value as { reason?: unknown }).reason;
+  const candidate = (value as { reason?: unknown }).reason;
   if (decision !== "approve" && decision !== "deny" && decision !== "cancel") {
     return null;
   }
-  if (!nonEmptyString(reason) || reason.length > MAX_REASON_LENGTH) return null;
-  return { decision, reason };
+  if (candidate === undefined) return { decision };
+  if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) return null;
+  const reason = candidate as Record<string, unknown>;
+  if (!isReasonCode(reason.code) || (reason.detail !== undefined && typeof reason.detail !== "string")) {
+    return null;
+  }
+  return {
+    decision,
+    reason: {
+      code: reason.code,
+      ...(reason.detail === undefined ? {} : { detail: reason.detail }),
+    },
+  };
 }
 
 /**
@@ -528,7 +552,6 @@ function applyHumanResponse(
     const mapped = mapCallReview(state, HUMAN_NODE, {
       toolCallId,
       decision: "approve",
-      reason: response.reason,
     });
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     const applied = applyNodeResult(state, mapped.submission);
@@ -554,7 +577,7 @@ function applyHumanResponse(
           toolCallId,
           unitId: unit.unitId,
           decision: "deny" as const,
-          reason: response.reason,
+          reason: response.reason ?? { code: "HUMAN_DENIED" },
         })),
     },
   });
@@ -742,7 +765,7 @@ export async function runStepChain(
     }
 
     const revisionBefore = state.revision;
-    let faultReason: string | null = null;
+    let faultDetail: string | null = null;
     const bindingTimeout = Number.isSafeInteger(binding.timeoutMs) && binding.timeoutMs! > 0
       ? binding.timeoutMs! : nodeTimeoutMs;
     const remaining = deadlineAt === null
@@ -841,7 +864,7 @@ export async function runStepChain(
         notifyObserver(() => host.log({ kind: "node", ...run }));
         continue;
       }
-      faultReason = applied.reason;
+      faultDetail = applied.reason;
     } catch (error) {
       if (signal.aborted) {
         // The started node ended without a decision because the run
@@ -876,7 +899,7 @@ export async function runStepChain(
           revisionBefore,
           revisionAfter: revisionBefore,
           outcome: "timeout",
-          reason: "deadline",
+          reason: { code: "APPROVAL_TIMEOUT", detail: "approval deadline reached" },
         }));
         return {
           ok: true,
@@ -890,18 +913,19 @@ export async function runStepChain(
           status: "deadline",
         };
       }
-      faultReason = error instanceof Error && error.message === "timeout"
-        ? "timeout"
-        : error instanceof Error
-          ? `threw: ${error.message}`
-          : "threw";
+      faultDetail = error instanceof Error ? error.message : String(error);
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", onOuterAbort);
     }
 
+    const timedOut = faultDetail === "timeout";
+    const faultReason = boundedReason(
+      timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_ERROR",
+      `${binding.node.id}: ${faultDetail ?? "unknown failure"}`,
+    );
     faults.push({ nodeId: binding.node.id, reason: faultReason });
-    const fallback = applyFaultAsk(state, `node-fault: ${faultReason}`);
+    const fallback = applyFaultAsk(state, faultReason);
     if (!fallback.ok) {
       return {
         ok: false,
@@ -930,7 +954,7 @@ export async function runStepChain(
     notifyObserver(() => host.log({
       kind: "node",
       ...run,
-      outcome: faultReason === "timeout" ? "timeout" : "fault",
+      outcome: timedOut ? "timeout" : "fault",
       reason: faultReason,
     }));
     break;
@@ -987,7 +1011,7 @@ export async function runStepChain(
       if (!call) {
         return {
           kind: "response",
-          response: { decision: "deny", reason: "unknown-tool-call-id" },
+          response: { decision: "deny", reason: { code: "HOST_CHECK_FAILED", detail: "unknown-tool-call-id" } },
         };
       }
 
@@ -1015,6 +1039,8 @@ export async function runStepChain(
         call,
         summary: pendingSummary,
         state,
+        ...(bashPrograms === undefined ? {} : { bashPrograms }),
+        ...(powershellPrograms === undefined ? {} : { powershellPrograms }),
         ...(input.mode === undefined ? {} : { mode: input.mode }),
         signal: humanController.signal,
       });
@@ -1027,7 +1053,7 @@ export async function runStepChain(
       } catch {
         if (signal.aborted) return { kind: "cancelled" };
         if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
-        raw = { decision: "deny", reason: "human adapter failed" };
+        raw = { decision: "deny", reason: { code: "APPROVAL_ERROR", detail: "human adapter failed" } };
       } finally {
         if (humanTimer !== null) clearTimeout(humanTimer);
         signal.removeEventListener("abort", onHumanAbort);
@@ -1039,7 +1065,7 @@ export async function runStepChain(
         kind: "response",
         response: validHumanResponse(raw) ?? {
           decision: "deny",
-          reason: "invalid human response",
+          reason: { code: "APPROVAL_ERROR", detail: "invalid human response" },
         },
       };
     };
@@ -1068,7 +1094,10 @@ export async function runStepChain(
         outcome.response,
       );
       if (!applied.ok) {
-        faults.push({ nodeId: HUMAN_NODE.id, reason: applied.reason });
+        faults.push({
+          nodeId: HUMAN_NODE.id,
+          reason: boundedReason("APPROVAL_ERROR", applied.reason),
+        });
         break;
       }
       state = applied.state;
@@ -1111,6 +1140,6 @@ export async function runStepChain(
     pendingToolCallIds,
     runs,
     faults,
-    status: pendingToolCallIds.length > 0 ? "needs-human" : "completed",
+    status: pendingToolCallIds.length > 0 ? "pending" : "completed",
   };
 }

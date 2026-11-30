@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ExecutionOperation, ExecutionRequest } from "#sandbox/types";
+import type { ExecutionOperation, SandboxExecutionRequest } from "#sandbox/types";
 
 const seatbelt = vi.hoisted(() => ({
   buildSeatbeltProfile: vi.fn(() => ({ ok: true as const, profile: "test-profile" })),
@@ -22,7 +22,7 @@ afterEach(() => {
   seatbelt.probeMacOSSeatbelt.mockClear();
 });
 
-function makeRequest(operation: ExecutionOperation, workingDirectory?: string): ExecutionRequest {
+function makeRequest(operation: ExecutionOperation, workingDirectory?: string): SandboxExecutionRequest {
   const cwd = workingDirectory ?? mkdtempSync(join(tmpdir(), "pi-sandbox-macos-direct-"));
   if (!roots.includes(cwd)) roots.push(cwd);
   return {

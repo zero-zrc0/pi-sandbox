@@ -7,9 +7,9 @@ describe("formatPiSandboxError", () => {
       .toBe("permission:protected-control-path: C:\\x\\.git\\config");
   });
 
-  it("strips the legacy marker but keeps the detail", () => {
+  it("does not parse or strip legacy markers", () => {
     expect(formatPiSandboxError("[pi-sandbox-error] : sandbox-bypass:protected-target: C:\\x"))
-      .toBe("sandbox-bypass:protected-target: C:\\x");
+      .toBe("[pi-sandbox-error] : sandbox-bypass:protected-target: C:\\x");
   });
 
   it("normalizes Error values and empty text", () => {

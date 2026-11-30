@@ -10,15 +10,15 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createHostSandboxToolDefinition,
   EMPTY_TOOL_PARAMETERS,
   resolveSandboxToolSpecs,
   runSandboxToolOnHost,
   SANDBOX_TOOL_TIMEOUT_MS,
   sandboxToolStateDirectory,
 } from "#sandbox/sandbox-tools";
-import type { ScopedToolRule } from "#approve-core/policy/tool-rules";
 
 const worker = fileURLToPath(new URL("../../src/sandbox/sandbox-tool-worker.mjs", import.meta.url));
 
@@ -41,27 +41,22 @@ function writeModule(root: string, name: string, source: string): string {
   return file;
 }
 
-/** Declare one sandbox rule in the project scope. */
-function sandboxRule(
+/** Declare one sandbox tool in a configuration scope. */
+function sandboxTool(
   name: string,
-  sandbox: Record<string, unknown>,
-  extra: Record<string, unknown> = {},
-): ScopedToolRule {
+  declaration: Record<string, unknown>,
+  scope: "global" | "project" = "project",
+) {
   return {
-    scope: "project",
-    rule: {
-      id: `allow-${name}`,
-      match: { tool: name },
-      decision: "allow",
-      sandbox,
-      ...extra,
-    } as ScopedToolRule["rule"],
+    scope,
+    name,
+    ...declaration,
   };
 }
 
-function snapshotOf(root: string, rules: readonly ScopedToolRule[]) {
+function snapshotOf(root: string, sandboxTools: readonly unknown[]) {
   return {
-    toolRules: rules,
+    sandboxTools,
     cwd: join(root, "project"),
     paths: {
       projectConfigDir: join(root, "project"),
@@ -98,7 +93,7 @@ describe("sandbox tool declarations (§6.1)", () => {
     writeModule(root, "tool.mjs", "export async function execute() { return { content: [] }; }\n");
     const cwd = join(root, "project");
     const result = resolveSandboxToolSpecs(snapshotOf(root, [
-      sandboxRule("local_tool", { path: "./tool.mjs", description: "a declared tool" }),
+      sandboxTool("local_tool", { path: "./tool.mjs", description: "a declared tool" }),
     ]), cwd);
 
     expect(result.diagnostics).toEqual([]);
@@ -120,7 +115,7 @@ describe("sandbox tool declarations (§6.1)", () => {
     writeModule(root, "tool.mjs", "export async function execute() { return { content: [] }; }\n");
     const parameters = { type: "object", properties: { path: { type: "string" } }, additionalProperties: false };
     const spec = resolveSandboxToolSpecs(snapshotOf(root, [
-      sandboxRule("declared_tool", { path: "./tool.mjs", parameters, config: { maxLines: 200 } }),
+      sandboxTool("declared_tool", { path: "./tool.mjs", parameters, config: { maxLines: 200 } }),
     ]), join(root, "project")).specs[0];
 
     expect(spec?.parameters).toEqual(parameters);
@@ -131,10 +126,10 @@ describe("sandbox tool declarations (§6.1)", () => {
     const root = workspace();
     writeModule(root, "tool.mjs", "export async function execute() { return { content: [] }; }\n");
     const result = resolveSandboxToolSpecs(snapshotOf(root, [
-      sandboxRule("missing_tool", { path: "./absent.mjs" }),
-      sandboxRule("wild_*", { path: "./tool.mjs" }),
-      sandboxRule("tool_one", { path: "./tool.mjs" }),
-      sandboxRule("tool_one", { path: "./tool.mjs" }),
+      sandboxTool("missing_tool", { path: "./absent.mjs" }),
+      sandboxTool("wild_*", { path: "./tool.mjs" }),
+      sandboxTool("tool_one", { path: "./tool.mjs" }),
+      sandboxTool("tool_one", { path: "./absent.mjs" }, "global"),
     ]), join(root, "project"));
 
     expect(result.specs.map((spec) => spec.name)).toEqual(["tool_one"]);
@@ -144,12 +139,15 @@ describe("sandbox tool declarations (§6.1)", () => {
     ]);
   });
 
-  it("ignores rules that do not declare a sandbox module", () => {
+  it("keeps the first scoped declaration when a name is repeated", () => {
     const root = workspace();
+    writeModule(root, "tool.mjs", "export async function execute() { return { content: [] }; }\n");
     const result = resolveSandboxToolSpecs(snapshotOf(root, [
-      { scope: "global", rule: { id: "plain", match: { tool: "bash" }, decision: "allow" } },
+      sandboxTool("same_tool", { path: "./tool.mjs" }, "project"),
+      sandboxTool("same_tool", { path: "./missing.mjs" }, "global"),
     ]), join(root, "project"));
-    expect(result.specs).toEqual([]);
+    expect(result.specs.map((spec) => [spec.name, spec.scope])).toEqual([["same_tool", "project"]]);
+    expect(result.diagnostics).toEqual([]);
   });
 });
 
@@ -169,8 +167,7 @@ describe("sandbox tool worker protocol (§6.1, §6.3, §6.4)", () => {
     const root = workspace();
     const file = writeModule(root, "tool.mjs", "export const nothing = 1;\n");
     const result = await runWorker({ name: "no_exec", modulePath: file, arguments: {} }, root);
-    expect(String(result.error)).toContain("sandbox-tool-not-loadable: no_exec");
-    expect(String(result.error)).toContain("does not export execute()");
+    expect(result.error).toMatchObject({ code: "HOST_EXECUTION_UNAVAILABLE", detail: expect.any(String) });
   });
 
   it("reports a failing probe as not loadable", async () => {
@@ -180,15 +177,24 @@ describe("sandbox tool worker protocol (§6.1, §6.3, §6.4)", () => {
       export async function execute() { return { content: [] }; }
     `);
     const result = await runWorker({ name: "probe_fail", modulePath: file, arguments: {} }, root);
-    expect(String(result.error)).toBe("sandbox-tool-not-loadable: probe_fail: mechanism missing");
+    expect(result.error).toMatchObject({ code: "HOST_EXECUTION_UNAVAILABLE", detail: "mechanism missing" });
   });
 
   it("reports a module that cannot be imported as not loadable", async () => {
     const root = workspace();
     const file = writeModule(root, "tool.mjs", "export async function execute() { return { content: [] }; }\n");
     const result = await runWorker({ name: "absent", modulePath: join(root, "project", "absent.mjs") }, root);
-    expect(String(result.error)).toContain("sandbox-tool-not-loadable: absent");
-    expect(String(result.error)).toContain("absent.mjs");
+    expect(result.error).toMatchObject({ code: "HOST_EXECUTION_UNAVAILABLE", detail: expect.stringContaining("absent.mjs") });
+  });
+
+  it("reports an invalid module result as a host check failure", async () => {
+    const root = workspace();
+    const file = writeModule(root, "tool.mjs", "export async function execute() { return { content: 'invalid' }; }\n");
+    const result = await runWorker({ name: "invalid_result", modulePath: file, arguments: {} }, root);
+    expect(result.error).toMatchObject({
+      code: "HOST_CHECK_FAILED",
+      detail: "execute() must return { content: [...] }",
+    });
   });
 
   it("returns a thrown execute error as a readable result", async () => {
@@ -234,7 +240,7 @@ describe("host execution path (full-access)", () => {
       }
     `);
     const spec = resolveSandboxToolSpecs(snapshotOf(root, [
-      sandboxRule("host_tool", { path: "./tool.mjs" }),
+      sandboxTool("host_tool", { path: "./tool.mjs" }),
     ]), join(root, "project")).specs[0]!;
 
     const result = await runSandboxToolOnHost(spec, { value: 7 }, { cwd: join(root, "project") });
@@ -246,14 +252,42 @@ describe("host execution path (full-access)", () => {
     writeModule(root, "no-exec.mjs", "export const value = 1;\n");
     writeModule(root, "probe.mjs", "export async function probe() { throw new Error('nope'); }\nexport async function execute() { return { content: [] }; }\n");
     const specs = resolveSandboxToolSpecs(snapshotOf(root, [
-      sandboxRule("no_exec", { path: "./no-exec.mjs" }),
-      sandboxRule("probe_fail", { path: "./probe.mjs" }),
+      sandboxTool("no_exec", { path: "./no-exec.mjs" }),
+      sandboxTool("probe_fail", { path: "./probe.mjs" }),
     ]), join(root, "project")).specs;
 
     await expect(runSandboxToolOnHost(specs[0]!, {}, { cwd: join(root, "project") }))
-      .rejects.toThrow("sandbox-tool-not-loadable: no_exec");
+      .rejects.toMatchObject({ code: "HOST_EXECUTION_UNAVAILABLE", detail: expect.stringContaining("execute") });
     await expect(runSandboxToolOnHost(specs[1]!, {}, { cwd: join(root, "project") }))
-      .rejects.toThrow("sandbox-tool-not-loadable: probe_fail: nope");
+      .rejects.toMatchObject({ code: "HOST_EXECUTION_UNAVAILABLE", detail: "nope" });
+  });
+
+  it("keeps module probe details in the audit callback while returning a fixed sentence", async () => {
+    const root = workspace();
+    writeModule(root, "probe.mjs", "export async function probe() { throw new Error('probe failed'); }\nexport async function execute() { return { content: [] }; }\n");
+    const spec = resolveSandboxToolSpecs(snapshotOf(root, [
+      sandboxTool("probe_fail", { path: "./probe.mjs" }),
+    ]), join(root, "project")).specs[0]!;
+    const onFailure = vi.fn(() => "Host execution is not available for this call.");
+    const definition = createHostSandboxToolDefinition(spec, { onFailure });
+
+    await expect(definition.execute("probe-call", {}, undefined, undefined, { cwd: join(root, "project") } as never))
+      .rejects.toThrow("Host execution is not available for this call.");
+    expect(onFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "HOST_EXECUTION_UNAVAILABLE", detail: "probe failed" }),
+      expect.objectContaining({ cwd: join(root, "project") }),
+    );
+  });
+
+  it("renders invalid tool output as a fixed host check failure", async () => {
+    const root = workspace();
+    writeModule(root, "invalid.mjs", "export async function execute() { return { content: 'invalid' }; }\n");
+    const spec = resolveSandboxToolSpecs(snapshotOf(root, [
+      sandboxTool("invalid_result", { path: "./invalid.mjs" }),
+    ]), join(root, "project")).specs[0]!;
+
+    await expect(runSandboxToolOnHost(spec, {}, { cwd: join(root, "project") }))
+      .rejects.toMatchObject({ code: "HOST_CHECK_FAILED", detail: "execute() must return { content: [...] }" });
   });
 });
 

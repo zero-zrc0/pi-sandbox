@@ -1,0 +1,25 @@
+import { expect, it, vi } from "vitest";
+import { classifyCustomJudge } from "#approve-core/nodes/decision-approver/custom";
+
+it("sends the selected model to a newly added classifier endpoint", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ answers: {} })));
+  const profile = {
+    kind: "custom" as const,
+    url: "https://classifier.example/decisions?revision=1%2F2",
+    modelId: "decision-model",
+    apiKey: "test-key",
+    sendModel: true,
+    timeoutMs: 5000,
+    contextBudgetTokens: 1000,
+    allowConfidenceThreshold: 0.9,
+    denyConfidenceThreshold: 0.8,
+  };
+  await classifyCustomJudge(profile, { state: { test: true }, questions: {} }, { fetch });
+  expect(fetch.mock.calls[0]?.[0]).toBe("https://classifier.example/decisions?revision=1%2F2");
+  expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ model: "decision-model", state: { test: true }, questions: {} });
+  expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ authorization: "Bearer test-key" });
+
+  const { sendModel: _sendModel, ...legacyProfile } = profile;
+  await classifyCustomJudge(legacyProfile, { state: { test: true }, questions: {} }, { fetch });
+  expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ state: { test: true }, questions: {} });
+});

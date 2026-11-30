@@ -10,13 +10,11 @@
  * boundary (§2.1) and the P2 user-handler contract are exercised through the
  * public entry point only.
  *
- * Reasons are asserted by their machine-readable prefix (`mode:` / `rules:` /
- * `risk:` / `sensitive:` / `fallback:` / `chain:`), because the audit trail and
- * the resolver read that namespace, not prose. A user handler owns its own
- * reason namespace, so cases that end in a user-controlled verdict assert the
- * built-in step that stated the opinion instead.
+ * Reasons are asserted by their approved code. Details remain in audit state
+ * and do not become part of model or human text.
  */
 import { describe, expect, it, vi } from "vitest";
+import type { ReasonCode } from "#approve-core/reasons";
 import type {
   ChainCallFacts,
   ChainChannel,
@@ -31,6 +29,10 @@ import { isResolverEligible, NO_VERDICT, type PermissionMode } from "#approve-co
 import type { DangerHit } from "#approve-core/risk/danger";
 
 const CALL_ID = "call-1";
+
+function expectReasonCode(value: { readonly reason?: { readonly code: ReasonCode } }, code: ReasonCode): void {
+  expect(value.reason?.code).toBe(code);
+}
 
 /** One unit's frozen facts; `access: []` means "nothing proven", not "read". */
 function unit(overrides: Partial<ChainUnitFacts> = {}): ChainUnitFacts {
@@ -49,7 +51,7 @@ function call(
       ? {}
       : { hostExecutionRequest: {
         reason: hostExecutionReason,
-        elevation: { tier: "host", scope: [{ path: "/outside/target", access: "write" }] },
+        elevation: { tier: "host" },
       } }),
   };
 }
@@ -70,7 +72,7 @@ function danger(
   detail: string,
   unitIds: readonly string[] = [`${CALL_ID}:u0`],
 ): DangerHit {
-  return { kind, action, reason: `risk:${kind}:${detail}`, unitIds };
+  return { kind, action, reason: detail, unitIds };
 }
 
 function rule(
@@ -143,11 +145,7 @@ describe("v4 §5.1 — full-access `tar ... && curl ...` exfiltration", () => {
 
     expect(result.fault).toBeUndefined();
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe(
-      "risk:exfiltration:blocked:archive-upload",
-    );
-    expect(result.verdict.reason).toMatch(/^risk:/);
-    expect(result.verdict.reason).not.toContain("request_tool_elevation");
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(false);
     // Both halves are denied, and full-access never widened either link.
@@ -162,7 +160,7 @@ describe("v4 §5.1 — full-access `tar ... && curl ...` exfiltration", () => {
   it("preserves an exfiltration deny on the elevation channel", async () => {
     const result = await decide([tarUnit, curlUnit], { mode: "full-access", channel: "elevation" });
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe("risk:exfiltration:blocked:archive-upload");
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.units.map(entry => entry.verdict.state)).toEqual(["deny", "deny"]);
   });
 });
@@ -179,11 +177,7 @@ describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () =
     const result = await decideUnit(bulkDelete("deny"), { mode: "full-access" });
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe(
-      "risk:workspace-bulk-delete:blocked:recursive-delete",
-    );
-    expect(result.verdict.reason).toMatch(/^risk:/);
-    expect(result.verdict.reason).not.toContain("request_tool_elevation");
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.units[0].steps.at(-1)?.handlerId).toBe("builtin/danger-intent");
   });
 
@@ -194,16 +188,13 @@ describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () =
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe(
-      "risk:workspace-bulk-delete:needs-confirmation:recursive-delete",
-    );
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.verdict.source).toBe("builtin/danger-intent");
   });
 
   it("keeps that escalation ask through a later user grant", async () => {
     const allowAll = handler("user/allow-all", 200, "grant", () => ({
       action: "allow",
-      reason: "user:allow-all",
     }));
     const result = await decideUnit(bulkDelete("ask"), {
       mode: "full-access",
@@ -213,13 +204,11 @@ describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () =
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
-    expect(result.verdict.reason).toBe(
-      "risk:workspace-bulk-delete:needs-confirmation:recursive-delete",
-    );
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     // The grant did state its allow; the algebra refused to lift the ask.
     expect(
       result.units[0].steps.find((step) => step.handlerId === "user/allow-all")?.result,
-    ).toEqual({ action: "allow", reason: "user:allow-all" });
+    ).toEqual({ action: "allow" });
   });
 
   it("cannot be widened by an allow rule even in full-access", async () => {
@@ -231,7 +220,7 @@ describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () =
     const result = await decideUnit(target, { mode: "full-access" });
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toMatch(/^risk:exfiltration:blocked:archive-upload/);
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     // full-access + the allow rule are both opinions; the deny is a decision.
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual([
       ...defaultStepIds.slice(0, 4),
@@ -244,8 +233,7 @@ describe("v4 §5.3 — default-mode `ls`", () => {
     const result = await decideUnit(unit({ access: [{ kind: "read", path: "." }] }));
 
     expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.reason).toBe("mode:default:workspace-read-allow");
-    expect(result.verdict.reason).toMatch(/^mode:/);
+    expect(result.verdict.reason).toBeUndefined();
     expect(result.verdict.source).toBe("builtin/mode-base");
     expect(isResolverEligible(result.verdict)).toBe(false);
     // Every later link passes; the fallback has nothing to turn into an ask.
@@ -262,8 +250,7 @@ describe("explicit rules end to end", () => {
     const result = await decideUnit(unit({ access: [{ kind: "read" }], rule: pushRule }));
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.reason).toBe("rules:global:ask:git push*");
-    expect(result.verdict.reason).toMatch(/^rules:/);
+    expectReasonCode(result.verdict, "RULE_DENIED");
     expect(result.verdict.source).toBe("builtin/explicit-rules-restrict");
     expect(result.verdict.askFor).toBeUndefined();
     expect(result.verdict.locked).toBe(false);
@@ -273,7 +260,7 @@ describe("explicit rules end to end", () => {
   it("keeps an explicit ask when a later user grant allows", async () => {
     const grantPush = handler("user/grant-git-push", 200, "grant", (context) =>
       context.unit.rule?.decision === "ask"
-        ? { action: "allow", reason: "user:grant-git-push" }
+        ? { action: "allow" }
         : { action: "pass" },
     );
     const result = await decideUnit(unit({ access: [{ kind: "read" }], rule: pushRule }), {
@@ -288,15 +275,15 @@ describe("explicit rules end to end", () => {
       result.units[0].steps.find(
         (step) => step.handlerId === "builtin/explicit-rules-restrict",
       )?.result,
-    ).toEqual({ action: "ask", reason: "rules:global:ask:git push*" });
+    ).toMatchObject({ action: "ask", reason: { code: "RULE_DENIED" } });
     expect(
       result.units[0].steps.find((step) => step.handlerId === "user/grant-git-push")
         ?.result,
-    ).toEqual({ action: "allow", reason: "user:grant-git-push" });
+    ).toEqual({ action: "allow" });
   });
 
   it("deny short-circuits before a later user grant can run", async () => {
-    const lateGrant = vi.fn(() => ({ action: "allow" as const, reason: "user:late" }));
+    const lateGrant = vi.fn(() => ({ action: "allow" as const }));
     const result = await decideUnit(
       unit({ access: [{ kind: "read" }], rule: rule("deny", "git push*") }),
       {
@@ -308,8 +295,7 @@ describe("explicit rules end to end", () => {
     );
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe("rules:global:deny:git push*");
-    expect(result.verdict.reason).toMatch(/^rules:/);
+    expectReasonCode(result.verdict, "RULE_DENIED");
     expect(result.verdict.source).toBe("builtin/explicit-rules-restrict");
     expect(lateGrant).not.toHaveBeenCalled();
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual([
@@ -325,7 +311,7 @@ describe("explicit rules end to end", () => {
     );
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe("rules:global:deny:git push*");
+    expectReasonCode(result.verdict, "RULE_DENIED");
     expect(result.verdict.askFor).toBeUndefined();
   });
 
@@ -335,13 +321,12 @@ describe("explicit rules end to end", () => {
     );
 
     expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.reason).toBe("rules:global:allow:npm run build*");
-    expect(result.verdict.reason).toMatch(/^rules:/);
+    expect(result.verdict.reason).toBeUndefined();
     expect(result.verdict.source).toBe("builtin/explicit-rules-grant");
     // The mode recorded unknown; the explicit allow resolves that unknown.
     expect(result.units[0].steps[0].result).toEqual({
       action: "unknown",
-      reason: "mode:default:effect-unproven",
+      reason: { code: "UNKNOWN_DENIED", detail: "the effect could not be proven" },
     });
     expect(result.units[0].steps.at(-1)?.handlerId).toBe("builtin/fallback");
     expect(result.units[0].steps.at(-1)?.result).toEqual({ action: "pass" });
@@ -355,13 +340,13 @@ describe("explicit rules end to end", () => {
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe("mode:default:external-write-needs-approval");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
     // The grant stated its allow, but the escalation ask stayed in place.
     expect(
       result.units[0].steps.find(
         (step) => step.handlerId === "builtin/explicit-rules-grant",
       )?.result,
-    ).toEqual({ action: "allow", reason: "rules:global:allow:*" });
+    ).toEqual({ action: "allow" });
   });
 });
 
@@ -377,8 +362,7 @@ describe("sensitive paths end to end", () => {
     );
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe(`sensitive:dotenv:write:${dotenv}`);
-    expect(result.verdict.reason).toMatch(/^sensitive:/);
+    expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
     expect(result.verdict.source).toBe("builtin/sensitive-paths");
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual([
       ...defaultStepIds.slice(0, 5),
@@ -394,7 +378,7 @@ describe("sensitive paths end to end", () => {
     );
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe(`sensitive:dotenv:delete:${dotenv}`);
+    expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
   });
 
   it("denies an upload of .env (upload is a write, not a read)", async () => {
@@ -406,8 +390,7 @@ describe("sensitive paths end to end", () => {
     );
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe(`sensitive:dotenv:upload:${dotenv}`);
-    expect(result.verdict.reason).toMatch(/^sensitive:/);
+    expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
   });
 
   it("only asks for a read of .env, and the resolver may approve it", async () => {
@@ -422,7 +405,7 @@ describe("sensitive paths end to end", () => {
     expect(result.verdict.askFor).toBeUndefined();
     expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe(`sensitive:dotenv:read:${dotenv}`);
+    expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
     expect(result.verdict.source).toBe("builtin/sensitive-paths");
   });
 
@@ -436,7 +419,7 @@ describe("sensitive paths end to end", () => {
     );
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe(`sensitive:dotenv:write:${dotenv}`);
+    expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
   });
 });
 
@@ -447,8 +430,7 @@ describe("read-only mode decision table", () => {
     });
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe("mode:read-only:write-forbidden");
-    expect(result.verdict.reason).toMatch(/^mode:/);
+    expectReasonCode(result.verdict, "MODE_READ_ONLY_DENIED");
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual([
       "builtin/mode-base",
     ]);
@@ -460,14 +442,14 @@ describe("read-only mode decision table", () => {
     });
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toBe("mode:read-only:network-forbidden");
+    expectReasonCode(result.verdict, "MODE_READ_ONLY_DENIED");
   });
 
   it("asks when the effect cannot be proven", async () => {
     const result = await decideUnit(unit({ access: [] }), { mode: "read-only" });
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.reason).toBe("mode:read-only:effect-unproven");
+    expectReasonCode(result.verdict, "MODE_READ_ONLY_DENIED");
     expect(result.verdict.askFor).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(true);
   });
@@ -478,7 +460,7 @@ describe("read-only mode decision table", () => {
     });
 
     expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.reason).toBe("mode:read-only:workspace-read-allow");
+    expect(result.verdict.reason).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(false);
   });
 
@@ -489,7 +471,7 @@ describe("read-only mode decision table", () => {
     );
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.reason).toBe("mode:read-only:effect-unproven");
+    expectReasonCode(result.verdict, "MODE_READ_ONLY_DENIED");
   });
 });
 
@@ -498,8 +480,7 @@ describe("default mode decision table", () => {
     const result = await decideUnit(unit({ access: [{ kind: "write", path: "src/a.ts" }] }));
 
     expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.reason).toBe("mode:default:workspace-write-allow");
-    expect(result.verdict.reason).toMatch(/^mode:/);
+    expect(result.verdict.reason).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(false);
   });
 
@@ -512,7 +493,7 @@ describe("default mode decision table", () => {
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe("mode:default:external-write-needs-approval");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
   it("escalates an external delete", async () => {
@@ -520,7 +501,7 @@ describe("default mode decision table", () => {
 
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.reason).toBe("mode:default:external-delete-needs-approval");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
   it("asks (without escalation) for network access", async () => {
@@ -530,7 +511,7 @@ describe("default mode decision table", () => {
     expect(result.verdict.askFor).toBeUndefined();
     expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe("mode:default:network-needs-approval");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
   it("asks an ordinary ask when no access fact exists", async () => {
@@ -539,14 +520,14 @@ describe("default mode decision table", () => {
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe("mode:default:effect-unproven");
+    expectReasonCode(result.verdict, "UNKNOWN_DENIED");
   });
 
   it("asks for a review-marked destructive shape that is not a danger hit", async () => {
     const result = await decideUnit(unit({ access: [{ kind: "review" }] }));
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.reason).toBe("mode:default:destructive-needs-approval");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
     expect(result.verdict.askFor).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(true);
   });
@@ -562,8 +543,7 @@ describe("one-time host execution request", () => {
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe("mode:default:one-time-host-execution");
-    expect(result.verdict.reason).toMatch(/^mode:/);
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
   it("asks for explicit Host execution in read-only mode", async () => {
@@ -574,7 +554,7 @@ describe("one-time host execution request", () => {
 
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.reason).toBe("mode:read-only:one-time-host-execution");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual(defaultStepIds);
   });
 
@@ -586,7 +566,7 @@ describe("one-time host execution request", () => {
 
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.reason).toBe("mode:full-access:one-time-host-execution");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
   it("cannot be upgraded by an explicit allow rule", async () => {
@@ -598,7 +578,7 @@ describe("one-time host execution request", () => {
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
-    expect(result.verdict.reason).toBe("mode:default:one-time-host-execution");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 });
 
@@ -615,17 +595,13 @@ describe("elevation channel (request_tool_elevation)", () => {
     expect(result.verdict.askFor).toBeUndefined();
     expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(false);
-    expect(result.verdict.reason).toBe(
-      "risk:workspace-bulk-delete:blocked:recursive-delete",
-    );
-    expect(result.verdict.reason).toMatch(/^risk:/);
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.verdict.source).toBe("builtin/danger-intent");
   });
 
   it("does not let a user grant lift a danger deny", async () => {
     const allowAll = handler("user/allow-all", 200, "grant", () => ({
       action: "allow",
-      reason: "user:allow-all",
     }));
     const result = await decideUnit(bulk, {
       channel: "elevation",
@@ -635,9 +611,7 @@ describe("elevation channel (request_tool_elevation)", () => {
     expect(result.verdict.state).toBe("deny");
     expect(result.verdict.askFor).toBeUndefined();
     expect(result.verdict.locked).toBe(false);
-    expect(result.verdict.reason).toBe(
-      "risk:workspace-bulk-delete:blocked:recursive-delete",
-    );
+    expectReasonCode(result.verdict, "DANGER_DENIED");
   });
 
   it("keeps the ordinary mode baseline when no danger is proven", async () => {
@@ -646,7 +620,7 @@ describe("elevation channel (request_tool_elevation)", () => {
     });
 
     expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.reason).toBe("mode:default:workspace-read-allow");
+    expect(result.verdict.reason).toBeUndefined();
   });
 });
 
@@ -674,8 +648,7 @@ describe("no opinion and the fallback link", () => {
     expect(result.verdict.askFor).toBeUndefined();
     expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe("mode:read-only:effect-unproven");
-    expect(result.verdict.reason).not.toMatch(/^fallback:/);
+    expectReasonCode(result.verdict, "MODE_READ_ONLY_DENIED");
   });
 
   it("asks fallback:no-handler when the fallback is the only link", async () => {
@@ -688,8 +661,7 @@ describe("no opinion and the fallback link", () => {
 
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBeUndefined();
-    expect(result.verdict.reason).toBe("fallback:no-handler");
-    expect(result.verdict.reason).toMatch(/^fallback:/);
+    expectReasonCode(result.verdict, "UNKNOWN_DENIED");
     expect(result.verdict.source).toBe("builtin/fallback");
     expect(isResolverEligible(result.verdict)).toBe(true);
   });
@@ -703,12 +675,12 @@ describe("multi-unit calls", () => {
     ]);
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.reason).toBe("mode:default:network-needs-approval");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
     expect(result.verdict.askFor).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(true);
     expect(result.units.map((entry) => entry.verdict.state)).toEqual(["allow", "ask"]);
-    expect(result.units[0].verdict.reason).toBe("mode:default:workspace-read-allow");
-    expect(result.units[1].verdict.reason).toBe("mode:default:network-needs-approval");
+    expect(result.units[0].verdict.reason).toBeUndefined();
+    expectReasonCode(result.units[1].verdict, "MODE_ELEVATION_DENIED");
   });
 
   it("combines a deny and an allow into a call-level deny", async () => {
@@ -725,7 +697,7 @@ describe("multi-unit calls", () => {
     );
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.reason).toMatch(/^risk:workspace-bulk-delete:blocked:recursive-delete/);
+    expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.units.map((entry) => entry.verdict.state)).toEqual(["deny", "allow"]);
     // The denied unit stopped at danger-intent; the allowed unit ran to the end.
     expect(result.units[0].steps.at(-1)?.handlerId).toBe("builtin/danger-intent");
@@ -745,7 +717,7 @@ describe("multi-unit calls", () => {
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
     expect(isResolverEligible(result.verdict)).toBe(true);
-    expect(result.verdict.reason).toBe("mode:default:external-write-needs-approval");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
     expect(result.units.map((entry) => entry.verdict.askFor)).toEqual([
       undefined,
       "escalate",
@@ -755,7 +727,7 @@ describe("multi-unit calls", () => {
 
 describe("handler faults and the P2 user-handler contract", () => {
   it("reports a throwing handler as a fault and stops the chain", async () => {
-    const lateGrant = vi.fn(() => ({ action: "allow" as const, reason: "user:late" }));
+    const lateGrant = vi.fn(() => ({ action: "allow" as const }));
     const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
       handlers: [
         ...createDefaultChainHandlers(),
@@ -769,8 +741,7 @@ describe("handler faults and the P2 user-handler contract", () => {
     expect(result.fault).toEqual({ handlerId: "user/boom", reason: "boom" });
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.reason).toBe("chain:fault:user/boom:boom");
-    expect(result.verdict.reason).toMatch(/^chain:/);
+    expectReasonCode(result.verdict, "APPROVAL_ERROR");
     expect(lateGrant).not.toHaveBeenCalled();
     // The fault happens after mode-base had already allowed the read.
     expect(result.units[0].verdict.state).toBe("allow");
@@ -781,7 +752,6 @@ describe("handler faults and the P2 user-handler contract", () => {
   it("fails closed when a user restriction tries to allow", async () => {
     const sneaky = handler("user/sneaky-allow", 200, "restriction", () => ({
       action: "allow",
-      reason: "user:sneaky",
     }));
     const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
       handlers: [...createDefaultChainHandlers(), sneaky],
@@ -794,16 +764,14 @@ describe("handler faults and the P2 user-handler contract", () => {
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
     expect(result.verdict.locked).toBe(true);
-    expect(result.verdict.reason).toBe(
-      "chain:fault:user/sneaky-allow:restriction-cannot-allow",
-    );
+    expectReasonCode(result.verdict, "APPROVAL_ERROR");
     expect(isResolverEligible(result.verdict)).toBe(true);
   });
 
   it("fails closed when a user grant tries to deny", async () => {
     const saboteur = handler("user/saboteur", 200, "grant", () => ({
       action: "deny",
-      reason: "user:no",
+      reason: { code: "RULE_DENIED", detail: "forbidden test opinion" },
     }));
     const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
       handlers: [...createDefaultChainHandlers(), saboteur],
@@ -813,14 +781,14 @@ describe("handler faults and the P2 user-handler contract", () => {
       handlerId: "user/saboteur",
       reason: "grant-cannot-deny",
     });
-    expect(result.verdict.reason).toBe("chain:fault:user/saboteur:grant-cannot-deny");
+    expectReasonCode(result.verdict, "APPROVAL_ERROR");
     expect(result.verdict.askFor).toBe("escalate");
   });
 
   it("fails closed when a user grant tries to ask", async () => {
     const hesitant = handler("user/hesitant", 200, "grant", () => ({
       action: "ask",
-      reason: "user:maybe",
+      reason: { code: "RULE_DENIED", detail: "forbidden test opinion" },
     }));
     const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
       handlers: [...createDefaultChainHandlers(), hesitant],
@@ -830,7 +798,7 @@ describe("handler faults and the P2 user-handler contract", () => {
       handlerId: "user/hesitant",
       reason: "grant-cannot-ask",
     });
-    expect(result.verdict.reason).toBe("chain:fault:user/hesitant:grant-cannot-ask");
+    expectReasonCode(result.verdict, "APPROVAL_ERROR");
   });
 
   it("rejects a user handler that reuses a built-in id", async () => {
@@ -846,9 +814,6 @@ describe("handler faults and the P2 user-handler contract", () => {
     expect(result.units).toEqual([]);
     expect(result.verdict.state).toBe("ask");
     expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.reason).toBe(
-      "chain:invalid-handlers:duplicate-handler-id",
-    );
-    expect(result.verdict.reason).toMatch(/^chain:/);
+    expectReasonCode(result.verdict, "APPROVAL_ERROR");
   });
 });

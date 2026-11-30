@@ -7,7 +7,7 @@ import {
   finalizeToolInvocation,
   type ToolInvocationFacts,
 } from "../../../src/invocation";
-import { compileExecutionPlan, filterExecutionEnvironment } from "#sandbox/plan";
+import { compileExecutionPlan, filterExecutionEnvironment, type PlanBaselineScope } from "#sandbox/plan";
 import { builtinToolPath } from "#sandbox/builtin-path";
 import { normalizeHostPath } from "#sandbox/path";
 import { ExecutionController } from "#sandbox/lifecycle";
@@ -15,7 +15,7 @@ import type { DirectBackendDriver } from "#sandbox/backend/direct";
 import type {
   ExecutionOperation,
   ExecutionPlan,
-  ExecutionRequest,
+  SandboxExecutionRequest,
   NetworkScope,
 } from "#sandbox/types";
 import { createTestDirectBackend } from "./direct-backend";
@@ -129,7 +129,11 @@ export interface MakeInvocationOptions {
   readonly args?: Readonly<Record<string, unknown>>;
   readonly environment?: Readonly<Record<string, string>>;
   readonly sessionId?: string;
-  readonly scopes?: ToolInvocationFacts["action"]["scopes"];
+  /**
+   * @deprecated Permission scopes no longer exist on a captured invocation.
+   * Accepted for compatibility with callers that still pass it; ignored.
+   */
+  readonly scopes?: readonly unknown[];
   readonly owner?: string;
   readonly bindingId?: string;
   readonly toolInfo?: ReturnType<typeof makeToolInfo>;
@@ -159,7 +163,6 @@ export function makeInvocation(
   if (!seed.ok) throw new Error(`invocation seed failed: ${seed.reason}`);
   const captured = finalizeToolInvocation(seed.seed, {
     requestId: options.requestId ?? "request-1",
-    scopes: options.scopes ?? [],
     executionBinding: {
       status: "bound",
       owner: options.owner ?? OWNER,
@@ -182,6 +185,11 @@ export interface CompileTestPlanOptions {
     readonly granularity: "file" | "directory";
   }[];
   readonly network?: NetworkScope;
+  /**
+   * @deprecated Approved extensions no longer exist: every grant is part of the
+   * baseline. Accepted for compatibility with callers that still pass it; the
+   * grants are folded into the compiled baseline.
+   */
   readonly approved?: {
     readonly filesystem?: readonly {
       readonly path: string;
@@ -206,18 +214,35 @@ export interface CompileTestPlanOptions {
   readonly resolvePath?: (path: string) => string | null;
 }
 
-function compileTestExecution(options: CompileTestPlanOptions): ExecutionRequest {
-  const now = options.now ?? Date.now();
-  const baselineFilesystem: {
-    path: string;
-    access: "read" | "write";
-    granularity: "file" | "directory";
-  }[] = options.baselineFilesystem === undefined
+/** Fold the deprecated `approved` extension into the baseline grant set. */
+function baselineScope(options: CompileTestPlanOptions): PlanBaselineScope {
+  const filesystem = options.baselineFilesystem === undefined
     ? [
-      { path: options.workspace, access: "read", granularity: "directory" },
-      { path: options.workspace, access: "write", granularity: "directory" },
+      { path: options.workspace, access: "read" as const, granularity: "directory" as const },
+      { path: options.workspace, access: "write" as const, granularity: "directory" as const },
     ]
     : [...options.baselineFilesystem];
+  const approvedFilesystem = options.approved?.filesystem ?? [];
+  const network = options.network ?? { kind: "none" as const };
+  const approvedNetwork = options.approved?.network ?? [];
+  let effectiveNetwork: NetworkScope = network;
+  if (approvedNetwork.length > 0 && network.kind !== "all") {
+    effectiveNetwork = {
+      kind: "destinations",
+      destinations: [
+        ...(network.kind === "destinations" ? network.destinations : []),
+        ...approvedNetwork,
+      ],
+    };
+  }
+  return {
+    filesystem: [...filesystem, ...approvedFilesystem],
+    network: effectiveNetwork,
+  };
+}
+
+function compileTestExecution(options: CompileTestPlanOptions): SandboxExecutionRequest {
+  const now = options.now ?? Date.now();
   const environment = filterExecutionEnvironment(options.environment ?? {});
   if (!environment.ok) throw new Error(`environment is invalid: ${environment.reason}`);
   const cwd = normalizeHostPath(options.invocation.action.cwd);
@@ -230,21 +255,11 @@ function compileTestExecution(options: CompileTestPlanOptions): ExecutionRequest
     : options.operation;
   const compiled = compileExecutionPlan({
     invocation: options.invocation,
-    baseline: {
-      filesystem: baselineFilesystem,
-      network: options.network ?? { kind: "none" },
-    },
-    approved: {
-      filesystem: options.approved?.filesystem ?? [],
-      ...(options.approved?.network === undefined
-        ? {}
-        : { network: options.approved.network }),
-    },
+    baseline: baselineScope(options),
     metadataRead: options.metadataRead ?? "none",
     ...(options.protectedPaths === undefined ? {} : { protectedPaths: options.protectedPaths }),
     ...(options.runtimeFilesystem === undefined ? {} : { runtimeFilesystem: options.runtimeFilesystem }),
     ...(options.sensitivePaths === undefined ? {} : { sensitivePaths: options.sensitivePaths }),
-    ...(options.shell === undefined ? {} : { shell: options.shell }),
     ...(options.resolvePath === undefined
       ? {}
       : { resolvePath: options.resolvePath }),
@@ -279,7 +294,7 @@ export function compileTestPlan(options: CompileTestPlanOptions): ExecutionPlan 
   return compileTestExecution(options).plan;
 }
 
-export function compileTestRequest(options: CompileTestPlanOptions): ExecutionRequest {
+export function compileTestRequest(options: CompileTestPlanOptions): SandboxExecutionRequest {
   return compileTestExecution(options);
 }
 

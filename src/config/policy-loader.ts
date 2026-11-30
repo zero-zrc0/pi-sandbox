@@ -184,8 +184,12 @@ export function createPolicyLoader(options: PolicyLoaderOptions): PolicyLoader {
       if (!parsedJson.ok) return { state: "invalid" };
       const parsedConfig = parseApprovalChainConfig(parsedJson.value);
       if (!parsedConfig.ok) return { state: "invalid" };
-      const permission = parsedConfig.config.permission;
-      return permission === undefined
+      const policy = parsedConfig.config.policy;
+      if (policy === undefined) return { state: "valid" };
+      const permission = Object.fromEntries(
+        Object.entries(policy).filter(([surface]) => surface !== "shell"),
+      ) as FlatPermissionConfig;
+      return Object.keys(permission).length === 0
         ? { state: "valid" }
         : { state: "valid", permission: freezePermission(permission) };
     });

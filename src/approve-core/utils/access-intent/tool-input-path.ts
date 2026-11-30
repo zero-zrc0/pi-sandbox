@@ -3,7 +3,7 @@
  *
  * Cross-tool extraction returns a path plus its source. Bash returns none
  * because Bash token analysis owns Bash paths. Registered extractors win
- * for skill, Pi MCP and extension tools; everything else falls back to the
+ * for Pi MCP and extension tools; everything else falls back to the
  * conventional `path` property.
  */
 import { classifyToolKind } from "./tool-kind";
@@ -61,7 +61,6 @@ export function extractToolInputPath(
     return path === undefined ? undefined : { path, source: "convention" };
   }
 
-  // skill, Pi MCP and extension tools prefer a registered extractor.
   const extractor = extractorLookup?.lookup(toolName);
   if (extractor !== undefined) {
     const extracted = validPath(extractor.extract(input));

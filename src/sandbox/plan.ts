@@ -1,5 +1,4 @@
 import { statSync } from "node:fs";
-import type { PermissionScope } from "../action";
 import {
   toolInvocationDigestMatches,
   type ToolInvocationFacts,
@@ -11,7 +10,7 @@ import {
   MAX_ENVIRONMENT_VALUE_BYTES,
   type ExecutionFilesystemRestriction,
   type ExecutionPlan,
-  type ExecutionRequest,
+  type SandboxExecutionRequest,
   type ExecutionScopeGrant,
   type FilesystemGrantInput,
   type NetworkDestination,
@@ -48,18 +47,11 @@ export interface PlanBaselineScope {
   readonly network: NetworkScope;
 }
 
-export interface PlanApprovedScope {
-  readonly filesystem: readonly FilesystemGrantInput[];
-  /** Only destinations explicitly present in an allow network scope. */
-  readonly network?: readonly NetworkDestination[];
-}
-
 export interface CompileExecutionPlanInput {
   readonly invocation: ToolInvocationFacts;
   readonly baseline: PlanBaselineScope;
   readonly runtimeFilesystem?: readonly FilesystemGrantInput[];
   readonly networkCeiling?: NetworkScope;
-  readonly approved: PlanApprovedScope;
   readonly metadataRead?: "none" | "all";
   readonly protectedPaths?: readonly string[];
   readonly protectedFilePaths?: readonly string[];
@@ -75,7 +67,6 @@ export interface CompileExecutionPlanInput {
 export interface CompilePermissionPlanInput {
   readonly baseline: PlanBaselineScope;
   readonly runtimeFilesystem?: readonly FilesystemGrantInput[];
-  readonly approved: PlanApprovedScope;
   readonly network: NetworkScope;
   readonly metadataRead?: "none" | "all";
   readonly protectedPaths?: readonly string[];
@@ -176,49 +167,9 @@ export function selectExecutionEnvironment(
   return Object.freeze(result);
 }
 
-function grantSourceFromScope(
-  scope: PermissionScope,
-): "read" | "write" | null {
-  if (scope.state !== "allow") return null;
-  if (scope.access === "read") return "read";
-  if (scope.access === "write") return "write";
-  return null;
-}
-
-/**
- * Approved grants must be backed by an allow scope of the exact action. A host
- * cannot turn one approved read file into a directory write grant.
- */
-function approvedGrantsAreCovered(
-  invocation: ToolInvocationFacts,
-  grants: readonly FilesystemGrantInput[],
-  resolvePath: CompileExecutionPlanInput["resolvePath"],
-): string | null {
-  const scopes = invocation.action.scopes;
-  for (const grant of grants) {
-    const lexical = normalizeHostPath(grant.path);
-    if (!lexical) return `approved grant is not an absolute path: ${grant.path}`;
-    const path = resolvePlanPath(lexical, resolvePath);
-    if (!path) return `approved grant cannot be resolved: ${grant.path}`;
-    if (!isSamePath(lexical, path)) {
-      return `approved ${grant.access} grant resolves to a different target: ${grant.path}`;
-    }
-    const covered = scopes.some((scope) => {
-      const direction = grantSourceFromScope(scope);
-      if (direction !== grant.access) return false;
-      const target = resolvePlanPath(scope.target, resolvePath);
-      return target !== null && isSamePath(target, path);
-    });
-    if (!covered) {
-      return `approved ${grant.access} grant has no matching allow scope: ${grant.path}`;
-    }
-  }
-  return null;
-}
-
 function normalizeGrants(
   grants: readonly FilesystemGrantInput[],
-  source: "baseline" | "approved-extension" | "runtime",
+  source: "baseline" | "runtime",
   resolvePath: CompileExecutionPlanInput["resolvePath"],
 ): readonly ExecutionScopeGrant[] {
   const result: ExecutionScopeGrant[] = [];
@@ -237,24 +188,9 @@ function normalizeGrants(
   return result;
 }
 
-function networkDestinationAllowed(
-  invocation: ToolInvocationFacts,
-  destination: NetworkDestination,
-): boolean {
-  const host = destination.host.toLowerCase();
-  const target = destination.port === undefined ? host : `${host}:${destination.port}`;
-  return invocation.action.scopes.some((scope) => {
-    if (scope.state !== "allow" || scope.access !== "network") return false;
-    const approvedTarget = scope.target.trim().toLowerCase();
-    if (approvedTarget === "*") return true;
-    return approvedTarget === host || approvedTarget === target;
-  });
-}
-
 function normalizeNetworkDestinations(
   destinations: readonly NetworkDestination[],
-  source: "baseline" | "approved-extension",
-  invocation?: ToolInvocationFacts,
+  source: "baseline",
 ): { readonly ok: true; readonly destinations: readonly NetworkDestination[] } | { readonly ok: false; readonly reason: string } {
   const result: NetworkDestination[] = [];
   for (const destination of destinations) {
@@ -268,16 +204,6 @@ function normalizeNetworkDestinations(
         destination.port > 65_535)
     ) {
       return { ok: false, reason: "network destination port is invalid" };
-    }
-    if (
-      source === "approved-extension" &&
-      invocation &&
-      !networkDestinationAllowed(invocation, destination)
-    ) {
-      return {
-        ok: false,
-        reason: `network destination has no matching allow scope: ${destination.host}`,
-      };
     }
     result.push(
       Object.freeze({
@@ -293,12 +219,16 @@ function normalizeNetworkDestinations(
 }
 
 function validateNetwork(
-  invocation: ToolInvocationFacts,
   input: CompileExecutionPlanInput,
 ): { readonly ok: true; readonly network: NetworkScope } | { readonly ok: false; readonly reason: string } {
   const baseline = input.baseline.network;
   if (baseline.kind !== "destinations" && baseline.kind !== "none" && baseline.kind !== "all") {
     return { ok: false, reason: "baseline network scope is invalid" };
+  }
+  // The configured ceiling is the only network source: no per-call scope may
+  // widen it, so there is nothing to extend here any more.
+  if (baseline.kind === "all") {
+    return { ok: true, network: Object.freeze({ kind: "all" }) };
   }
   const baselineResult =
     baseline.kind === "destinations"
@@ -306,19 +236,7 @@ function validateNetwork(
       : { ok: true as const, destinations: [] as readonly NetworkDestination[] };
   if (!baselineResult.ok) return baselineResult;
 
-  const approvedResult = normalizeNetworkDestinations(
-    input.approved.network ?? [],
-    "approved-extension",
-    invocation,
-  );
-  if (!approvedResult.ok) return approvedResult;
-
-  // `all` is a host-wide allowance and cannot be narrowed by an extension.
-  if (baseline.kind === "all") {
-    return { ok: true, network: Object.freeze({ kind: "all" }) };
-  }
-
-  const combined = [...baselineResult.destinations, ...approvedResult.destinations];
+  const combined = baselineResult.destinations;
   if (combined.length === 0) {
     return { ok: true, network: Object.freeze({ kind: "none" }) };
   }
@@ -359,15 +277,7 @@ export function compileExecutionPlan(
   if (!toolInvocationDigestMatches(input.invocation)) {
     return fail("action-mismatch", "invocation facts do not verify");
   }
-  const approvedCoverage = approvedGrantsAreCovered(
-    input.invocation,
-    input.approved.filesystem,
-    input.resolvePath,
-  );
-  if (approvedCoverage) {
-    return fail("scope-expansion", approvedCoverage);
-  }
-  const network = validateNetwork(input.invocation, input);
+  const network = validateNetwork(input);
   if (!network.ok) return fail("scope-expansion", network.reason);
   const intersected = input.networkCeiling === undefined
     ? network.network
@@ -384,7 +294,6 @@ export function compileExecutionPlan(
   return compilePermissionPlan({
     baseline: input.baseline,
     runtimeFilesystem: input.runtimeFilesystem,
-    approved: { filesystem: input.approved.filesystem },
     network: networkScope,
     metadataRead: input.metadataRead,
     protectedPaths: input.protectedPaths,
@@ -399,7 +308,7 @@ export function compileExecutionPlan(
 export function compilePermissionPlan(
   input: CompilePermissionPlanInput,
 ): PlanCompileResult {
-  for (const grant of [...input.baseline.filesystem, ...(input.runtimeFilesystem ?? []), ...input.approved.filesystem]) {
+  for (const grant of [...input.baseline.filesystem, ...(input.runtimeFilesystem ?? [])]) {
     if (!resolvePlanPath(grant.path, input.resolvePath)) {
       return fail("invalid-plan", `filesystem grant cannot be resolved: ${grant.path}`);
     }
@@ -413,11 +322,6 @@ export function compilePermissionPlan(
   const filesystem = Object.freeze([
     ...normalizeGrants(input.baseline.filesystem, "baseline", input.resolvePath),
     ...normalizeGrants(input.runtimeFilesystem ?? [], "runtime", input.resolvePath),
-    ...normalizeGrants(
-      input.approved.filesystem,
-      "approved-extension",
-      input.resolvePath,
-    ),
   ]);
 
   const protectedNames =
@@ -618,7 +522,7 @@ function validNetworkScope(value: unknown): boolean {
     onlyKeys(destination, ["host", "port", "source"]) &&
     typeof destination.host === "string" && destination.host.length > 0 &&
     (destination.port === undefined || (Number.isInteger(destination.port) && Number(destination.port) > 0 && Number(destination.port) <= 65_535)) &&
-    (destination.source === undefined || destination.source === "baseline" || destination.source === "approved-extension"));
+    (destination.source === undefined || destination.source === "baseline"));
 }
 
 function validExecutionPlan(value: unknown): value is ExecutionPlan {
@@ -631,7 +535,7 @@ function validExecutionPlan(value: unknown): value is ExecutionPlan {
         (rule.granularity !== "file" && rule.granularity !== "directory")) return false;
     if (rule.access === "read" || rule.access === "write") {
       return onlyKeys(rule, ["path", "access", "granularity", "source"]) &&
-        (rule.source === "baseline" || rule.source === "approved-extension" || rule.source === "runtime");
+        (rule.source === "baseline" || rule.source === "runtime");
     }
     return (rule.access === "deny-write" || rule.access === "deny-access") &&
       onlyKeys(rule, ["path", "access", "granularity", "source", "requestedPath", "identity"]) &&
@@ -649,7 +553,7 @@ export function captureExecutionPlan(value: unknown): ExecutionPlan | null {
 }
 
 /** Capture and validate the host request independently from its permission rules. */
-export function captureExecutionRequest(value: unknown): ExecutionRequest | null {
+export function captureExecutionRequest(value: unknown): SandboxExecutionRequest | null {
   const captured = captureExecutionData(value);
   if (!isRecord(captured) || !onlyKeys(captured, ["plan", "requestId", "toolCallId", "actionDigest", "sessionId", "toolName",
     "mode", "policyRevision", "configRevision", "backendId", "start"])) return null;
@@ -669,5 +573,5 @@ export function captureExecutionRequest(value: unknown): ExecutionRequest | null
       typeof start.cwd !== "string" || !normalizeHostPath(start.cwd) || !isRecord(start.operation) ||
       !isRecord(start.environment) || !Number.isSafeInteger(start.deadlineAt) || Number(start.deadlineAt) <= 0 ||
       Object.values(start.environment).some(value => typeof value !== "string")) return null;
-  return deepFreeze({ ...captured, plan } as unknown as ExecutionRequest);
+  return deepFreeze({ ...captured, plan } as unknown as SandboxExecutionRequest);
 }

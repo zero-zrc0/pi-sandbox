@@ -56,7 +56,7 @@ export const DEFAULT_EXECUTION_ENVIRONMENT_ALLOWLIST = Object.freeze([
 
 export type AccessDirection = "read" | "write";
 export type GrantGranularity = "file" | "directory";
-export type GrantSource = "baseline" | "approved-extension" | "runtime";
+export type GrantSource = "baseline" | "runtime";
 
 export interface ExecutionScopeGrant {
   readonly path: string;
@@ -86,7 +86,7 @@ export interface NetworkDestination {
   readonly host: string;
   readonly port?: number;
   /** Where this destination entered the plan. */
-  readonly source?: "baseline" | "approved-extension";
+  readonly source?: "baseline";
 }
 
 export type NetworkScope =
@@ -187,7 +187,7 @@ export interface ExecutionStartParameters {
 }
 
 /** Host-owned call and audit facts kept beside, but outside, the permission plan. */
-export interface ExecutionRequest {
+export interface SandboxExecutionRequest {
   readonly plan: ExecutionPlan;
   readonly requestId: string;
   readonly toolCallId: string;

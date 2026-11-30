@@ -25,7 +25,6 @@ import {
   type EffectiveNodeConfiguration,
 } from "#approve-core/effective-nodes";
 import { wildcardMatch } from "#approve-core/policy/wildcard-matcher";
-import type { ScopedToolRule, ToolRule } from "#approve-core/policy/tool-rules";
 import {
   createConfigFileReader,
   extractRuntimeFields,
@@ -38,20 +37,19 @@ import {
 import type { ConfigPaths } from "#config/config-paths";
 import { DEFAULT_NETWORK_PORTS } from "#config/execution-source-schema";
 import type {
+  ExecutionFilesystemPermissions,
   NetworkScope,
-  ShellExecutionPermissions,
 } from "#config/execution-source-schema";
+import type { SandboxToolDeclaration } from "#config/sandbox-tool-schema";
 import { mergeShellPolicies } from "#approve-core/policy/shell-policy/merge";
 import {
   PERMISSION_MODES,
   parseApprovalChainConfig,
-  stripLegacyMcpSandbox,
   toNodeEntries,
   type ApprovalChainConfig,
   type ApprovalNodeDeclaration,
   type PermissionModeName,
 } from "#config/schema";
-import { migrateToolBindings, type ToolRuleDeclaration } from "#config/tool-rule-schema";
 
 /* ------------------------------------------------------------------------- */
 /* Public contracts                                                           */
@@ -82,12 +80,13 @@ export interface ApprovalChainConfigSnapshot {
   readonly issues: readonly ConfigMessage[];
   /** Effective node order, warnings and digest. */
   readonly nodeConfig: EffectiveNodeConfiguration;
-  /**
-   * Admission rules in evaluation order: project declarations first, then
-   * global declarations, each in declaration order (§5.2).
-   */
-  readonly toolRules: readonly ScopedToolRule[];
+  /** Sandbox tool modules, with their declaring scope retained for resolution. */
+  readonly sandboxTools: readonly ScopedSandboxToolDeclaration[];
   readonly sessionId?: string;
+}
+
+export interface ScopedSandboxToolDeclaration extends SandboxToolDeclaration {
+  readonly scope: "global" | "project";
 }
 
 export interface ApprovalChainConfigOwnerOptions {
@@ -422,13 +421,13 @@ function normalizeDenyPaths(paths: readonly string[] | undefined, baseDir: strin
   return paths?.map(path => path.startsWith("~") ? path : resolveExecutionGrantPath(baseDir, path, platform) ?? path);
 }
 
-function normalizeShellPermissions(
-  permissions: ShellExecutionPermissions,
+function normalizeExecutionFilesystem(
+  permissions: ExecutionFilesystemPermissions,
   baseDir: string,
   platform: string,
   variables: ShellPathVariables | undefined,
-): ShellExecutionPermissions | undefined {
-  const expand = (grant: ShellExecutionPermissions["filesystem"]["read"][number]) => {
+): ExecutionFilesystemPermissions | undefined {
+  const expand = (grant: ExecutionFilesystemPermissions["read"][number]) => {
     let unresolved = false;
     const path = grant.path.replace(/\$\{([^}]+)\}/gu, (placeholder, name: string) => {
       const value = name === "workspace" ? variables?.workspace
@@ -443,20 +442,19 @@ function normalizeShellPermissions(
     if (unresolved || path.includes("${")) return undefined;
     return { path, granularity: grant.granularity };
   };
-  const expandGrants = (grants: ShellExecutionPermissions["filesystem"]["read"]) => {
+  const expandGrants = (grants: ExecutionFilesystemPermissions["read"]) => {
     const expanded = grants.map(expand);
     return expanded.some((grant) => grant === undefined)
       ? undefined
       : expanded.filter((grant): grant is NonNullable<typeof grant> => grant !== undefined);
   };
-  const readGrants = expandGrants(permissions.filesystem.read);
-  const writeGrants = expandGrants(permissions.filesystem.write);
+  const readGrants = expandGrants(permissions.read);
+  const writeGrants = expandGrants(permissions.write);
   if (readGrants === undefined || writeGrants === undefined) return undefined;
   const read = normalizeFilesystemGrants(readGrants, baseDir, platform);
   const write = normalizeFilesystemGrants(writeGrants, baseDir, platform);
-  const network = normalizeNetworkScope(permissions.network);
-  if (read === undefined || write === undefined || network === undefined) return undefined;
-  return deepFreeze({ filesystem: { read, write }, network });
+  if (read === undefined || write === undefined) return undefined;
+  return deepFreeze({ read, write });
 }
 
 /* ------------------------------------------------------------------------- */
@@ -477,8 +475,8 @@ function isPathAtOrInside(child: string, parent: string, windows: boolean): bool
 }
 
 function isFilesystemSubset(
-  project: ShellExecutionPermissions["filesystem"],
-  ceiling: ShellExecutionPermissions["filesystem"],
+  project: ExecutionFilesystemPermissions,
+  ceiling: ExecutionFilesystemPermissions,
   windows: boolean,
 ): boolean {
   for (const direction of ["read", "write"] as const) {
@@ -582,31 +580,19 @@ const MODE_RANK: Readonly<Record<PermissionModeName, number>> = Object.freeze({
 });
 
 /** Project declarations that only the user scope may own. */
-const USER_SCOPE_FIELDS = ["approver", "learning", "toolBindings", "experimental"] as const;
+const USER_SCOPE_FIELDS = ["approver", "learning", "experimental"] as const;
 
 /** Runtime fields a project scope may merge. */
 const PROJECT_RUNTIME_FIELDS = [
-  "debugLog",
-  "permissionReviewLog",
-  "doublePressToConfirm",
-  "forwardingTimeoutMs",
-  "promptTimeoutMs",
-  "promptMaxRows",
-  "promptFieldMaxWidth",
-  "reviewLogFieldMaxWidth",
-  "toolInputPreviewMaxLength",
-  "toolTextSummaryMaxLength",
-  "promptNotifications",
   "piInfrastructureReadPaths",
-  "permission",
+  "policy",
   "shellTools",
-  "permissionDialogKeys",
 ] as const;
 
 const NONE_NETWORK: NetworkScope = deepFreeze({ mode: "none" });
-const NONE_SHELL: ShellExecutionPermissions = deepFreeze({
-  filesystem: { read: [], write: [] },
-  network: NONE_NETWORK,
+const NONE_FILESYSTEM: ExecutionFilesystemPermissions = deepFreeze({
+  read: [],
+  write: [],
 });
 
 interface GlobalLoad {
@@ -624,8 +610,8 @@ interface ProjectLoad {
   readonly networkDeclared: boolean;
   readonly networkInvalid: boolean;
   readonly network?: NetworkScope;
-  readonly shellDeclared: boolean;
-  readonly shellUsable: boolean;
+  readonly filesystemDeclared: boolean;
+  readonly filesystemUsable: boolean;
 }
 
 interface SnapshotInputs {
@@ -638,7 +624,7 @@ interface SnapshotInputs {
   readonly canWrite: boolean;
   readonly issues: readonly ConfigMessage[];
   readonly nodeConfig: EffectiveNodeConfiguration;
-  readonly toolRules: readonly ScopedToolRule[];
+  readonly sandboxTools: readonly ScopedSandboxToolDeclaration[];
   readonly sessionId?: string;
 }
 
@@ -692,7 +678,7 @@ export function createApprovalChainConfigOwner(
       messages.push(read.message);
       return { exists: true, invalid: true, config: defaultConfig, messages };
     }
-    const raw = stripLegacyMcpSandbox(read.value) as JsonRecord;
+    const raw = read.value;
     const legacy = findLegacyDeclaration(raw);
     if (legacy !== undefined) {
       messages.push(displayMessage(
@@ -704,35 +690,23 @@ export function createApprovalChainConfigOwner(
       return { exists: true, invalid: true, config: defaultConfig, messages };
     }
 
-    let candidate: JsonRecord = raw;
-    if (hasOwn(raw, "classifier") || hasOwn(raw, "classifierModel")) {
-      const { classifier: _ignoredClassifier, classifierModel: _ignoredClassifierModel, ...rest } = raw;
-      candidate = rest;
-      messages.push(displayMessage(
-        "migration",
-        paths.globalConfigFile,
-        "",
-        "The legacy classifier configuration was ignored; its contents are not read.",
-      ));
-    }
-
-    const parsed = parseApprovalChainConfig(candidate);
+    const parsed = parseApprovalChainConfig(raw);
     if (!parsed.ok) {
       messages.push(...messagesFromIssues(paths.globalConfigFile, parsed.issues));
       return { exists: true, invalid: true, config: defaultConfig, messages };
     }
 
-    const shellDeclared = isPlainObject(candidate.execution) && hasOwn(candidate.execution, "shell");
-    const normalizedShell = parsed.config.execution.shell === undefined
+    const filesystemDeclared = isPlainObject(raw.execution) && hasOwn(raw.execution, "filesystem");
+    const normalizedFilesystem = parsed.config.execution.filesystem === undefined
       ? undefined
-      : normalizeShellPermissions(parsed.config.execution.shell, paths.globalConfigDir, platform, shellPathVariables);
-    const shell = shellDeclared ? normalizedShell ?? NONE_SHELL : undefined;
-    if (shellDeclared && normalizedShell === undefined) {
+      : normalizeExecutionFilesystem(parsed.config.execution.filesystem, paths.globalConfigDir, platform, shellPathVariables);
+    const filesystem = filesystemDeclared ? normalizedFilesystem ?? NONE_FILESYSTEM : undefined;
+    if (filesystemDeclared && normalizedFilesystem === undefined) {
       messages.push(displayMessage(
         "execution",
         paths.globalConfigFile,
-        "execution.shell",
-        "The global shell permissions contain an invalid host path or network destination; shell access is disabled.",
+        "execution.filesystem",
+        "The global filesystem permissions contain an invalid host path; the filesystem grants are disabled.",
       ));
     }
 
@@ -756,7 +730,7 @@ export function createApprovalChainConfigOwner(
       ...parsed.config,
       execution: {
         ...(network === undefined ? {} : { network }),
-        ...(shell === undefined ? {} : { shell }),
+        ...(filesystem === undefined ? {} : { filesystem }),
         ...(parsed.config.execution.denyPaths === undefined ? {} : {
           denyPaths: normalizeDenyPaths(parsed.config.execution.denyPaths, paths.globalConfigDir, platform),
         }),
@@ -774,8 +748,8 @@ export function createApprovalChainConfigOwner(
         messages,
         networkDeclared: false,
         networkInvalid: false,
-        shellDeclared: false,
-        shellUsable: true,
+        filesystemDeclared: false,
+        filesystemUsable: true,
       };
     }
     if (!projectTrusted) {
@@ -793,8 +767,8 @@ export function createApprovalChainConfigOwner(
         messages,
         networkDeclared: false,
         networkInvalid: false,
-        shellDeclared: false,
-        shellUsable: true,
+        filesystemDeclared: false,
+        filesystemUsable: true,
       };
     }
 
@@ -805,8 +779,8 @@ export function createApprovalChainConfigOwner(
         messages,
         networkDeclared: false,
         networkInvalid: false,
-        shellDeclared: false,
-        shellUsable: true,
+        filesystemDeclared: false,
+        filesystemUsable: true,
       };
     }
     if (read.state === "invalid") {
@@ -816,11 +790,11 @@ export function createApprovalChainConfigOwner(
         messages,
         networkDeclared: false,
         networkInvalid: false,
-        shellDeclared: false,
-        shellUsable: false,
+        filesystemDeclared: false,
+        filesystemUsable: false,
       };
     }
-    const raw = stripLegacyMcpSandbox(read.value) as JsonRecord;
+    const raw = read.value;
     const parsed = parseApprovalChainConfig(raw);
     if (!parsed.ok) {
       messages.push(...messagesFromIssues(paths.projectConfigFile, parsed.issues));
@@ -829,14 +803,14 @@ export function createApprovalChainConfigOwner(
         messages,
         networkDeclared: false,
         networkInvalid: false,
-        shellDeclared: false,
-        shellUsable: false,
+        filesystemDeclared: false,
+        filesystemUsable: false,
       };
     }
 
     const rawExecution = isPlainObject(raw.execution) ? raw.execution : undefined;
     const networkDeclared = rawExecution !== undefined && hasOwn(rawExecution, "network");
-    const shellDeclared = rawExecution !== undefined && hasOwn(rawExecution, "shell");
+    const filesystemDeclared = rawExecution !== undefined && hasOwn(rawExecution, "filesystem");
 
     let network: NetworkScope | undefined;
     let networkInvalid = false;
@@ -857,16 +831,16 @@ export function createApprovalChainConfigOwner(
       }
     }
 
-    const normalizedShell = parsed.config.execution.shell === undefined
+    const normalizedFilesystem = parsed.config.execution.filesystem === undefined
       ? undefined
-      : normalizeShellPermissions(parsed.config.execution.shell, paths.projectConfigDir, platform, shellPathVariables);
-    const shellUsable = !shellDeclared || normalizedShell !== undefined;
-    if (shellDeclared && normalizedShell === undefined) {
+      : normalizeExecutionFilesystem(parsed.config.execution.filesystem, paths.projectConfigDir, platform, shellPathVariables);
+    const filesystemUsable = !filesystemDeclared || normalizedFilesystem !== undefined;
+    if (filesystemDeclared && normalizedFilesystem === undefined) {
       messages.push(displayMessage(
         "execution",
         paths.projectConfigFile,
-        "execution.shell",
-        "The project shell permissions contain an invalid host path or network destination; shell access is disabled.",
+        "execution.filesystem",
+        "The project filesystem permissions contain an invalid host path; the filesystem grants are disabled.",
       ));
     }
 
@@ -874,7 +848,7 @@ export function createApprovalChainConfigOwner(
       ...parsed.config,
       execution: {
         ...(networkDeclared ? { network: network ?? NONE_NETWORK } : {}),
-        ...(shellDeclared ? { shell: normalizedShell ?? NONE_SHELL } : {}),
+        ...(filesystemDeclared ? { filesystem: normalizedFilesystem ?? NONE_FILESYSTEM } : {}),
         ...(parsed.config.execution.denyPaths === undefined ? {} : {
           denyPaths: normalizeDenyPaths(parsed.config.execution.denyPaths, paths.projectConfigDir, platform),
         }),
@@ -887,8 +861,7 @@ export function createApprovalChainConfigOwner(
       raw,
       networkDeclared,
       networkInvalid,
-      shellDeclared,
-      shellUsable,
+      filesystemDeclared,      filesystemUsable,
       ...(networkDeclared ? { network: network ?? NONE_NETWORK } : {}),
     };
   }
@@ -926,7 +899,7 @@ export function createApprovalChainConfigOwner(
       modeSource: inputs.modeSource,
       canWrite: inputs.canWrite,
       nodeConfigDigest: inputs.nodeConfig.digest,
-      toolRules: inputs.toolRules.map((entry) => [entry.scope, entry.rule.id]),
+      sandboxTools: inputs.sandboxTools,
       projectTrusted,
       projectConfigInvalid: inputs.projectConfigInvalid,
     });
@@ -954,7 +927,7 @@ export function createApprovalChainConfigOwner(
       revision,
       issues: deepFreeze([...inputs.issues]),
       nodeConfig: inputs.nodeConfig,
-      toolRules: deepFreeze([...inputs.toolRules]),
+      sandboxTools: deepFreeze([...inputs.sandboxTools]),
       ...(isValidSessionId(inputs.sessionId) ? { sessionId: inputs.sessionId } : {}),
     };
     return deepFreeze(snapshot);
@@ -977,21 +950,21 @@ export function createApprovalChainConfigOwner(
         canWrite: false,
         issues: messages,
         nodeConfig: nodeConfig.ok ? nodeConfig.configuration : { nodes: [], warnings: [], digest: stableDigest({}) },
-        toolRules: [],
+        sandboxTools: [],
       }, commitRevision);
     }
 
     const globalConfig = globalLoad.config;
     const projectLoad = loadProject(messages);
     const shellPolicyMerge = mergeShellPolicies(
-      globalConfig.shellPolicy,
-      projectLoad.kind === "valid" ? projectLoad.config?.shellPolicy : undefined,
+      globalConfig.policy?.shell,
+      projectLoad.kind === "valid" ? projectLoad.config?.policy?.shell : undefined,
     );
     for (const issue of shellPolicyMerge.issues) {
       messages.push(displayMessage(
         "shell-policy",
         paths.projectConfigFile,
-        "shellPolicy",
+        "policy.shell",
         issue.detail,
       ));
     }
@@ -1105,33 +1078,32 @@ export function createApprovalChainConfigOwner(
       }
     }
 
-    let effectiveShell = globalConfig.execution.shell;
+    let effectiveFilesystem = globalConfig.execution.filesystem;
     if (projectLoad.kind === "invalid") {
-      effectiveShell = NONE_SHELL;
-    } else if (projectLoad.kind === "valid" && projectLoad.shellDeclared) {
-      const projectShell = projectLoad.config?.execution.shell ?? NONE_SHELL;
-      const globalShell = globalConfig.execution.shell;
-      if (!projectLoad.shellUsable) {
-        effectiveShell = NONE_SHELL;
-      } else if (globalShell === undefined) {
-        effectiveShell = NONE_SHELL;
+      effectiveFilesystem = NONE_FILESYSTEM;
+    } else if (projectLoad.kind === "valid" && projectLoad.filesystemDeclared) {
+      const projectFilesystem = projectLoad.config?.execution.filesystem ?? NONE_FILESYSTEM;
+      const globalFilesystem = globalConfig.execution.filesystem;
+      if (!projectLoad.filesystemUsable) {
+        effectiveFilesystem = NONE_FILESYSTEM;
+      } else if (globalFilesystem === undefined) {
+        effectiveFilesystem = NONE_FILESYSTEM;
         messages.push(displayMessage(
           "execution",
           paths.projectConfigFile,
-          "execution.shell",
-          "The project shell permissions have no global shell ceiling; shell access is disabled.",
+          "execution.filesystem",
+          "The project filesystem permissions have no global filesystem ceiling; the filesystem grants are disabled.",
         ));
-      } else if (!isFilesystemSubset(projectShell.filesystem, globalShell.filesystem, windows) ||
-          !isNetworkSubset(projectShell.network, globalShell.network)) {
-        effectiveShell = NONE_SHELL;
+      } else if (!isFilesystemSubset(projectFilesystem, globalFilesystem, windows)) {
+        effectiveFilesystem = NONE_FILESYSTEM;
         messages.push(displayMessage(
           "execution",
           paths.projectConfigFile,
-          "execution.shell",
-          "The project shell permissions exceed the global shell ceiling; shell access is disabled.",
+          "execution.filesystem",
+          "The project filesystem permissions exceed the global filesystem ceiling; the filesystem grants are disabled.",
         ));
       } else {
-        effectiveShell = projectShell;
+        effectiveFilesystem = projectFilesystem;
         projectContributed = true;
       }
     }
@@ -1147,59 +1119,43 @@ export function createApprovalChainConfigOwner(
       : undefined;
     if (projectEffects !== undefined) projectContributed = true;
     const commandEffects = foldCommandEffects(globalConfig.commandEffects, projectEffects);
-    if (projectLoad.kind === "valid" && projectLoad.config?.shellPolicy !== undefined &&
-        stableDigest(shellPolicyMerge.policy ?? null) !== stableDigest(globalConfig.shellPolicy ?? null)) {
+    if (projectLoad.kind === "valid" && projectLoad.config?.policy?.shell !== undefined &&
+        stableDigest(shellPolicyMerge.policy ?? null) !== stableDigest(globalConfig.policy?.shell ?? null)) {
       projectContributed = true;
     }
 
-    /* -- effective admission rules (design §5.4) -- */
-    const projectRules = projectLoad.kind === "valid" && projectLoad.config !== undefined
-      ? projectLoad.config.toolRules
+    const projectSandboxTools = projectLoad.kind === "valid" && projectLoad.config !== undefined
+      ? projectLoad.config.sandboxTools
       : [];
-    const globalRules = globalConfig.toolRules;
-    const migratedBindings = globalRules.length === 0 && projectRules.length === 0 &&
-        globalConfig.toolBindings.length > 0
-      ? migrateToolBindings(globalConfig.toolBindings)
-      : undefined;
-    if (migratedBindings !== undefined) {
-      messages.push(displayMessage(
-        "deprecated",
-        paths.globalConfigFile,
-        "toolBindings",
-        "\"toolBindings\" is deprecated; its declarations were migrated into equivalent allow rules under \"toolRules\".",
-      ));
-    }
-    const effectiveRules: readonly ToolRuleDeclaration[] =
-      migratedBindings ?? [...projectRules, ...globalRules];
-    const toolRules: readonly ScopedToolRule[] = migratedBindings === undefined
-      ? [
-          ...projectRules.map((rule) => Object.freeze({ scope: "project" as const, rule: rule as ToolRule })),
-          ...globalRules.map((rule) => Object.freeze({ scope: "global" as const, rule: rule as ToolRule })),
-        ]
-      : migratedBindings.map((rule) => Object.freeze({ scope: "global" as const, rule: rule as ToolRule }));
-    if (projectRules.length > 0) projectContributed = true;
+    const sandboxTools: readonly ScopedSandboxToolDeclaration[] = [
+      ...projectSandboxTools.map((declaration) => Object.freeze({ ...declaration, scope: "project" as const })),
+      ...globalConfig.sandboxTools.map((declaration) => Object.freeze({ ...declaration, scope: "global" as const })),
+    ];
+    if (projectSandboxTools.length > 0) projectContributed = true;
 
     /* -- effective config -- */
+    const policy = {
+      ...(mergedRuntime.policy ?? {}),
+      ...(shellPolicyMerge.policy === undefined ? {} : { shell: shellPolicyMerge.policy }),
+    };
     const config: ApprovalChainConfig = {
       ...mergedRuntime,
       mode,
       approver: globalConfig.approver,
-      toolBindings: globalConfig.toolBindings,
-      toolRules: effectiveRules,
+      sandboxTools: [...projectSandboxTools, ...globalConfig.sandboxTools],
       learning: globalConfig.learning,
       experimental: globalConfig.experimental,
       execution: {
         network: effectiveNetwork,
-        ...(effectiveShell === undefined ? {} : { shell: effectiveShell }),
+        ...(effectiveFilesystem === undefined ? {} : { filesystem: effectiveFilesystem }),
         ...((globalConfig.execution.denyPaths !== undefined || projectLoad.config?.execution.denyPaths !== undefined) ? {
           denyPaths: [...(globalConfig.execution.denyPaths ?? []), ...(projectLoad.config?.execution.denyPaths ?? [])],
         } : {}),
       },
       approval: { nodes: nodesDeclaration },
-      ...(shellPolicyMerge.policy === undefined ? {} : { shellPolicy: shellPolicyMerge.policy }),
+      ...(Object.keys(policy).length === 0 ? {} : { policy }),
       ...(commandEffects === undefined ? {} : { commandEffects }),
       ...(globalConfig.$schema === undefined ? {} : { $schema: globalConfig.$schema }),
-      ...(globalConfig.migration === undefined ? {} : { migration: globalConfig.migration }),
     } as ApprovalChainConfig;
 
     const source: ConfigSourceName = projectContributed
@@ -1218,7 +1174,7 @@ export function createApprovalChainConfigOwner(
       canWrite: true,
       issues: messages,
       nodeConfig,
-      toolRules,
+      sandboxTools,
     }, commitRevision);
   }
 
@@ -1235,7 +1191,7 @@ export function createApprovalChainConfigOwner(
       canWrite: base.canWrite,
       issues: base.issues,
       nodeConfig: base.nodeConfig,
-      toolRules: base.toolRules,
+      sandboxTools: base.sandboxTools,
       sessionId,
     };
   }
@@ -1249,7 +1205,7 @@ export function createApprovalChainConfigOwner(
       modeSource: snapshot.modeSource,
       canWrite: snapshot.canWrite,
       nodeConfigDigest: snapshot.nodeConfig.digest,
-      toolRules: snapshot.toolRules.map((entry) => [entry.scope, entry.rule.id]),
+      sandboxTools: snapshot.sandboxTools,
       projectTrusted,
       projectConfigInvalid: snapshot.projectConfigInvalid,
     });
@@ -1360,7 +1316,7 @@ export function createApprovalChainConfigOwner(
   }
 
   function persistGlobalConfig(next: unknown, current: ApprovalChainConfigSnapshot): ConfigSaveResult {
-    const persisted = stripLegacyMcpSandbox(next);
+    const persisted = next;
     const parsed = parseApprovalChainConfig(persisted);
     if (!parsed.ok) {
       return {
@@ -1518,34 +1474,34 @@ export function createApprovalChainConfigOwner(
       );
     }
     if (typeof input.surface !== "string" || input.surface.trim().length === 0) {
-      return projectRuleFailure("invalid-config", "permission", "The rule surface must be a non-empty string.");
+      return projectRuleFailure("invalid-config", "policy", "The rule surface must be a non-empty string.");
     }
     if (typeof input.pattern !== "string" || input.pattern.trim().length === 0) {
-      return projectRuleFailure("invalid-config", "permission", "The rule pattern must be a non-empty string.");
+      return projectRuleFailure("invalid-config", "policy", "The rule pattern must be a non-empty string.");
     }
     const surface = input.surface;
     const pattern = input.pattern;
 
-    const rawPermission = raw.permission;
-    if (rawPermission !== undefined && !isPlainObject(rawPermission)) {
-      return projectRuleFailure("invalid-config", "permission", "The project permission value must be an object.");
+    const rawPolicy = raw.policy;
+    if (rawPolicy !== undefined && !isPlainObject(rawPolicy)) {
+      return projectRuleFailure("invalid-config", "policy", "The project policy value must be an object.");
     }
-    const projectSurface = isPlainObject(rawPermission) ? rawPermission[surface] : undefined;
+    const projectSurface = isPlainObject(rawPolicy) ? rawPolicy[surface] : undefined;
     const globalSnapshot = snapshot({ sessionId: ruleOptions?.sessionId });
-    const globalSurface = globalSnapshot.globalConfig.permission?.[surface];
+    const globalSurface = globalSnapshot.globalConfig.policy?.[surface];
     const denyPatterns = [...collectDenyPatterns(projectSurface), ...collectDenyPatterns(globalSurface)];
     const covered = denyPatterns.find((denyPattern) => wildcardMatch(denyPattern, pattern));
     if (covered !== undefined) {
       return projectRuleFailure(
         "denied-by-policy",
-        `permission.${surface}`,
+        `policy.${surface}`,
         `The rule cannot be added because the deny rule "${covered}" covers it.`,
       );
     }
 
     const updatedRaw: JsonRecord = {
       ...raw,
-      permission: appendAllow(rawPermission as Readonly<Record<string, unknown>> | undefined, surface, pattern),
+      policy: appendAllow(rawPolicy as Readonly<Record<string, unknown>> | undefined, surface, pattern),
     };
     const parsed = parseApprovalChainConfig(updatedRaw);
     if (!parsed.ok) {

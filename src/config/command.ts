@@ -163,6 +163,7 @@ function formatApproverModel(snapshot: PermissionCommandSnapshot): string {
     (node) => node.id === "builtin/decision-approver" && node.enabled,
   );
   if (decision) {
+    if (approver.judge?.type === "custom") return `custom/${approver.judge.model}`;
     return approver.judge?.type === "pi-classifier"
       ? `${approver.judge.provider}/${approver.judge.model}`
       : "not configured";

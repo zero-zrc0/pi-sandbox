@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ReasonCode } from "#approve-core/reasons";
 import type { ApprovalContext, ChainCallFacts, ChainUnitFacts } from "#approve-core/chain/facts";
 import {
   askVerdict,
@@ -9,6 +10,8 @@ import {
 import { runChain } from "#approve-core/chain/run";
 import { createDefaultChainHandlers } from "#approve-core/chain/defaults";
 import type { Handler } from "#approve-core/chain/run";
+
+const reason = (detail: string, code: ReasonCode = "UNKNOWN_DENIED") => ({ code, detail });
 
 function unit(overrides: Partial<ChainUnitFacts> = {}): ChainUnitFacts {
   return { unitId: "call-1:u0", toolName: "bash", access: [], ...overrides };
@@ -23,7 +26,7 @@ async function decide(
   options: {
     readonly mode?: ApprovalContext["mode"];
     readonly channel?: ApprovalContext["channel"];
-    readonly hostExecutionRequest?: import("../../../src/elevation").ExecutionRequest;
+    readonly hostExecutionRequest?: import("../../../src/elevation").ToolElevationRequest;
     readonly accumulated?: Verdict;
     readonly handlers?: readonly Handler[];
   } = {},
@@ -46,7 +49,7 @@ describe("mode-base", () => {
   it.each(["default", "host"] as const)("requires a human for one-time %s elevation from read-only", async tier => {
     const verdict = await decide(unit({ access: [{ kind: "write", path: "notes.txt", external: tier === "host" }] }), {
       mode: "read-only", channel: "elevation",
-      hostExecutionRequest: { reason: "save notes", elevation: { tier, scope: [{ path: "notes.txt", access: "write" }] } },
+      hostExecutionRequest: { reason: "save notes", elevation: { tier } },
     });
     expect(verdict.state).toBe("ask");
     expect(verdict.askFor).toBe("escalate");
@@ -57,7 +60,7 @@ describe("mode-base", () => {
     const verdict = await decide(unit({ access: [{ kind: "write" }],
       rule: { decision: "deny", origin: "session", pattern: "*" } }), {
       mode: "read-only", channel: "elevation",
-      hostExecutionRequest: { reason: "save notes", elevation: { tier: "default", scope: [{ path: "notes.txt", access: "write" }] } },
+      hostExecutionRequest: { reason: "save notes", elevation: { tier: "default" } },
     });
     expect(verdict.state).toBe("deny");
   });
@@ -67,26 +70,25 @@ describe("mode-base", () => {
     for (const mode of ["default", "auto-review", "full-access"] as const) {
       const verdict = await decide(target, { mode });
       expect(verdict.state).toBe("allow");
-      expect(verdict.reason).toContain("mode:");
+      expect(verdict.reason).toBeUndefined();
     }
   });
 
   it("allows a proven local write in default", async () => {
     const verdict = await decide(unit({ access: [{ kind: "write" }] }));
-    expect(verdict).toEqual(
-      expect.objectContaining({ state: "allow", reason: "mode:default:workspace-write-allow" }),
-    );
+    expect(verdict).toMatchObject({ state: "allow", source: "builtin/mode-base" });
+    expect(verdict.reason).toBeUndefined();
   });
 
   it("denies a proven write in read-only", async () => {
     const verdict = await decide(unit({ access: [{ kind: "write" }] }), { mode: "read-only" });
     expect(verdict.state).toBe("deny");
-    expect(verdict.reason).toBe("mode:read-only:write-forbidden");
+    expect(verdict.reason).toMatchObject({ code: "MODE_READ_ONLY_DENIED" });
   });
 
   it("denies network in read-only", async () => {
     const verdict = await decide(unit({ access: [{ kind: "network" }] }), { mode: "read-only" });
-    expect(verdict.reason).toBe("mode:read-only:network-forbidden");
+    expect(verdict.reason).toMatchObject({ code: "MODE_READ_ONLY_DENIED" });
   });
 
   it("asks for unknown effects in every mode except full-access", async () => {
@@ -122,51 +124,51 @@ describe("mode-base", () => {
       access: [{ kind: "write" }, { kind: "unknown" }, { kind: "review" }],
     }));
     expect(verdict.state).toBe("ask");
-    expect(verdict.reason).toBe("mode:default:destructive-needs-approval");
+    expect(verdict.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
   it("asks for a Host request in read-only mode", async () => {
     const verdict = await decide(unit({ access: [{ kind: "write" }] }), {
       mode: "read-only",
-      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host", scope: [{ path: "/outside/target", access: "write" }] } },
+      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host" } },
     });
     expect(verdict.state).toBe("ask");
-    expect(verdict.reason).toBe("mode:read-only:one-time-host-execution");
+    expect(verdict.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
   it("asks for a Host request outside read-only mode", async () => {
     const verdict = await decide(unit({ access: [{ kind: "write" }] }), {
-      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host", scope: [{ path: "/outside/target", access: "write" }] } },
+      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host" } },
     });
     expect(verdict.state).toBe("ask");
     expect(verdict.askFor).toBe("escalate");
-    expect(verdict.reason).toBe("mode:default:one-time-host-execution");
+    expect(verdict.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
   it("keeps an explicit Host request reviewable in full-access mode", async () => {
     const verdict = await decide(unit({ access: [{ kind: "write" }] }), {
       mode: "full-access",
-      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host", scope: [{ path: "/outside/target", access: "write" }] } },
+      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host" } },
     });
     expect(verdict.state).toBe("ask");
-    expect(verdict.reason).toBe("mode:full-access:one-time-host-execution");
+    expect(verdict.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
   it("keeps an unproven Host request reviewable instead of denying it", async () => {
     const verdict = await decide(unit({ access: [{ kind: "unknown" }] }), {
-      hostExecutionRequest: { reason: "run an unparseable command", elevation: { tier: "host", scope: [] } },
+      hostExecutionRequest: { reason: "run an unparseable command", elevation: { tier: "host" } },
     });
     expect(verdict.state).toBe("ask");
     expect(verdict.askFor).toBe("escalate");
-    expect(verdict.reason).toBe("mode:default:one-time-host-execution");
+    expect(verdict.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
   it("still denies an unproven Default request that widens the sandbox", async () => {
     const verdict = await decide(unit({ access: [{ kind: "unknown" }] }), {
-      hostExecutionRequest: { reason: "bypass", elevation: { tier: "default", scope: [] } },
+      hostExecutionRequest: { reason: "bypass", elevation: { tier: "default" } },
     });
     expect(verdict.state).toBe("deny");
-    expect(verdict.reason).toBe("mode:elevation:effects-unproven-or-unsafe");
+    expect(verdict.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 });
 
@@ -176,7 +178,7 @@ describe("explicit-rules", () => {
       rule: { decision: "deny", pattern: "git push*", origin: "global" },
     }));
     expect(verdict.state).toBe("deny");
-    expect(verdict.reason).toBe("rules:global:deny:git push*");
+    expect(verdict.reason).toMatchObject({ code: "RULE_DENIED" });
   });
 
   it("asks on a matching ask rule", async () => {
@@ -184,7 +186,7 @@ describe("explicit-rules", () => {
       rule: { decision: "ask", pattern: "npm publish*", origin: "project" },
     }));
     expect(verdict.state).toBe("ask");
-    expect(verdict.reason).toBe("rules:project:ask:npm publish*");
+    expect(verdict.reason).toMatchObject({ code: "RULE_DENIED" });
   });
 
   it("grants on a matching allow rule", async () => {
@@ -193,7 +195,7 @@ describe("explicit-rules", () => {
       rule: { decision: "allow", pattern: "npm run build*", origin: "global" },
     }));
     expect(verdict.state).toBe("allow");
-    expect(verdict.reason).toBe("rules:global:allow:npm run build*");
+    expect(verdict.reason).toBeUndefined();
   });
 
   it("cannot lift an escalation ask with an allow rule", async () => {
@@ -201,7 +203,7 @@ describe("explicit-rules", () => {
       access: [{ kind: "write" }],
       rule: { decision: "allow", pattern: "*", origin: "global" },
     }), {
-      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host", scope: [{ path: "/outside/target", access: "write" }] } },
+      hostExecutionRequest: { reason: "bypass", elevation: { tier: "host" } },
     });
     expect(verdict.state).toBe("ask");
     expect(verdict.askFor).toBe("escalate");
@@ -212,15 +214,14 @@ describe("danger-intent", () => {
   const hit = (action: "deny" | "ask", kind = "catastrophic-delete") => ({
     kind: kind as "catastrophic-delete",
     action,
-    reason: `risk:${kind}:root`,
+    reason: "root",
     unitIds: ["call-1:u0"],
   });
 
   it("denies in full-access", async () => {
     const verdict = await decide(unit({ dangers: [hit("deny")] }), { mode: "full-access" });
     expect(verdict.state).toBe("deny");
-    expect(verdict.reason).toContain("risk:catastrophic-delete:blocked:root");
-    expect(verdict.reason).not.toContain("request_tool_elevation");
+    expect(verdict.reason).toMatchObject({ code: "DANGER_DENIED" });
   });
 
   it("short-circuits before a later allow", async () => {
@@ -245,7 +246,7 @@ describe("danger-intent", () => {
   it("preserves a risk deny on the elevation channel", async () => {
     const verdict = await decide(unit({ dangers: [hit("deny")] }), { channel: "elevation" });
     expect(verdict.state).toBe("deny");
-    expect(verdict.reason).toBe("risk:catastrophic-delete:blocked:root");
+    expect(verdict.reason).toMatchObject({ code: "DANGER_DENIED" });
   });
 
   it("escalates a danger the table classifies as ask", async () => {
@@ -262,7 +263,7 @@ describe("sensitive-paths", () => {
       sensitive: [{ path: "/ws/.env", category: "dotenv", surface: "write" }],
     }), { mode: "full-access" });
     expect(verdict.state).toBe("deny");
-    expect(verdict.reason).toBe("sensitive:dotenv:write:/ws/.env");
+    expect(verdict.reason).toMatchObject({ code: "SENSITIVE_PATH_DENIED" });
   });
 
   it("denies an upload from a protected target", async () => {
@@ -294,7 +295,7 @@ describe("fallback", () => {
     const handlers = createDefaultChainHandlers();
     const verdict = await decide(unit(), { handlers: [handlers[handlers.length - 1]] });
     expect(verdict.state).toBe("ask");
-    expect(verdict.reason).toBe("fallback:no-handler");
+    expect(verdict.reason).toMatchObject({ code: "UNKNOWN_DENIED" });
     expect(verdict.askFor).toBeUndefined();
   });
 
@@ -328,7 +329,7 @@ describe("chain order", () => {
 
 describe("pre-composed accumulated verdicts", () => {
   it("respects a deny already reached before the chain runs", async () => {
-    const denied = denyVerdict("earlier", "earlier");
+    const denied = denyVerdict(reason("earlier"), "earlier");
     const verdict = await decide(unit({ access: [{ kind: "read" }] }), {
       accumulated: denied,
       handlers: createDefaultChainHandlers(),
@@ -338,7 +339,7 @@ describe("pre-composed accumulated verdicts", () => {
   });
 
   it("respects an escalation ask already reached before the chain runs", async () => {
-    const ask = askVerdict("earlier", "earlier", { askFor: "escalate" });
+    const ask = askVerdict(reason("earlier"), "earlier", { askFor: "escalate" });
     const verdict = await decide(unit({
       rule: { decision: "allow", pattern: "*", origin: "global" },
     }), { accumulated: ask });

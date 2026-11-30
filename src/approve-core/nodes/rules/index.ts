@@ -10,7 +10,7 @@ import { wildcardMatch } from "#approve-core/policy/wildcard-matcher";
 import { classifyToolKind } from "#approve-core/utils/access-intent/tool-kind";
 import { normalizeToolTargets } from "#approve-core/utils/access-intent/input-normalizer";
 import { pathFlavorForPlatform, type PathFlavor } from "#approve-core/utils/path/path-flavor";
-import { MAX_REASON_LENGTH, type CallState } from "#approve-core/contracts";
+import type { CallState, Reason } from "#approve-core/contracts";
 import type { StepContext } from "#approve-core/runtime";
 import {
   fragmentsForCall,
@@ -78,13 +78,7 @@ export interface RulesNodeOptions extends StructureAnalysisOptions {
  */
 export interface RuleHit {
   readonly decision: "allow" | "ask" | "deny";
-  readonly reason: string;
-}
-
-function clip(text: string): string {
-  return text.length <= MAX_REASON_LENGTH
-    ? text
-    : `${text.slice(0, MAX_REASON_LENGTH - 3)}...`;
+  readonly reason?: Reason;
 }
 
 function isShell(toolName: string): boolean {
@@ -155,12 +149,12 @@ export function explicitRuleHit(
   const hit = evaluator.evaluateAnyValue(surface, values ?? [value]);
   const rule = hit.rule;
   if (rule.origin === "builtin" || rule.origin === "baseline") return undefined;
-  const pattern = clip(rule.pattern);
+  const pattern = rule.pattern;
   return {
     decision: rule.action,
-    reason: clip(
-      `rules:${rule.origin}:${rule.action}:${surface}:${pattern}:${clip(hit.value)}`,
-    ),
+    ...(rule.action === "allow" ? {} : {
+      reason: { code: "RULE_DENIED", detail: `${rule.origin} ${surface} rule ${pattern}; value ${hit.value}` },
+    }),
   };
 }
 
@@ -201,10 +195,7 @@ export function allowlistHit(
       pathMatchOptions("path_read", flavor),
     )));
   if (!covered) return undefined;
-  return {
-    decision: "allow",
-    reason: clip(`rules:file-allowlist:allow:${paths.join(",")}`),
-  };
+  return { decision: "allow" };
 }
 
 /**

@@ -190,7 +190,6 @@ export function mergeShellPolicies(
   const anyMode = Object.values(modes ?? {}).some((mode) => mode !== undefined);
   const analysis = mergeAnalysis(globalPolicy?.analysis, projectPolicy?.analysis);
   const policy: ShellPolicy = {
-    version: 1,
     ...(analysis === undefined ? {} : { analysis }),
     ...(anyMode && modes !== undefined ? { modes } : {}),
     rules: [...globalRules, ...projectRules],

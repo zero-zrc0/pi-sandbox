@@ -8,61 +8,6 @@
     "$schema": {
       "type": "string"
     },
-    "debugLog": {
-      "type": "boolean"
-    },
-    "permissionReviewLog": {
-      "type": "boolean"
-    },
-    "doublePressToConfirm": {
-      "type": "boolean"
-    },
-    "forwardingTimeoutMs": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "promptTimeoutMs": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "promptMaxRows": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "promptFieldMaxWidth": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "reviewLogFieldMaxWidth": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "toolInputPreviewMaxLength": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "toolTextSummaryMaxLength": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "promptNotifications": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "enum": [
-          "bell",
-          "osc9",
-          "osc777"
-        ]
-      }
-    },
     "piInfrastructureReadPaths": {
       "type": "array",
       "items": {
@@ -70,11 +15,298 @@
         "minLength": 1
       }
     },
-    "permission": {
+    "policy": {
       "type": "object",
-      "propertyNames": {
-        "type": "string",
-        "minLength": 1
+      "properties": {
+        "shell": {
+          "type": "object",
+          "properties": {
+            "analysis": {
+              "type": "object",
+              "properties": {
+                "timeoutMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxInputBytes": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxOutputBytes": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxAstNodes": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxDepth": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "additionalProperties": false
+            },
+            "modes": {
+              "type": "object",
+              "properties": {
+                "read-only": {
+                  "type": "object",
+                  "properties": {
+                    "unmatched": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "uncertain": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "forbidEffects": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "file.read",
+                          "file.create",
+                          "file.write",
+                          "file.delete",
+                          "network",
+                          "process.spawn",
+                          "system"
+                        ]
+                      }
+                    },
+                    "exceptions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ruleId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "effects": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "file.read",
+                                "file.create",
+                                "file.write",
+                                "file.delete",
+                                "network",
+                                "process.spawn",
+                                "system"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "ruleId",
+                          "effects"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "default": {
+                  "type": "object",
+                  "properties": {
+                    "unmatched": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "uncertain": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "defaultPolicy": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "sandbox-run"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "auto-review": {
+                  "type": "object",
+                  "properties": {
+                    "unmatched": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "uncertain": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "defaultPolicy": {
+                      "type": "string",
+                      "enum": [
+                        "ask",
+                        "sandbox-run"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "full-access": {
+                  "type": "object",
+                  "properties": {
+                    "unmatched": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "uncertain": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "rules": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "node": {
+                    "type": "string",
+                    "enum": [
+                      "builtin/powershell",
+                      "builtin/external-command"
+                    ]
+                  },
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "tools": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "shells": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "bash",
+                            "powershell"
+                          ]
+                        }
+                      },
+                      "modes": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "read-only",
+                            "default",
+                            "auto-review",
+                            "full-access"
+                          ]
+                        }
+                      },
+                      "cwd": {
+                        "type": "object",
+                        "properties": {
+                          "within": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        },
+                        "required": [
+                          "within"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "when": {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  "then": {
+                    "type": "object",
+                    "properties": {
+                      "decision": {
+                        "type": "string",
+                        "enum": [
+                          "allow",
+                          "ask",
+                          "deny"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "decision"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "id",
+                  "node",
+                  "when",
+                  "then"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": {
         "anyOf": [
@@ -157,15 +389,6 @@
       },
       "additionalProperties": {
         "$ref": "#/$defs/CommandEffectDeclaration"
-      }
-    },
-    "permissionDialogKeys": {
-      "type": "object",
-      "propertyNames": {
-        "type": "string"
-      },
-      "additionalProperties": {
-        "type": "string"
       }
     },
     "mode": {
@@ -283,7 +506,7 @@
                   "type": "string",
                   "const": "custom"
                 },
-                "baseUrl": {
+                "url": {
                   "type": "string",
                   "minLength": 1
                 },
@@ -294,6 +517,9 @@
                 "apiKey": {
                   "type": "string",
                   "minLength": 1
+                },
+                "sendModel": {
+                  "type": "boolean"
                 },
                 "timeoutMs": {
                   "default": 15000,
@@ -322,7 +548,7 @@
               },
               "required": [
                 "type",
-                "baseUrl",
+                "url",
                 "model"
               ],
               "additionalProperties": false
@@ -331,11 +557,6 @@
         },
         "timeoutMs": {
           "default": 15000,
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
-        },
-        "queueTimeoutMs": {
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -350,257 +571,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "toolBindings": {
-      "default": [],
-      "type": "array",
-      "items": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "tool": {
-                "type": "string",
-                "minLength": 1
-              },
-              "profile": {
-                "type": "string",
-                "enum": [
-                  "file-reader",
-                  "file-search",
-                  "file-writer",
-                  "file-editor"
-                ]
-              },
-              "locations": {
-                "minItems": 1,
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "pointer": {
-                      "type": "string"
-                    },
-                    "access": {
-                      "type": "string",
-                      "enum": [
-                        "read",
-                        "write"
-                      ]
-                    },
-                    "whenAbsent": {
-                      "type": "string",
-                      "enum": [
-                        "error",
-                        "cwd"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "pointer",
-                    "access"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "origin": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "tool",
-              "profile",
-              "locations",
-              "origin"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "tool": {
-                "type": "string",
-                "minLength": 1
-              },
-              "profile": {
-                "type": "string",
-                "enum": [
-                  "file-reader",
-                  "file-search",
-                  "file-writer",
-                  "file-editor"
-                ]
-              },
-              "locations": {
-                "minItems": 1,
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "pointer": {
-                      "type": "string"
-                    },
-                    "access": {
-                      "type": "string",
-                      "enum": [
-                        "read",
-                        "write"
-                      ]
-                    },
-                    "whenAbsent": {
-                      "type": "string",
-                      "enum": [
-                        "error",
-                        "cwd"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "pointer",
-                    "access"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "package": {
-                "type": "string",
-                "pattern": "^(?:@[a-z0-9][a-z0-9._-]*\\/)?[a-z0-9][a-z0-9._-]*$"
-              },
-              "entry": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "tool",
-              "profile",
-              "locations",
-              "package"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      }
-    },
-    "toolRules": {
-      "default": [],
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "match": {
-            "type": "object",
-            "properties": {
-              "tool": {
-                "type": "string",
-                "minLength": 1
-              },
-              "args": {
-                "type": "object",
-                "propertyNames": {
-                  "type": "string"
-                },
-                "additionalProperties": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              }
-            },
-            "required": [
-              "tool"
-            ],
-            "additionalProperties": false
-          },
-          "decision": {
-            "type": "string",
-            "enum": [
-              "allow",
-              "deny"
-            ]
-          },
-          "profile": {
-            "type": "string",
-            "enum": [
-              "file-reader",
-              "file-search",
-              "file-writer",
-              "file-editor"
-            ]
-          },
-          "locations": {
-            "minItems": 1,
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "pointer": {
-                  "type": "string"
-                },
-                "access": {
-                  "type": "string",
-                  "enum": [
-                    "read",
-                    "write"
-                  ]
-                },
-                "whenAbsent": {
-                  "type": "string",
-                  "enum": [
-                    "error",
-                    "cwd"
-                  ]
-                }
-              },
-              "required": [
-                "pointer",
-                "access"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "sandbox": {
-            "type": "object",
-            "properties": {
-              "package": {
-                "type": "string",
-                "pattern": "^(?:@[a-z0-9][a-z0-9._-]*\\/)?[a-z0-9][a-z0-9._-]*$"
-              },
-              "entry": {
-                "type": "string",
-                "minLength": 1
-              },
-              "path": {
-                "type": "string",
-                "minLength": 1
-              },
-              "description": {
-                "type": "string"
-              },
-              "parameters": {
-                "type": "object",
-                "propertyNames": {
-                  "type": "string"
-                },
-                "additionalProperties": {}
-              },
-              "config": {}
-            },
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "id",
-          "match",
-          "decision"
-        ],
-        "additionalProperties": false
-      }
     },
     "learning": {
       "default": {},
@@ -617,6 +587,64 @@
       "default": {},
       "type": "object",
       "properties": {
+        "filesystem": {
+          "type": "object",
+          "properties": {
+            "read": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "granularity": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "granularity"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "write": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "granularity": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "granularity"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "read",
+            "write"
+          ],
+          "additionalProperties": false
+        },
         "network": {
           "oneOf": [
             {
@@ -690,148 +718,6 @@
               "additionalProperties": false
             }
           ]
-        },
-        "shell": {
-          "type": "object",
-          "properties": {
-            "filesystem": {
-              "type": "object",
-              "properties": {
-                "read": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "path": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "granularity": {
-                        "type": "string",
-                        "enum": [
-                          "file",
-                          "directory"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "path",
-                      "granularity"
-                    ],
-                    "additionalProperties": false
-                  }
-                },
-                "write": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "path": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "granularity": {
-                        "type": "string",
-                        "enum": [
-                          "file",
-                          "directory"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "path",
-                      "granularity"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              },
-              "required": [
-                "read",
-                "write"
-              ],
-              "additionalProperties": false
-            },
-            "network": {
-              "oneOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
-                      "type": "string",
-                      "const": "none"
-                    }
-                  },
-                  "required": [
-                    "mode"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
-                      "type": "string",
-                      "const": "all"
-                    }
-                  },
-                  "required": [
-                    "mode"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
-                      "type": "string",
-                      "const": "allowlist"
-                    },
-                    "allow": {
-                      "minItems": 1,
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "host": {
-                            "type": "string",
-                            "minLength": 1
-                          },
-                          "port": {
-                            "anyOf": [
-                              {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 65535
-                              },
-                              {
-                                "type": "string",
-                                "const": "any"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "host"
-                        ],
-                        "additionalProperties": false
-                      }
-                    }
-                  },
-                  "required": [
-                    "mode",
-                    "allow"
-                  ],
-                  "additionalProperties": false
-                }
-              ]
-            }
-          },
-          "required": [
-            "filesystem",
-            "network"
-          ],
-          "additionalProperties": false
         },
         "denyPaths": {
           "type": "array",
@@ -907,432 +793,10 @@
         }
       },
       "additionalProperties": false
-    },
-    "shellPolicy": {
-      "type": "object",
-      "properties": {
-        "version": {
-          "type": "number",
-          "const": 1
-        },
-        "analysis": {
-          "type": "object",
-          "properties": {
-            "timeoutMs": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "maxInputBytes": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "maxOutputBytes": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "maxAstNodes": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            },
-            "maxDepth": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            }
-          },
-          "additionalProperties": false
-        },
-        "modes": {
-          "type": "object",
-          "properties": {
-            "read-only": {
-              "type": "object",
-              "properties": {
-                "unmatched": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "deny"
-                  ]
-                },
-                "uncertain": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "deny"
-                  ]
-                },
-                "forbidEffects": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "file.read",
-                      "file.create",
-                      "file.write",
-                      "file.delete",
-                      "network",
-                      "process.spawn",
-                      "system"
-                    ]
-                  }
-                },
-                "exceptions": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "ruleId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "effects": {
-                        "minItems": 1,
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "enum": [
-                            "file.read",
-                            "file.create",
-                            "file.write",
-                            "file.delete",
-                            "network",
-                            "process.spawn",
-                            "system"
-                          ]
-                        }
-                      }
-                    },
-                    "required": [
-                      "ruleId",
-                      "effects"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              },
-              "additionalProperties": false
-            },
-            "default": {
-              "type": "object",
-              "properties": {
-                "unmatched": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "deny"
-                  ]
-                },
-                "uncertain": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "deny"
-                  ]
-                },
-                "defaultPolicy": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "sandbox-run"
-                  ]
-                }
-              },
-              "additionalProperties": false
-            },
-            "auto-review": {
-              "type": "object",
-              "properties": {
-                "unmatched": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "deny"
-                  ]
-                },
-                "uncertain": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "deny"
-                  ]
-                },
-                "defaultPolicy": {
-                  "type": "string",
-                  "enum": [
-                    "ask",
-                    "sandbox-run"
-                  ]
-                }
-              },
-              "additionalProperties": false
-            },
-            "full-access": {
-              "type": "object",
-              "properties": {
-                "unmatched": {
-                  "type": "string",
-                  "enum": [
-                    "allow",
-                    "ask",
-                    "deny"
-                  ]
-                },
-                "uncertain": {
-                  "type": "string",
-                  "enum": [
-                    "allow",
-                    "ask",
-                    "deny"
-                  ]
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        "rules": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "node": {
-                "type": "string",
-                "enum": [
-                  "builtin/powershell",
-                  "builtin/external-command"
-                ]
-              },
-              "scope": {
-                "type": "object",
-                "properties": {
-                  "tools": {
-                    "minItems": 1,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  },
-                  "shells": {
-                    "minItems": 1,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "bash",
-                        "powershell"
-                      ]
-                    }
-                  },
-                  "modes": {
-                    "minItems": 1,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "read-only",
-                        "default",
-                        "auto-review",
-                        "full-access"
-                      ]
-                    }
-                  },
-                  "cwd": {
-                    "type": "object",
-                    "properties": {
-                      "within": {
-                        "minItems": 1,
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "minLength": 1
-                        }
-                      }
-                    },
-                    "required": [
-                      "within"
-                    ],
-                    "additionalProperties": false
-                  }
-                },
-                "additionalProperties": false
-              },
-              "when": {
-                "$ref": "#/$defs/__schema0"
-              },
-              "then": {
-                "type": "object",
-                "properties": {
-                  "decision": {
-                    "type": "string",
-                    "enum": [
-                      "allow",
-                      "ask",
-                      "deny"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "decision"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "required": [
-              "id",
-              "node",
-              "when",
-              "then"
-            ],
-            "additionalProperties": false
-          }
-        }
-      },
-      "required": [
-        "version"
-      ],
-      "additionalProperties": false
-    },
-    "migration": {
-      "type": "object",
-      "properties": {
-        "version": {
-          "type": "number",
-          "const": 1
-        },
-        "from": {
-          "type": "string",
-          "enum": [
-            "legacy-global-policy",
-            "legacy-project-policy",
-            "legacy-extension-config"
-          ]
-        }
-      },
-      "required": [
-        "version",
-        "from"
-      ],
-      "additionalProperties": false
     }
   },
   "additionalProperties": false,
   "$defs": {
-    "CommandEffectDeclaration": {
-      "type": "object",
-      "properties": {
-        "effects": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "read",
-                "write"
-              ]
-            },
-            {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "read",
-                  "write"
-                ]
-              }
-            }
-          ]
-        },
-        "unlessOption": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 2
-          }
-        },
-        "subcommands": {
-          "type": "object",
-          "propertyNames": {
-            "type": "string",
-            "minLength": 1
-          },
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/CommandEffectDeclaration"
-              },
-              {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "read",
-                      "write"
-                    ]
-                  },
-                  {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "read",
-                        "write"
-                      ]
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "JsonValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "number"
-        },
-        {
-          "type": "string"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        }
-      ]
-    },
     "__schema0": {
       "type": "object",
       "properties": {
@@ -1584,6 +1048,106 @@
         }
       },
       "additionalProperties": false
+    },
+    "CommandEffectDeclaration": {
+      "type": "object",
+      "properties": {
+        "effects": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "read",
+                "write"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "write"
+                ]
+              }
+            }
+          ]
+        },
+        "unlessOption": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 2
+          }
+        },
+        "subcommands": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CommandEffectDeclaration"
+              },
+              {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write"
+                    ]
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "read",
+                        "write"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        }
+      ]
     }
   }
 }

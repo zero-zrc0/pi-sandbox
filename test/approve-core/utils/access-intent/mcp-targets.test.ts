@@ -5,11 +5,6 @@ import {
   parseQualifiedToolName,
   toolCallCandidates,
   MCP_CALL_CANDIDATE,
-  MCP_CONNECT_CANDIDATE,
-  MCP_DESCRIBE_CANDIDATE,
-  MCP_LIST_CANDIDATE,
-  MCP_SEARCH_CANDIDATE,
-  MCP_STATUS_CANDIDATE,
   sanitizeMcpName,
 } from "#approve-core/utils/access-intent/mcp-targets";
 
@@ -70,27 +65,12 @@ describe("toolCallCandidates", () => {
 });
 
 describe("generateMcpProxyCandidates", () => {
-  it("selects exactly one operation category by priority", () => {
-    expect(generateMcpProxyCandidates({ tool: "gh:x" }, []).at(-1)).toBe(MCP_CALL_CANDIDATE);
-    expect(generateMcpProxyCandidates({ connect: "fs", server: "srv" }, []).at(-1)).toBe(MCP_CONNECT_CANDIDATE);
-    expect(generateMcpProxyCandidates({ describe: "gh:x" }, []).at(-1)).toBe(MCP_DESCRIBE_CANDIDATE);
-    expect(generateMcpProxyCandidates({ search: "issu" }, []).at(-1)).toBe(MCP_SEARCH_CANDIDATE);
-    expect(generateMcpProxyCandidates({ server: "gh" }, []).at(-1)).toBe(MCP_LIST_CANDIDATE);
-    expect(generateMcpProxyCandidates({}, []).at(-1)).toBe(MCP_STATUS_CANDIDATE);
-  });
-
   it("ignores empty values and dedupes", () => {
     const candidates = generateMcpProxyCandidates({ server: "  ", tool: "a:b" }, []);
     expect(candidates.filter((c) => c.trim().length === 0)).toHaveLength(0);
     expect(new Set(candidates).size).toBe(candidates.length);
   });
 
-  it("describe uses the tool target shape with the describe category", () => {
-    const call = generateMcpProxyCandidates({ tool: "gh:x" }, []);
-    const describe = generateMcpProxyCandidates({ describe: "gh:x" }, []);
-    expect(describe.slice(0, -1)).toEqual(call.slice(0, -1));
-    expect(describe.at(-1)).toBe(MCP_DESCRIBE_CANDIDATE);
-  });
 });
 
 describe("generatePiMcpCandidates", () => {

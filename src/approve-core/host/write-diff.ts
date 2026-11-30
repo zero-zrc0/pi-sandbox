@@ -1,11 +1,9 @@
-import { generateDiffString } from "@earendil-works/pi-coding-agent";
-
 /**
  * Red/green preview lines for write/edit approvals.
  *
  * Pure helpers only: the caller reads the old file content and hands both
- * sides to {@link buildWriteDiff}. Keeping this module free of TUI/theme
- * state lets the truncation logic be unit-tested without a terminal.
+ * sides to {@link buildEditDiff}. Keeping this module free of TUI/theme state
+ * lets the preview logic be unit-tested without a terminal.
  */
 
 export type DiffLineKind = "add" | "remove" | "context" | "plain" | "syntax";
@@ -16,13 +14,6 @@ export interface DiffLine {
   readonly text: string;
 }
 
-/** Lines shown while collapsed (matches Claude's Write preview cap). */
-export const DIFF_PREVIEW_LINES = 10;
-/** Lines shown after Show more is expanded. */
-export const DIFF_EXPANDED_LINES = 25;
-/** Old/new content larger than this skips the diff and shows a new-only preview. */
-export const MAX_DIFF_INPUT_BYTES = 512 * 1024;
-
 function splitLines(content: string): string[] {
   if (content === "") return [];
   const normalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -30,24 +21,6 @@ function splitLines(content: string): string[] {
   // A trailing newline terminates the last line, it is not an extra empty line.
   if (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
   return parts;
-}
-
-export function buildWriteDiff(oldContent: string, newContent: string): DiffLine[] {
-  const oldNormalized = oldContent.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const newNormalized = newContent.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  if (oldNormalized === newNormalized) {
-    return splitLines(newNormalized).map((text, index) => ({ kind: "context", lineNumber: index + 1, text }));
-  }
-  const { diff } = generateDiffString(oldNormalized, newNormalized, Number.MAX_SAFE_INTEGER);
-  return diff.split("\n").map((line) => {
-    const match = /^([+ -])\s*(\d+) (.*)$/.exec(line);
-    if (!match) return { kind: "plain" as const, text: line };
-    return {
-      kind: match[1] === "+" ? "add" as const : match[1] === "-" ? "remove" as const : "context" as const,
-      lineNumber: Number(match[2]),
-      text: match[3]!,
-    };
-  });
 }
 
 /** A single oldText -> newText edit as remove/add lines without line numbers. */
@@ -58,14 +31,12 @@ export function buildEditDiff(oldText: string, newText: string): DiffLine[] {
   return result;
 }
 
-export function isWithinDiffLimit(oldContent: string, newContent: string): boolean {
-  return (
-    Buffer.byteLength(oldContent, "utf8") <= MAX_DIFF_INPUT_BYTES &&
-    Buffer.byteLength(newContent, "utf8") <= MAX_DIFF_INPUT_BYTES
-  );
-}
-
-/** New-only preview for files too large to diff. */
+/**
+ * New-content preview for a write approval, one entry per line.
+ *
+ * This is the whole content, deliberately without a size gate: the write
+ * approval must show what will be written.
+ */
 export function fallbackPreview(newContent: string): DiffLine[] {
   return splitLines(newContent)
     .map((text, index) => ({

@@ -6,7 +6,9 @@ import {
   type StepState,
   type UnitDecision,
   type UnitState,
+  type Reason,
 } from "#approve-core/contracts";
+import { isReasonCode } from "#approve-core/reasons";
 import type { ChainNode, StepContext } from "#approve-core/runtime";
 import { jsonDigest } from "../../../json";
 
@@ -31,16 +33,20 @@ export interface IdentityNodeOptions {
   };
 }
 
-const DENY_REASON_PREFIX = "identity-denied:";
-
-function clip(text: string): string {
-  return text.length <= MAX_REASON_LENGTH
-    ? text
-    : `${text.slice(0, MAX_REASON_LENGTH - 3)}...`;
-}
-
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
+}
+
+function validReason(value: unknown, required: boolean): value is string | Reason | undefined {
+  if (value === undefined) return !required;
+  if (typeof value === "string") return value.length > 0 && value.length <= MAX_REASON_LENGTH;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const reason = value as Record<string, unknown>;
+  const hasDetail = Object.hasOwn(reason, "detail");
+  const keys = Object.keys(reason);
+  return keys.length === (hasDetail ? 2 : 1) &&
+    isReasonCode(reason.code) &&
+    (!hasDetail || (typeof reason.detail === "string" && reason.detail.length <= MAX_REASON_LENGTH));
 }
 
 function safeDigest(value: unknown): string | undefined {
@@ -95,7 +101,7 @@ function verifyUnit(unit: UnitState, revision: number): readonly string[] {
     issues.push("unit-decision");
   }
   if (!nonEmpty(unit.source)) issues.push("unit-source");
-  if (!nonEmpty(unit.reason) || unit.reason.length > MAX_REASON_LENGTH) {
+  if (!validReason(unit.reason, unit.decision !== "allow")) {
     issues.push("unit-reason");
   }
   if (!Array.isArray(unit.history) || unit.history.length === 0) {
@@ -107,7 +113,7 @@ function verifyUnit(unit: UnitState, revision: number): readonly string[] {
     first.revision !== 1 ||
     first.nodeId !== "structure-analysis" ||
     first.decision !== "ask" ||
-    !nonEmpty(first.reason)
+    !validReason(first.reason, true)
   ) {
     issues.push("unit-origin");
   }
@@ -120,9 +126,7 @@ function verifyUnit(unit: UnitState, revision: number): readonly string[] {
       typeof record.nodeId !== "string" ||
       record.nodeId.length === 0 ||
       (record.decision !== "allow" && record.decision !== "ask" && record.decision !== "deny") ||
-      typeof record.reason !== "string" ||
-      record.reason.length === 0 ||
-      record.reason.length > MAX_REASON_LENGTH
+      !validReason(record.reason, record.decision !== "allow")
     ) {
       issues.push(`unit-history-${index}`);
       break;
@@ -266,14 +270,13 @@ export function verifyStepIdentity(
   return Object.freeze([...issues]);
 }
 
-function denyCall(call: CallState, reason: string): readonly UnitDecision[] {
+function denyCall(call: CallState, detail: string): readonly UnitDecision[] {
   if (call.units.some((unit) => unit.decision === "deny")) return [];
-  const text = clip(`${DENY_REASON_PREFIX}${reason}`);
   return call.units.map((unit) => Object.freeze({
     toolCallId: call.toolCallId,
     unitId: unit.unitId,
     decision: "deny" as const,
-    reason: text,
+    reason: { code: "HOST_CHECK_FAILED" as const, detail },
   }));
 }
 
@@ -297,13 +300,13 @@ export function createIdentityNode(options: IdentityNodeOptions = {}): ChainNode
       if (expectedIssue) {
         return {
           decisions: state.calls.flatMap((call) =>
-            denyCall(call, "identity:step:host-expectation")),
+            denyCall(call, "host expectation did not match the frozen step")),
         };
       }
 
       const analysis = analyzeIdentity(capture, state);
       if (analysis.stepIssues.length > 0) {
-        const reason = `identity:step:${analysis.stepIssues.join(",")}`;
+        const reason = analysis.stepIssues.join(", ");
         return {
           decisions: state.calls.flatMap((call) => denyCall(call, reason)),
         };
@@ -316,7 +319,7 @@ export function createIdentityNode(options: IdentityNodeOptions = {}): ChainNode
         const unitIssue = issues.some((issue) => issue.startsWith("unit"));
         decisions.push(...denyCall(
           call,
-          `${unitIssue ? "identity:unit" : "identity:call"}:${call.toolCallId}:${issues.join(",")}`,
+          `${unitIssue ? "unit" : "call"} ${call.toolCallId}: ${issues.join(", ")}`,
         ));
       }
       return { decisions };

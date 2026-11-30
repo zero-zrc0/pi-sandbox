@@ -98,16 +98,6 @@ function makeInvocation(
   if (!seed.ok) throw new Error("expected complete invocation seed");
   const captured = finalizeToolInvocation(seed.seed, {
     requestId: "request-1",
-    scopes: [
-      {
-        id: "scope-1",
-        surface: definition.definition.name,
-        target: input.path,
-        access: "read",
-        state: "ask",
-        source: "tool",
-      },
-    ],
     executionBinding: {
       status: "bound",
       owner: "a04-test",
@@ -826,7 +816,6 @@ describe("owned tool execute binding", () => {
     if (!seed.ok) throw new Error("expected complete invocation seed");
     const captured = finalizeToolInvocation(seed.seed, {
       requestId: "request-1",
-      scopes: [],
       executionBinding: {
         status: "unavailable",
         reason: "host-tool-execute-is-not-interceptable",

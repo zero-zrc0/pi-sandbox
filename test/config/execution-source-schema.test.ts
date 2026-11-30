@@ -8,7 +8,6 @@ import {
   filesystemGrantSchema,
   networkDestinationSchema,
   networkScopeSchema,
-  shellExecutionPermissionsSchema,
   type ExecutionConfig,
 } from "#config/execution-source-schema";
 
@@ -123,22 +122,36 @@ describe("execution configuration", () => {
     expect(executionConfigSchema.parse({})).toEqual({});
   });
 
-  it("accepts shared network and shell grants without per-service sources", () => {
+  it("accepts shared network and filesystem grants without per-service sources", () => {
     const value: ExecutionConfig = {
       network: { mode: "allowlist", allow: [{ host: "github.com" }] },
-      shell: {
-        filesystem: { read: [{ path: "/workspace", granularity: "directory" }], write: [] },
-        network: { mode: "all" },
-      },
+      filesystem: { read: [{ path: "/workspace", granularity: "directory" }], write: [] },
+      denyPaths: ["/workspace/.git"],
     };
     expect(executionConfigSchema.parse(value)).toEqual(value);
-    expect(shellExecutionPermissionsSchema.parse(value.shell)).toEqual(value.shell);
+    expect(executionFilesystemPermissionsSchema.parse(value.filesystem)).toEqual(value.filesystem);
+  });
+
+  it("accepts a filesystem grant pair on its own", () => {
+    expect(executionConfigSchema.parse({
+      filesystem: {
+        read: [{ path: "src", granularity: "directory" }],
+        write: [{ path: "out.txt", granularity: "file" }],
+      },
+    })).toEqual({
+      filesystem: {
+        read: [{ path: "src", granularity: "directory" }],
+        write: [{ path: "out.txt", granularity: "file" }],
+      },
+    });
   });
 
   it.each([
     { sources: [] },
     { secrets: {} },
     { network: { kind: "none" } },
+    { shell: { filesystem: { read: [], write: [] } } },
+    { filesystem: { read: [] } },
     [],
   ])("rejects removed or invalid execution fields %j", value => {
     expect(accept(executionConfigSchema, value)).toBe(false);
@@ -149,7 +162,10 @@ describe("execution JSON schema", () => {
   it("generates draft 2020-12 input JSON", () => {
     const published = jsonSchema(executionConfigSchema);
     expect(published["$schema"]).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(published.properties).toHaveProperty("filesystem");
+    expect(published.properties).toHaveProperty("network");
     expect(published.properties).not.toHaveProperty("sources");
+    expect(published.properties).not.toHaveProperty("shell");
   });
 
   it("publishes allowlists with a minimum of one item", () => {

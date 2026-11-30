@@ -1,8 +1,8 @@
 /**
  * Sandbox-hosted third-party tools (design §6).
  *
- * A rule whose `sandbox` field is set declares one tool module that pi-sandbox
- * exposes to the model and runs inside the OS sandbox. Two execution paths
+ * One `sandboxTools` declaration names a tool module that pi-sandbox exposes
+ * to the model and runs inside the OS sandbox. Two execution paths
  * exist for the same metadata:
  *
  * - the sandbox path (restricted modes) runs one worker process inside the
@@ -17,13 +17,41 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { formatPiSandboxError } from "../error-format";
+import type { ReasonCode } from "#approve-core/reasons";
 import type { ApprovalChainConfigSnapshot } from "#config/owner";
 import type { JsonValue } from "../json";
 import type { AnyToolDefinition } from "./pi";
 
 /** Upper bound for one sandbox tool call; the host terminates the worker. */
 export const SANDBOX_TOOL_TIMEOUT_MS = 60_000;
+
+export class SandboxToolFailure extends Error {
+  constructor(readonly code: ReasonCode, readonly detail: string) {
+    super();
+    this.name = "SandboxToolFailure";
+  }
+}
+
+const CONTROLLED_REFUSAL_CODES: Readonly<Record<string, ReasonCode>> = Object.freeze({
+  "action-changed-before-execution": "HOST_CHECK_FAILED",
+  "approved-action-unavailable": "HOST_EXECUTION_UNAVAILABLE",
+  "environment-not-allowed": "SANDBOX_DENIED",
+  "invalid-plan": "HOST_CHECK_FAILED",
+  "plan-invalidated": "HOST_CHECK_FAILED",
+  "protected-path": "SENSITIVE_PATH_DENIED",
+  "requester-unavailable": "HOST_EXECUTION_UNAVAILABLE",
+  "sandbox-deadline-exceeded": "HOST_CHECK_FAILED",
+  "sandbox-protocol-error": "HOST_EXECUTION_UNAVAILABLE",
+  "sandbox-queue-full": "HOST_EXECUTION_UNAVAILABLE",
+  "session-disposed": "APPROVAL_CHANNEL_UNAVAILABLE",
+  "sandbox-unavailable": "HOST_EXECUTION_UNAVAILABLE",
+  "scope-expansion": "SANDBOX_DENIED",
+  "unsupported-operation": "UNKNOWN_DENIED",
+});
+
+export function sandboxToolRefusalCode(code: string): ReasonCode | undefined {
+  return CONTROLLED_REFUSAL_CODES[code];
+}
 
 /** Default parameter schema for a tool that takes no declared arguments. */
 export const EMPTY_TOOL_PARAMETERS = Object.freeze({
@@ -48,7 +76,6 @@ export interface SandboxToolSpec {
 }
 
 export interface SandboxToolSpecDiagnostic {
-  readonly ruleId: string;
   readonly name: string;
   readonly reason: string;
 }
@@ -94,12 +121,12 @@ export function sandboxToolStateDirectory(cwd: string, toolName: string): string
 }
 
 /**
- * Derive the registrable tool specs from the effective rule table. The first
+ * Derive registrable tool specs from the effective declarations. The first
  * declaration of one name wins; a declaration that cannot be resolved is
  * reported once instead of failing the whole configuration.
  */
 export function resolveSandboxToolSpecs(
-  snapshot: Pick<ApprovalChainConfigSnapshot, "toolRules" | "paths" | "cwd">,
+  snapshot: Pick<ApprovalChainConfigSnapshot, "sandboxTools" | "paths" | "cwd">,
   cwd: string,
 ): SandboxToolSpecsResult {
   const specs: SandboxToolSpec[] = [];
@@ -111,13 +138,11 @@ export function resolveSandboxToolSpecs(
   const workspaceDirectory = snapshot.cwd;
   const projectDirectory = snapshot.paths.projectConfigDir;
   const globalDirectory = snapshot.paths.globalConfigDir;
-  for (const entry of snapshot.toolRules) {
-    const rule = entry.rule;
-    const sandbox = rule.sandbox;
-    if (rule.decision !== "allow" || sandbox === undefined) continue;
-    const name = rule.match.tool;
+  for (const entry of snapshot.sandboxTools) {
+    const sandbox = entry;
+    const name = entry.name;
     if (!nonEmpty(name) || !isConcreteToolName(name)) {
-      diagnostics.push({ ruleId: rule.id, name, reason: "tool-name-not-concrete" });
+      diagnostics.push({ name, reason: "tool-name-not-concrete" });
       continue;
     }
     if (seen.has(name)) continue;
@@ -129,14 +154,14 @@ export function resolveSandboxToolSpecs(
       modulePath = resolvePackageModule(scopeDirectory, sandbox.package, sandbox.entry);
     }
     if (modulePath === undefined || !existsSync(modulePath) || !statSync(modulePath).isFile()) {
-      diagnostics.push({ ruleId: rule.id, name, reason: "module-not-found" });
+      diagnostics.push({ name, reason: "module-not-found" });
       continue;
     }
     const stateDirectory = sandboxToolStateDirectory(cwd, name);
     try {
       mkdirSync(stateDirectory, { recursive: true });
     } catch {
-      diagnostics.push({ ruleId: rule.id, name, reason: "state-directory-unavailable" });
+      diagnostics.push({ name, reason: "state-directory-unavailable" });
       continue;
     }
     seen.add(name);
@@ -155,27 +180,24 @@ export function resolveSandboxToolSpecs(
 }
 
 /**
- * Whether the effective rule table still declares concrete tool `name` as a
- * sandbox tool.
+ * Whether the effective configuration still declares concrete tool `name` as
+ * a sandbox tool.
  *
  * `resolveSandboxToolSpecs` derives every registrable tool (and every
  * diagnostic) from exactly this declaration shape, so this predicate is the
  * live counterpart of that resolution: it stays true for a declared name whose
  * module cannot be resolved (that path keeps its own reason) and turns false as
- * soon as the rule is removed or loses its `sandbox` field. It deliberately does
+ * soon as the declaration is removed. It deliberately does
  * not repeat the resolution checks (module exists, state directory usable,
  * name is concrete — the last is enforced at config load). Deriving it per
  * call, instead of remembering retired names in the process, keeps one
- * session's rule table from retiring a name another session still declares.
+ * session's declarations from retiring a name another session still declares.
  */
 export function declaresSandboxTool(
-  snapshot: Pick<ApprovalChainConfigSnapshot, "toolRules">,
+  snapshot: Pick<ApprovalChainConfigSnapshot, "sandboxTools">,
   name: string,
 ): boolean {
-  return snapshot.toolRules.some((entry) =>
-    entry.rule.decision === "allow" &&
-    entry.rule.sandbox !== undefined &&
-    entry.rule.match.tool === name);
+  return snapshot.sandboxTools.some((entry) => entry.name === name);
 }
 
 export interface SandboxToolHostContext {
@@ -186,7 +208,7 @@ export interface SandboxToolHostContext {
 /** Shape of one tool module result; an invalid shape is an execution error. */
 function readToolResult(value: unknown): { content: readonly unknown[]; details?: unknown; isError?: boolean } {
   if (!isPlainObject(value) || !Array.isArray(value.content)) {
-    throw new Error(formatPiSandboxError("sandbox-tool-invalid-result: execute() must return { content: [...] }"));
+    throw new SandboxToolFailure("HOST_CHECK_FAILED", "execute() must return { content: [...] }");
   }
   return value as unknown as { content: readonly unknown[]; details?: unknown; isError?: boolean };
 }
@@ -196,7 +218,7 @@ function readToolResult(value: unknown): { content: readonly unknown[]; details?
  *
  * Used only in `full-access`, where there is no sandbox to enter. The module is
  * still loaded by path: the host never imports plugin code for metadata, and a
- * load failure stays a readable tool error (`sandbox-tool-not-loadable`).
+ * load failures use a fixed host-execution refusal message.
  */
 export async function runSandboxToolOnHost(
   spec: SandboxToolSpec,
@@ -213,16 +235,16 @@ export async function runSandboxToolOnHost(
   try {
     module = await import(pathToFileURL(spec.modulePath).href) as { execute?: unknown; probe?: unknown };
   } catch (error) {
-    throw new Error(formatPiSandboxError(`sandbox-tool-not-loadable: ${spec.name}: ${error instanceof Error ? error.message : String(error)}`));
+    throw new SandboxToolFailure("HOST_EXECUTION_UNAVAILABLE", error instanceof Error ? error.message : String(error));
   }
   if (typeof module.execute !== "function") {
-    throw new Error(formatPiSandboxError(`sandbox-tool-not-loadable: ${spec.name}: module does not export execute()`));
+    throw new SandboxToolFailure("HOST_EXECUTION_UNAVAILABLE", "sandbox tool module does not export execute");
   }
   if (typeof module.probe === "function") {
     try {
       await (module.probe as () => unknown)();
     } catch (error) {
-      throw new Error(formatPiSandboxError(`sandbox-tool-not-loadable: ${spec.name}: ${error instanceof Error ? error.message : String(error)}`));
+      throw new SandboxToolFailure("HOST_EXECUTION_UNAVAILABLE", error instanceof Error ? error.message : String(error));
     }
   }
   try {
@@ -235,7 +257,11 @@ export async function runSandboxToolOnHost(
     });
     return readToolResult(result);
   } catch (error) {
-    throw new Error(formatPiSandboxError(error));
+    if (error instanceof SandboxToolFailure) throw error;
+    throw new SandboxToolFailure(
+      "HOST_EXECUTION_UNAVAILABLE",
+      error instanceof Error ? error.message : String(error),
+    );
   } finally {
     if (context.signal !== undefined) context.signal.removeEventListener("abort", forwardAbort);
   }
@@ -258,20 +284,28 @@ export function sandboxToolDefinitionFields(spec: SandboxToolSpec): {
 export function createHostSandboxToolDefinition(
   spec: SandboxToolSpec,
   options: {
-    /** Re-check at call time that the declaring rule still exists. */
+    /** Re-check at call time that the declaration still exists. */
     readonly isDeclared?: (ctx: { readonly cwd?: string; readonly sessionManager?: unknown }) => boolean;
+    readonly onFailure?: (failure: SandboxToolFailure, ctx?: unknown) => string | undefined;
   } = {},
 ): AnyToolDefinition {
   return {
     ...sandboxToolDefinitionFields(spec),
     execute: async (toolCallId: string, args: unknown, signal?: AbortSignal, _onUpdate?: unknown, ctx?: { cwd?: string }) => {
-      if (options.isDeclared !== undefined && !options.isDeclared(ctx ?? {})) {
-        throw new Error(formatPiSandboxError(`sandbox-tool-not-declared: ${spec.name}`));
+      try {
+        if (options.isDeclared !== undefined && !options.isDeclared(ctx ?? {})) {
+          throw new SandboxToolFailure("SANDBOX_DENIED", "sandbox tool is no longer declared");
+        }
+        return await runSandboxToolOnHost(spec, args, {
+          cwd: typeof ctx?.cwd === "string" ? ctx.cwd : process.cwd(),
+          ...(signal === undefined ? {} : { signal }),
+        }) as never;
+      } catch (error) {
+        if (error instanceof SandboxToolFailure) {
+          throw new Error(options.onFailure?.(error, ctx) ?? "");
+        }
+        throw error;
       }
-      return runSandboxToolOnHost(spec, args, {
-        cwd: typeof ctx?.cwd === "string" ? ctx.cwd : process.cwd(),
-        ...(signal === undefined ? {} : { signal }),
-      }) as never;
     },
   } as unknown as AnyToolDefinition;
 }

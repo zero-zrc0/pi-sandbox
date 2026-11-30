@@ -605,12 +605,14 @@ describe("selectBudgetedEvidence", () => {
   it("shows the selected elevation tier and Host sandbox boundary to decision reviewers", () => {
     const hostExecutionRequest = {
       reason: "write outside the project",
-      elevation: { tier: "host" as const, scope: [{ path: "/tmp/output.txt", access: "write" as const }] },
+      elevation: { tier: "host" as const },
+      toolDescription: "Write the supplied file content.",
+      originalArguments: { path: "$TMPDIR/output.txt", content: "x" },
     };
     const call = {
       toolCallId: "call-elevation",
       toolName: "write",
-      arguments: { path: "/tmp/output.txt", content: "x" },
+      arguments: { path: "/session/tmp/output.txt", content: "x" },
       argumentsDigest: "digest",
       digest: "digest",
       units: [],
@@ -622,6 +624,10 @@ describe("selectBudgetedEvidence", () => {
         ...call,
         hostExecutionRequest,
       },
+      shellTargetReview: {
+        targets: [{ requestedPath: "/tmp/output.txt", actualPath: "/session/tmp/output.txt", effect: "write" }],
+        unknown: true,
+      },
       guidance: { included: [] },
       historyEvidence: [],
       historyOmitted: false,
@@ -629,7 +635,12 @@ describe("selectBudgetedEvidence", () => {
 
     expect(material).toContain("REVIEW TARGET: ELEVATION (host)");
     expect(material).toContain("outside the OS sandbox");
+    expect(material).toContain("/session/tmp/output.txt");
     expect(material).toContain("/tmp/output.txt");
+    expect(material).toContain("Write the supplied file content.");
+    expect(material).toContain("current task authorizes routine low- and medium-risk actions");
+    expect(material).toContain("Other command paths or effects are unknown.");
+    expect(material).not.toContain('"scope":');
 
     const llmMaterial = renderMaterial({
       owner: "owner",
@@ -646,9 +657,43 @@ describe("selectBudgetedEvidence", () => {
         ...call,
         pendingUnitIds: [],
         hostExecutionRequest,
+        shellTargetReview: {
+          targets: [{ requestedPath: "/tmp/output.txt", actualPath: "/session/tmp/output.txt", effect: "write" }],
+          unknown: true,
+        },
       } as never],
     });
     expect(llmMaterial).toContain("WARNING: ELEVATION host");
     expect(llmMaterial).toContain("Host runs once with host permissions outside the OS sandbox");
+    expect(llmMaterial).toContain("Write the supplied file content.");
+    expect(llmMaterial).toContain('"originalArguments"');
+    expect(llmMaterial).toContain("Treat unresolved targets as unknown.");
+  });
+
+  it("labels the original user request for a named file in Decision review material", () => {
+    const path = "/outside/photo.png";
+    const material = prepareDecisionMaterial({
+      selection: {
+        mode: "full",
+        authorization: [{ sourceEntryId: "user-photo", text: `What is in ${path}?` }],
+      },
+      call: {
+        toolCallId: "call-photo",
+        toolName: "read",
+        arguments: { path },
+        argumentsDigest: "digest",
+        digest: "digest",
+        units: [],
+        askFor: "escalate",
+        hostExecutionRequest: { reason: "read the requested image", elevation: { tier: "host" } },
+      },
+      mode: "auto-review",
+      guidance: { included: [] },
+      historyEvidence: [],
+      historyOmitted: false,
+    });
+    expect(material).toContain(`[user] [user-photo] What is in ${path}?`);
+    expect(material).toContain(`"path":"${path}"`);
+    expect(material).toContain("outside the OS sandbox");
   });
 });

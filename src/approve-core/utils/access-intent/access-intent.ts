@@ -10,6 +10,7 @@ import type { PathNormalizer, ResolvedPathValue } from "../path/path-normalizer"
 import { classifyToolKind } from "./tool-kind";
 import { extractToolInputPath, type PathExtractorLookup } from "./tool-input-path";
 import { normalizeToolTargets, type NormalizationOptions } from "./input-normalizer";
+import { builtinToolIdentityEffect } from "./path-surfaces";
 
 export interface RawToolIntent {
   readonly kind: "raw-tool";
@@ -94,7 +95,13 @@ export function buildAccessIntent(
   if (kind === "path") {
     const extracted = extractToolInputPath(toolName, input, options.extractorLookup);
     if (extracted !== undefined) {
-      return pathValuesIntent(toolName, [options.normalizer.normalPath(extracted.path, options.normalizer.cwd)], agent);
+      const effect = builtinToolIdentityEffect(toolName);
+      const surface = effect === "read"
+        ? "path_read"
+        : effect === "write"
+          ? "path_write"
+          : "path";
+      return pathValuesIntent(surface, [options.normalizer.normalPath(extracted.path, options.normalizer.cwd)], agent);
     }
   }
 
@@ -111,11 +118,6 @@ export function buildAccessIntent(
   }
 
   if (kind === "mcp" || kind === "mcp-tool") {
-    const normalized = normalizeToolTargets(toolName, input, options);
-    return fixedValuesIntent(normalized.surface, normalized.targets, agent);
-  }
-
-  if (kind === "skill") {
     const normalized = normalizeToolTargets(toolName, input, options);
     return fixedValuesIntent(normalized.surface, normalized.targets, agent);
   }

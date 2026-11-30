@@ -6,7 +6,7 @@ import { createConnection, createServer as createTcpServer } from "node:net";
 import { once } from "node:events";
 
 import { EgressService } from "#sandbox/egress/index";
-import type { ExecutionRequest } from "#sandbox/types";
+import type { SandboxExecutionRequest } from "#sandbox/types";
 import {
   compileTestRequest,
   makeInvocation,
@@ -14,7 +14,7 @@ import {
 
 const PLAN_WORKSPACE = join(tmpdir(), "egress-service-plan-workspace");
 
-function destinationPlan(workspace: string, host: string, port?: number): ExecutionRequest {
+function destinationPlan(workspace: string, host: string, port?: number): SandboxExecutionRequest {
   const destination = port === undefined ? { host } : { host, port };
   return compileTestRequest({
     invocation: makeInvocation({
@@ -107,7 +107,7 @@ describe("EgressService", () => {
   it("returns null for plans without destinations", async () => {
     const service = new EgressService();
     const request = destinationPlan(PLAN_WORKSPACE, "api.example.com");
-    const noDestinations = { ...request, plan: { ...request.plan, network: { kind: "none" } } } as ExecutionRequest;
+    const noDestinations = { ...request, plan: { ...request.plan, network: { kind: "none" } } } as SandboxExecutionRequest;
     expect(await service.acquireForPlan(noDestinations)).toBeNull();
     await service.dispose();
   });
@@ -121,7 +121,7 @@ describe("EgressService", () => {
     expect(acquired!.grant.proxyPort).toBeGreaterThan(0);
     expect(acquired!.grant.leaseId).toBe(acquired!.lease.leaseId);
     expect(acquired!.lease.scope.destinations).toEqual([
-      { host: "api.example.com", port: 443, source: "approved-extension" },
+      { host: "api.example.com", port: 443, source: "baseline" },
     ]);
     expect(service.activeLeaseCount).toBe(1);
     service.revoke(acquired!.grant.leaseId);

@@ -20,7 +20,7 @@ import type {
 } from "#approve-core/utils/access-intent/powershell/parser";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
-import type { ShellExecutionPermissions } from "#config/execution-source-schema";
+import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
 import type { ShellPolicy } from "#config/shell-policy-schema";
 
 const CALL_ID = "call-1";
@@ -190,16 +190,12 @@ function kinds(facts: readonly UnitAccessFact[]): readonly string[] {
   return facts.map((fact) => fact.kind);
 }
 
-const shellGrants: ShellExecutionPermissions = {
-  filesystem: {
-    read: [],
-    write: [{ path: "/shared", granularity: "directory" }],
-  },
-  network: { mode: "none" },
+const executionGrants: ExecutionFilesystemPermissions = {
+  read: [],
+  write: [{ path: "/shared", granularity: "directory" }],
 };
 
 const askLsPolicy: ShellPolicy = {
-  version: 1,
   rules: [{
     id: "ask-ls",
     node: "builtin/external-command",
@@ -446,7 +442,7 @@ describe("bash access facts", () => {
     const projection = requireProjection(await projectShellFacts({
       call: fixture.call,
       bashView: fixture.view,
-      options: { platform: "linux", cwd: POSIX_CWD, shellGrants },
+      options: { platform: "linux", cwd: POSIX_CWD, executionFilesystem: executionGrants },
     }));
     const writes = accessOf(projection, `${CALL_ID}:u0`)
       .filter((fact) => fact.kind === "write");
@@ -541,7 +537,7 @@ describe("bash danger hits", () => {
     expect(projection.dangers).toMatchObject([{
       kind: "workspace-bulk-delete",
       action: "ask",
-      reason: "risk:workspace-bulk-delete:recursive-delete",
+      reason: "recursive-delete",
       unitIds: [`${CALL_ID}:u0`],
     }]);
   });
@@ -571,7 +567,7 @@ describe("bash danger hits", () => {
     expect(projection.dangers).toMatchObject([{
       kind: "catastrophic-delete",
       action: "deny",
-      reason: "risk:catastrophic-delete:root",
+      reason: "root",
     }]);
   });
 
@@ -586,7 +582,7 @@ describe("bash danger hits", () => {
 
     expect(projection.dangers).toMatchObject([{
       kind: "catastrophic-delete",
-      reason: "risk:catastrophic-delete:workspace-root",
+      reason: "workspace-root",
     }]);
   });
 
@@ -601,7 +597,7 @@ describe("bash danger hits", () => {
 
     expect(projection.dangers).toMatchObject([{
       kind: "workspace-bulk-delete",
-      reason: "risk:workspace-bulk-delete:recursive-delete",
+      reason: "recursive-delete",
     }]);
   });
 
@@ -617,7 +613,7 @@ describe("bash danger hits", () => {
     expect(projection.dangers).toMatchObject([{
       kind: "exfiltration",
       action: "deny",
-      reason: "risk:exfiltration:archive-upload",
+      reason: "archive-upload",
     }]);
     expect(projection.dangers[0]?.unitIds).toEqual([`${CALL_ID}:u0`, `${CALL_ID}:u1`]);
   });
@@ -633,7 +629,7 @@ describe("bash danger hits", () => {
     expect(projection.dangers).toMatchObject([{
       kind: "host-control",
       action: "deny",
-      reason: "risk:host-control:privilege-escalation",
+      reason: "privilege-escalation",
     }]);
   });
 
@@ -876,7 +872,7 @@ describe("powershell danger hits", () => {
     expect(projection.dangers).toMatchObject([{
       kind: "workspace-bulk-delete",
       action: "ask",
-      reason: "risk:workspace-bulk-delete:forced-delete",
+      reason: "forced-delete",
     }]);
   });
 
@@ -909,7 +905,7 @@ describe("powershell danger hits", () => {
 
     expect(projection.dangers).toMatchObject([{
       kind: "catastrophic-delete",
-      reason: "risk:catastrophic-delete:workspace-root",
+      reason: "workspace-root",
     }]);
   });
 
@@ -924,7 +920,7 @@ describe("powershell danger hits", () => {
 
     expect(projection.dangers).toMatchObject([{
       kind: "workspace-bulk-delete",
-      reason: "risk:workspace-bulk-delete:forced-delete",
+      reason: "forced-delete",
     }]);
   });
 });

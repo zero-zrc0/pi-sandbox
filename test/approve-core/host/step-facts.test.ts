@@ -32,7 +32,7 @@ const LS_DIGEST = reviewDigest(LS_ARGS);
 const READ_ARGS = { path: "/tmp/x" };
 const READ_DIGEST = reviewDigest(READ_ARGS);
 const PWD_ARGS = { command: "pwd" };
-const HOST_REQUEST = { reason: "needs root", elevation: { tier: "host" as const, scope: [{ path: "/outside/target", access: "write" as const }] } };
+const HOST_REQUEST = { reason: "needs root", elevation: { tier: "host" as const } };
 
 const WORKED_CAPTURE: StepCapture = {
   stepKey: "step-7",

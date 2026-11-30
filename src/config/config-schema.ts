@@ -24,9 +24,11 @@ export const NAMED_PERMISSION_SURFACES = Object.freeze([
   "external_directory",
   "external_directory_read",
   "external_directory_write",
+  "read",
+  "write",
+  "tool",
   "bash",
   "mcp",
-  "skill",
 ] as const);
 
 /**
@@ -233,6 +235,7 @@ function isMisspelledDirectionalSurface(name: string): boolean {
 const surfaceKeySchema = z
   .string()
   .min(1)
+  .refine((name) => name !== "skill", "unknown policy surface: skill")
   .refine((name) => !isMisspelledDirectionalSurface(name), "expected a known direction surface");
 
 /**

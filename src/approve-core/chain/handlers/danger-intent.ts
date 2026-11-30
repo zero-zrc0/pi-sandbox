@@ -37,26 +37,20 @@ export function createDangerIntentHandler(): Handler {
 }
 
 function dangerOpinion(hit: DangerHit, elevation: boolean): HandlerResult {
-  const detail = detailOf(hit);
+  const reason = { code: "DANGER_DENIED" as const, detail: hit.reason };
   if (hit.action === "deny") {
-    return { action: "deny", reason: `risk:${hit.kind}:blocked:${detail}` };
+    return { action: "deny", reason };
   }
   if (elevation) {
     return {
       action: "ask",
       askFor: "escalate",
-      reason: `risk:${hit.kind}:elevation-confirmation:${detail}`,
+      reason,
     };
   }
   return {
     action: "ask",
     askFor: "escalate",
-    reason: `risk:${hit.kind}:needs-confirmation:${detail}`,
+    reason,
   };
-}
-
-/** `risk:<kind>:<detail>` → `<detail>`; keeps the reason machine-readable. */
-function detailOf(hit: DangerHit): string {
-  const prefix = `risk:${hit.kind}:`;
-  return hit.reason.startsWith(prefix) ? hit.reason.slice(prefix.length) : hit.reason;
 }

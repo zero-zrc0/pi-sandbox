@@ -57,7 +57,7 @@ function rule(id: string, decision: "allow" | "ask" | "deny", when: ShellPolicyR
 }
 
 function policy(...rules: ShellPolicyRule[]): ShellPolicy {
-  return { version: 1, rules };
+  return { rules };
 }
 
 describe("shell policy condition evaluation", () => {
@@ -135,7 +135,7 @@ describe("shell policy condition evaluation", () => {
 
   it("matches PowerShell cmdlet names case-insensitively on POSIX", () => {
     const matched = evaluateShellPolicySubject({
-      policy: { version: 1, rules: [{
+      policy: { rules: [{
         id: "deny-set-content",
         node: "builtin/powershell",
         when: { program: "Set-Content" },

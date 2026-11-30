@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import type { BackendCapabilities, ExecutionRequest } from "#sandbox/types";
+import type { BackendCapabilities, SandboxExecutionRequest } from "#sandbox/types";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeCompletionInput, NativeLaunchPlan } from "#sandbox/backend/direct";
 
 const BACKEND_ID = "fixture-direct";
@@ -82,7 +82,7 @@ export function createTestDirectBackend(options: {
       }
       return { ok: true, capabilities };
     },
-    async prepare(request: ExecutionRequest, egress, signal): Promise<NativeLaunchPlan | DirectBackendUnavailable> {
+    async prepare(request: SandboxExecutionRequest, egress, signal): Promise<NativeLaunchPlan | DirectBackendUnavailable> {
       if (options.prepare) return options.prepare(request, egress, signal);
       if (signal?.aborted) return unavailable("setup", "native launch was cancelled before preparation");
       if (scenario === "reject") return unavailable("denied", "fixture backend rejected the plan");

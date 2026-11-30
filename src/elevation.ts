@@ -1,9 +1,10 @@
 export interface ToolElevation {
   readonly tier: "default" | "host";
-  readonly scope: readonly { readonly path: string; readonly access: "read" | "write" }[];
 }
 
-export interface ExecutionRequest {
+export interface ToolElevationRequest {
   readonly reason: string;
   readonly elevation: ToolElevation;
+  readonly toolDescription?: string;
+  readonly originalArguments?: Readonly<Record<string, unknown>>;
 }

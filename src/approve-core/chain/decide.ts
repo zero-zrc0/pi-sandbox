@@ -47,7 +47,7 @@ export async function decideCall(
   const ordered = orderHandlers(options.handlers);
   if (!ordered.ok) {
     return {
-      verdict: askVerdict(`chain:invalid-handlers:${ordered.reason}`, "chain", {
+      verdict: askVerdict({ code: "APPROVAL_ERROR", detail: ordered.reason }, "chain", {
         askFor: "escalate",
       }),
       units: [],
@@ -63,7 +63,7 @@ export async function decideCall(
     if (outcome.fault !== undefined) {
       return {
         verdict: askVerdict(
-          `chain:fault:${outcome.fault.handlerId}:${outcome.fault.reason}`,
+          { code: "APPROVAL_ERROR", detail: `${outcome.fault.handlerId}: ${outcome.fault.reason}` },
           outcome.fault.handlerId,
           { askFor: "escalate" },
         ),

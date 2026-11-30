@@ -21,9 +21,8 @@ import { ExecutionController } from "#sandbox/lifecycle";
 import type { SandboxRuntimeState } from "#sandbox/runtime-manager";
 import type { RuntimeFileEntry, RuntimeFileRole } from "#sandbox/runtime-catalog";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import { runWithApprovedCodemode } from "#sandbox/codemode/approval-scope";
 import type { AnyToolDefinition } from "#sandbox/pi";
-import type { ExecutionOutcome, ExecutionRecord, ExecutionRequest } from "#sandbox/types";
+import type { ExecutionOutcome, ExecutionRecord, SandboxExecutionRequest } from "#sandbox/types";
 import { compileTestRequest, createTestLayout, makeController, makeInvocation, removeTestLayout, runtimeEnvironment, waitFor, waitForProcessGone } from "./fixtures/harness";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
 import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
@@ -40,6 +39,13 @@ const linuxNative = process.platform === "linux" && existsSync(linuxLauncher) &&
   findSystemBubblewrap(process.env.PATH ?? "", process.cwd()) !== undefined;
 const privateAddress = Object.values(networkInterfaces()).flat().find(address => address?.family === "IPv4" && !address.internal)?.address;
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
+
+/** The readable text of a failed tool result, or `undefined` when it succeeded. */
+function toErrorText(result: unknown): string | undefined {
+  if (result instanceof Error) return result.message;
+  if (typeof result !== "object" || result === null || !("isError" in result)) return undefined;
+  return (result as { readonly isError?: unknown }).isError === true ? JSON.stringify(result) : undefined;
+}
 
 function setup(
   mode: "default" | "auto-review" | "read-only" | "full-access" = "default",
@@ -58,7 +64,7 @@ function setup(
   const ctx = { cwd: layout.workspace, isProjectTrusted: () => true,
     sessionManager: SessionManager.inMemory(layout.workspace, { id: "controlled-session" }),
   } as unknown as ExtensionToolContext;
-  const paths = resolveConfigPaths({ agentDir: layout.agent, cwd: layout.workspace, extensionRoot: dirname(dirname(source)) });
+  const paths = resolveConfigPaths({ agentDir: layout.agent, cwd: layout.workspace });
   const owner = createApprovalChainConfigOwner({ paths, cwd: layout.workspace, projectTrusted: true, platform: process.platform });
   // Production keeps one config owner per session (src/index.ts runtimeFor).
   // Most cases share the single owner; the cross-session sandbox-tool case
@@ -167,6 +173,7 @@ function setup(
     registerToolRenderer: () => undefined, registerCommand: () => undefined,
     getAllTools: () => [...definitions.values()].map(definition => ({ name: definition.name,
       description: definition.description, parameters: definition.parameters,
+      ...(definition.exposure === undefined ? {} : { exposure: definition.exposure }),
       ...(definition.namespace ? { namespace: definition.namespace } : {}), sourceInfo: {
         path: sources.get(definition.name), source: "local", scope: "user", origin: "top-level",
       } })),
@@ -279,7 +286,7 @@ describe("production controlled execution boundary", () => {
     const execute = vi.spyOn(ExecutionController.prototype, "execute");
     try {
       await expect(rig.execution.executeDefault({ toolCallId: "missing-sensitive", targetToolName: "write",
-        arguments: args, reason: "save", elevation }, undefined, undefined, rig.ctx)).rejects.toThrow(secret);
+        arguments: elevation.arguments, originalArguments: args, reason: "save", elevation: elevation.elevation }, undefined, undefined, rig.ctx)).rejects.toThrow("Host check failed.");
       expect(execute).not.toHaveBeenCalled();
     } finally {
       execute.mockRestore();
@@ -308,7 +315,7 @@ describe("production controlled execution boundary", () => {
     });
     try {
       await expect(rig.execution.executeDefault({ toolCallId: "sensitive-capture-execution", targetToolName: "write",
-        arguments: event.input, reason: "save", elevation }, undefined, undefined, rig.ctx)).rejects.toThrow("captured execution plan");
+        arguments: elevation.arguments, originalArguments: event.input, reason: "save", elevation: elevation.elevation }, undefined, undefined, rig.ctx)).rejects.toThrow("captured execution plan");
     } finally {
       execute.mockRestore();
     }
@@ -360,7 +367,7 @@ describe("production controlled execution boundary", () => {
       if ("block" in elevation) throw new Error(elevation.reason);
 
       await expect(rig.execution.executeDefault({ toolCallId: "protected-system-bwrap-execution", targetToolName: "write",
-        arguments: event.input, reason: "save notes", elevation }, undefined, undefined, rig.ctx)).rejects.toThrow("captured execution plan");
+        arguments: elevation.arguments, originalArguments: event.input, reason: "save notes", elevation: elevation.elevation }, undefined, undefined, rig.ctx)).rejects.toThrow("captured execution plan");
 
       expect(capturedProtectedPaths).toContain(selectedSystemBinary);
     } finally {
@@ -381,20 +388,64 @@ describe("production controlled execution boundary", () => {
       input: { path: target, content: "approved" } };
     const elevation = rig.execution.prepareElevation("write", event.input, "default", rig.ctx);
     if ("block" in elevation) throw new Error(elevation.reason);
-    expect(elevation).toMatchObject({ tier: "default", scope: [
-      { path: rig.layout.workspace, access: "write" },
-      { path: workspace, access: "write" },
-    ] });
+    expect(elevation).toMatchObject({ elevation: { tier: "default" }, arguments: { path: target } });
     const result = await rig.execution.executeDefault({ toolCallId: "default-target", targetToolName: "write",
-      arguments: event.input, reason: "save notes", elevation }, undefined, undefined, rig.ctx);
+      arguments: elevation.arguments, originalArguments: event.input, reason: "save notes", elevation: elevation.elevation }, undefined, undefined, rig.ctx);
     expect(result.isError).not.toBe(true);
     expect(readFileSync(target, "utf8")).toBe("approved");
     expect(rig.owner.snapshot({ sessionId: rig.ctx.sessionManager.getSessionId() }).config.mode).toBe("read-only");
     expect(rig.records).toContainEqual(expect.objectContaining({ executionMode: "sandbox", state: "completed" }));
   });
 
+  it("clears a one-call Default write and leaves the session read-only", async () => {
+    const rig = setup("read-only");
+    const workspace = rig.execution.sessionWorkspace(rig.ctx);
+    const target = join(workspace, "one-call.txt");
+    const bypass = createSandboxBypass({
+      renderReason: rig.execution.renderReason,
+      mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
+      policyRevision: ctx => rig.execution.configurationRevision(ctx),
+      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
+      prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
+      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
+      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
+      recordExecution: event => rig.records.push(event),
+    });
+    bypass.install(rig.api);
+    bypass.setReviewer(async input => {
+      expect(input.elevation).toEqual({ tier: "default" });
+      expect(input.arguments).toEqual({ path: target, content: "approved once" });
+      return undefined;
+    });
+
+    const result = await bypass.tool.execute("default-once", {
+      reason: "save this session artifact",
+      toolName: "write",
+      arguments: { path: target, content: "approved once" },
+      tier: "default",
+    }, undefined, undefined, rig.ctx);
+
+    expect(result.isError).not.toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("approved once");
+    expect(rig.owner.snapshot({ sessionId: rig.ctx.sessionManager.getSessionId() }).config.mode).toBe("read-only");
+    expect(rig.records).toContainEqual(expect.objectContaining({ executionMode: "sandbox", state: "completed" }));
+    const afterDefault = {
+      type: "tool_call" as const,
+      toolName: "write",
+      toolCallId: "default-after-once",
+      input: { path: join(workspace, "later.txt"), content: "must stay blocked" },
+    };
+    const review = vi.fn(async () => undefined);
+    expect(await rig.execution.guard(afterDefault, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(rig.execution.effectiveBaseline(afterDefault, rig.ctx)?.restrictions).toContainEqual(expect.objectContaining({
+      access: "write", reasonCode: "MODE_READ_ONLY_DENIED",
+    }));
+    expect(existsSync(join(workspace, "later.txt"))).toBe(false);
+  });
+
   it(
-    "compiles read-only Default elevation into directory-level project and session workspace grants", async () => {
+    "runs read-only Default elevation under the one-call Default directory baseline", async () => {
       const rig = setup("read-only", true);
       const event = { type: "tool_call" as const, toolName: "write", toolCallId: "capture-native-default-elevation",
         input: { path: "elevated.txt", content: "one-time default" } };
@@ -408,7 +459,7 @@ describe("production controlled execution boundary", () => {
 
       try {
         await expect(rig.execution.executeDefault({ toolCallId: "capture-default-target", targetToolName: "write",
-          arguments: event.input, reason: "save file", elevation }, undefined, undefined, rig.ctx))
+          arguments: elevation.arguments, originalArguments: event.input, reason: "save file", elevation: elevation.elevation }, undefined, undefined, rig.ctx))
           .rejects.toThrow("captured execution plan");
       } finally {
         execute.mockRestore();
@@ -418,13 +469,13 @@ describe("production controlled execution boundary", () => {
         path: rig.layout.workspace,
         access: "write",
         granularity: "directory",
-        source: "approved-extension",
+        source: "baseline",
       }));
       expect(capturedPlan?.filesystem).toContainEqual(expect.objectContaining({
         path: rig.execution.sessionWorkspace(rig.ctx),
         access: "write",
         granularity: "directory",
-        source: "approved-extension",
+        source: "baseline",
       }));
       if (process.platform === "win32") {
         expect(capturedPlan?.filesystem).toContainEqual(expect.objectContaining({
@@ -449,14 +500,18 @@ describe("production controlled execution boundary", () => {
       const elevation = rig.execution.prepareElevation("write", event.input, "default", rig.ctx);
       if ("block" in elevation) throw new Error(elevation.reason);
       const result = await rig.execution.executeDefault({ toolCallId: "native-default-target", targetToolName: "write",
-        arguments: event.input, reason: "save file", elevation }, undefined, undefined, rig.ctx);
+        arguments: elevation.arguments, originalArguments: event.input, reason: "save file", elevation: elevation.elevation }, undefined, undefined, rig.ctx);
       expect(result.isError).not.toBe(true);
       expect(readFileSync(target, "utf8")).toBe("one-time default");
       const next = { ...event, toolCallId: "ordinary-after-elevation", input: { path: join(root, "ordinary.txt"), content: "must remain blocked" } };
-      expect(await rig.execution.guard(next, rig.ctx, async () => undefined)).toMatchObject({
-        block: true,
-        reason: expect.stringContaining(directory === "project" ? 'tier "default"' : "session-workspace-write-forbidden"),
-      });
+      const review = vi.fn(async () => undefined);
+      expect(await rig.execution.guard(next, rig.ctx, review)).toBeUndefined();
+      expect(review).toHaveBeenCalledTimes(1);
+      const baseline = rig.execution.effectiveBaseline(next, rig.ctx);
+      expect(baseline?.filesystem).not.toContainEqual(expect.objectContaining({ path: root, access: "write" }));
+      if (directory === "session-workspace") {
+        expect(baseline?.restrictions).toContainEqual(expect.objectContaining({ reasonCode: "MODE_READ_ONLY_DENIED" }));
+      }
       expect(existsSync(join(root, "ordinary.txt"))).toBe(false);
       expect(rig.owner.snapshot({ sessionId: rig.ctx.sessionManager.getSessionId() }).config.mode).toBe("read-only");
     },
@@ -497,13 +552,13 @@ describe("production controlled execution boundary", () => {
 
     expect(await rig.execution.guard(event, rig.ctx, review)).toMatchObject({
       block: true,
-      reason: expect.stringContaining("ordinary-host-execution-forbidden"),
+      reason: "This call cannot run with host permissions. Try to use request_tool_elevation.",
     });
     expect(review).toHaveBeenCalledTimes(1);
     expect(existsSync(join(rig.layout.workspace, "host-escalated.txt"))).toBe(false);
   });
 
-  it("blocks out-of-scope file calls with the exact path and requested tier", async () => {
+  it("passes out-of-scope file facts and the effective baseline to chain review", async () => {
     const rig = setup("read-only");
     const event = {
       type: "tool_call" as const,
@@ -513,11 +568,11 @@ describe("production controlled execution boundary", () => {
     };
     const review = vi.fn(async () => undefined);
 
-    expect(await rig.execution.guard(event, rig.ctx, review)).toMatchObject({
-      block: true,
-      reason: expect.stringContaining("tier \"default\""),
-    });
-    expect(review).not.toHaveBeenCalled();
+    expect(await rig.execution.guard(event, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(rig.execution.effectiveBaseline(event, rig.ctx)?.filesystem).not.toContainEqual(expect.objectContaining({
+      path: rig.layout.workspace, access: "write",
+    }));
     expect(existsSync(join(rig.layout.workspace, "readonly.txt"))).toBe(false);
 
     const externalPath = join(rig.layout.agent, "external-input.txt");
@@ -527,19 +582,20 @@ describe("production controlled execution boundary", () => {
       toolCallId: "external-read-requires-host",
       input: { path: externalPath },
     }, rig.ctx, review);
-    expect(external).toMatchObject({
-      block: true,
-      reason: expect.stringContaining(externalPath),
-    });
-    expect(external?.reason).toContain('tier "host"');
-    expect(review).not.toHaveBeenCalled();
+    expect(external).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(rig.execution.effectiveBaseline({
+      type: "tool_call", toolName: "read", toolCallId: "external-read-requires-host", input: { path: externalPath },
+    }, rig.ctx)?.filesystem).not.toContainEqual(expect.objectContaining({ path: externalPath, access: "read" }));
+    // Either tier may be requested for any target: the tier is the caller's
+    // choice, and the chain decides whether the call is approved or refused.
     expect(rig.execution.prepareElevation("read", { path: externalPath }, "default", rig.ctx)).toMatchObject({
-      block: true,
-      reason: expect.stringContaining("default-scope-exceeds-project-and-session-workspace"),
+      elevation: { tier: "default" },
+      arguments: { path: externalPath },
     });
     expect(rig.execution.prepareElevation("read", { path: externalPath }, "host", rig.ctx)).toMatchObject({
-      tier: "host",
-      scope: [{ path: externalPath, access: "read" }],
+      elevation: { tier: "host" },
+      arguments: { path: externalPath },
     });
   });
 
@@ -578,7 +634,7 @@ describe("production controlled execution boundary", () => {
       writeFileSync(path, file.content);
     }
     const review = vi.fn(async () => undefined);
-    const requests: ExecutionRequest[] = [];
+    const requests: SandboxExecutionRequest[] = [];
     const execute = ExecutionController.prototype.execute;
     const executeSpy = vi.spyOn(ExecutionController.prototype, "execute").mockImplementation(function(this: ExecutionController, input) {
       requests.push(input.request);
@@ -607,10 +663,10 @@ describe("production controlled execution boundary", () => {
 
         const write = { type: "tool_call" as const, toolName: "write", toolCallId: `control-write-${index}`,
           input: { path, content: "must not replace control data" } };
-        expect(await rig.execution.guard(write, rig.ctx, review)).toMatchObject({
-          block: true,
-          reason: expect.stringContaining("protected-control-path"),
-        });
+        expect(rig.execution.effectiveBaseline(write, rig.ctx)?.restrictions).toContainEqual(expect.objectContaining({
+          path: realpathSync(join(home, file.name)), access: "write", reasonCode: "SANDBOX_DENIED",
+        }));
+        expect(await rig.execution.guard(write, rig.ctx, review)).toBeUndefined();
         expect(readFileSync(path, "utf8")).toBe(file.content);
       }
     } finally {
@@ -656,21 +712,20 @@ describe("production controlled execution boundary", () => {
     };
     const ordinaryReview = vi.fn(async () => undefined);
 
-    expect(await rig.execution.guard(event, rig.ctx, ordinaryReview)).toMatchObject({
-      block: true,
-      reason: expect.stringContaining("session-workspace-write-forbidden"),
-    });
-    expect(ordinaryReview).not.toHaveBeenCalled();
+    expect(await rig.execution.guard(event, rig.ctx, ordinaryReview)).toBeUndefined();
+    expect(ordinaryReview).toHaveBeenCalledTimes(1);
+    const baseline = rig.execution.effectiveBaseline(event, rig.ctx);
+    expect(baseline?.filesystem).not.toContainEqual(expect.objectContaining({ path: workspace, access: "write" }));
+    expect(baseline?.restrictions).toContainEqual(expect.objectContaining({
+      path: workspace, access: "write", reasonCode: "MODE_READ_ONLY_DENIED",
+    }));
     expect(rig.execution.prepareElevation("write", event.input, "default", rig.ctx)).toMatchObject({
-      tier: "default",
-      scope: [
-        { path: rig.layout.workspace, access: "write" },
-        { path: workspace, access: "write" },
-      ],
+      elevation: { tier: "default" },
+      arguments: { path: target },
     });
     expect(rig.execution.prepareElevation("write", event.input, "host", rig.ctx)).toMatchObject({
-      tier: "host",
-      scope: [{ path: target, access: "write" }],
+      elevation: { tier: "host" },
+      arguments: { path: target },
     });
     expect(existsSync(target)).toBe(false);
   });
@@ -691,13 +746,18 @@ describe("production controlled execution boundary", () => {
       expect(await rig.execution.guard(spelled, rig.ctx, spelledReview)).toBeUndefined();
       expect(spelled.input.path).toBe("$TMPDIR/notes.txt");
       expect(spelledReview).toHaveBeenCalledWith(expect.objectContaining({ requestedPath: "$TMPDIR/notes.txt", resolvedPath: expected }));
+      expect(rig.execution.effectiveBaseline(spelled, rig.ctx)?.filesystem).toContainEqual(expect.objectContaining({
+        path: workspace, access: "write", granularity: "directory",
+      }));
 
       const expanded = { type: "tool_call" as const, toolName: "read", toolCallId: "temp-host-read",
         input: { path: join(hostTemp, "notes.txt") } };
-      expect(await rig.execution.guard(expanded, rig.ctx, async () => undefined)).toMatchObject({
-        block: true,
-        reason: expect.stringContaining('tier "host"'),
-      });
+      const expandedReview = vi.fn(async () => undefined);
+      expect(await rig.execution.guard(expanded, rig.ctx, expandedReview)).toBeUndefined();
+      expect(expandedReview).toHaveBeenCalledTimes(1);
+      expect(rig.execution.effectiveBaseline(expanded, rig.ctx)?.filesystem).not.toContainEqual(expect.objectContaining({
+        path: hostTemp, access: "read",
+      }));
       expect(expanded.input.path).toBe(join(hostTemp, "notes.txt"));
 
       const braces = { type: "tool_call" as const, toolName: "edit", toolCallId: "temp-braced-write",
@@ -737,20 +797,47 @@ describe("production controlled execution boundary", () => {
     }
   });
 
-  it("grants host elevation for shell tools without deriving a file scope", () => {
+  it("prepares a Host file request even when the target is already inside the sandbox scope", async () => {
+    // The caller asks for a tier; the chain decides whether the call needs a
+    // second look. There is no "the elevation is unnecessary" pre-judgement.
+    const rig = setup("auto-review");
+    const target = join(rig.layout.workspace, "local.txt");
+    writeFileSync(target, "local content");
+    expect(rig.execution.prepareElevation("read", { path: target }, "host", rig.ctx)).toMatchObject({
+      elevation: { tier: "host" },
+      arguments: { path: target },
+    });
+    expect(rig.execution.prepareElevation("read", { path: target }, "default", rig.ctx)).toMatchObject({
+      elevation: { tier: "default" },
+      arguments: { path: target },
+    });
+  });
+
+  it("accepts either tier for shell tools without deriving a file scope", () => {
     const rig = setup("read-only");
     const shell = process.platform === "win32" ? "powershell" : "bash";
     const command = { command: "Write-Output done" };
 
-    expect(rig.execution.prepareElevation(shell, command, "host", rig.ctx)).toMatchObject({
-      tier: "host",
-      scope: [],
-    });
-    expect(rig.execution.prepareElevation(shell, command, "default", rig.ctx)).toMatchObject({
-      block: true,
-      reason: expect.stringContaining('tier "host"'),
-    });
-    expect(rig.execution.validateElevation(shell, command, { tier: "host", scope: [] }, rig.ctx)).toBe(true);
+    const hostTier = rig.execution.prepareElevation(shell, command, "host", rig.ctx);
+    const defaultTier = rig.execution.prepareElevation(shell, command, "default", rig.ctx);
+    expect(hostTier).toMatchObject({ elevation: { tier: "host" }, arguments: command });
+    expect(defaultTier).toMatchObject({ elevation: { tier: "default" }, arguments: command });
+    if ("block" in hostTier) throw new Error(hostTier.reason);
+    expect(rig.execution.validateElevation(shell, command, hostTier.arguments, hostTier.elevation, rig.ctx)).toBe(true);
+  });
+
+  it("invalidates a prepared elevation when the approved arguments change", () => {
+    const rig = setup("read-only");
+    const first = join(rig.layout.agent, "target-a.txt");
+    const args = { path: first, content: "approved content" };
+    const prepared = rig.execution.prepareElevation("write", args, "default", rig.ctx);
+    if ("block" in prepared) throw new Error(prepared.reason);
+    // The same request still verifies.
+    expect(rig.execution.validateElevation("write", args, prepared.arguments, prepared.elevation, rig.ctx)).toBe(true);
+    // Changing the arguments invalidates the approval. (A changed target is
+    // caught by the bypass layer, which re-runs `prepareElevation` over the
+    // frozen original arguments and compares the produced arguments.)
+    expect(rig.execution.validateElevation("write", args, { ...prepared.arguments, content: "tampered" }, prepared.elevation, rig.ctx)).toBe(false);
   });
 
   it("executes an external Host file request only after the elevation reviewer approves", async () => {
@@ -763,16 +850,20 @@ describe("production controlled execution boundary", () => {
       toolCallId: "ordinary-external-write",
       input: { path: target, content: "ordinary must not write" },
     }, rig.ctx, ordinaryReview);
-    expect(ordinary).toMatchObject({ block: true, reason: expect.stringContaining('tier "host"') });
-    expect(ordinaryReview).not.toHaveBeenCalled();
+    expect(ordinary).toBeUndefined();
+    expect(ordinaryReview).toHaveBeenCalledTimes(1);
+    expect(rig.execution.effectiveBaseline({
+      type: "tool_call", toolName: "write", toolCallId: "ordinary-external-write", input: { path: target, content: "ordinary must not write" },
+    }, rig.ctx)?.filesystem).not.toContainEqual(expect.objectContaining({ path: target, access: "write" }));
     expect(existsSync(target)).toBe(false);
 
     const bypass = createSandboxBypass({
+      renderReason: rig.execution.renderReason,
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       policyRevision: ctx => rig.execution.configurationRevision(ctx),
       resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
       prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
-      validateElevation: (name, args, elevation, ctx) => rig.execution.validateElevation(name, args, elevation, ctx),
+      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
       executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
@@ -798,6 +889,57 @@ describe("production controlled execution boundary", () => {
     }
   });
 
+  it("shows the resolved symlink target and blocks execution when it changes after approval", async () => {
+    const rig = setup("read-only");
+    const externalRoot = mkdtempSync(join(tmpdir(), "pi-sandbox-elevation-link-"));
+    cleanup.push(async () => rmSync(externalRoot, { recursive: true, force: true }));
+    const firstTarget = join(externalRoot, "first");
+    const secondTarget = join(externalRoot, "second");
+    const alias = join(externalRoot, "alias");
+    mkdirSync(firstTarget);
+    mkdirSync(secondTarget);
+    symlinkSync(firstTarget, alias, process.platform === "win32" ? "junction" : "dir");
+    const requestedPath = join(alias, "output.txt");
+    const failures: unknown[] = [];
+    const bypass = createSandboxBypass({
+      renderReason: rig.execution.renderReason,
+      mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
+      policyRevision: ctx => rig.execution.configurationRevision(ctx),
+      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
+      prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
+      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
+      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
+      recordExecution: event => rig.records.push(event),
+      recordHostCheckFailure: event => failures.push(event),
+    });
+    bypass.install(rig.api);
+    const reviewer = vi.fn(async (input) => {
+      expect(input.toolDescription).toContain("Write");
+      expect(input.originalArguments).toEqual({ path: requestedPath, content: "approved" });
+      expect(input.arguments).toEqual({ path: join(firstTarget, "output.txt"), content: "approved" });
+      expect(input.selectedFileTarget).toEqual({ requestedPath, resolvedPath: join(firstTarget, "output.txt") });
+      rmSync(alias, { recursive: true, force: true });
+      symlinkSync(secondTarget, alias, process.platform === "win32" ? "junction" : "dir");
+      return undefined;
+    });
+    bypass.setReviewer(reviewer);
+
+    await expect(bypass.tool.execute("changed-symlink-target", {
+      reason: "write the requested output",
+      toolName: "write",
+      arguments: { path: requestedPath, content: "approved" },
+      tier: "host",
+    }, undefined, undefined, rig.ctx)).rejects.toThrow("Host check failed.");
+
+    expect(reviewer).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(firstTarget, "output.txt"))).toBe(false);
+    expect(existsSync(join(secondTarget, "output.txt"))).toBe(false);
+    expect(failures).toContainEqual(expect.objectContaining({
+      stage: "target-revalidation",
+      reason: "target path, arguments, or policy changed",
+    }));
+  });
+
   it("executes an approved shell Host request on the host without a derived scope", async () => {
     const rig = setup("read-only");
     const shell = process.platform === "win32" ? "powershell" : "bash";
@@ -806,18 +948,18 @@ describe("production controlled execution boundary", () => {
       ? `Set-Content -NoNewline -LiteralPath '${target}' -Value 'host approved'`
       : `printf 'host approved' > '${target}'`;
     const bypass = createSandboxBypass({
+      renderReason: rig.execution.renderReason,
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       policyRevision: ctx => rig.execution.configurationRevision(ctx),
       resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
       prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
-      validateElevation: (name, args, elevation, ctx) => rig.execution.validateElevation(name, args, elevation, ctx),
+      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
       executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
     bypass.install(rig.api);
     bypass.setReviewer(async input => {
       expect(input.elevation.tier).toBe("host");
-      expect(input.elevation.scope).toEqual([]);
       return undefined;
     });
 
@@ -899,11 +1041,13 @@ describe("production controlled execution boundary", () => {
     mkdirSync(externalDirectory);
     symlinkSync(externalDirectory, join(rig.layout.workspace, "external-link"), process.platform === "win32" ? "junction" : "dir");
     const outsideTarget = join(projectAlias, "external-link", "outside.txt");
-    expect(await rig.execution.guard({ ...inProject, toolCallId: "symlink-outside-write",
-      input: { path: outsideTarget, content: "outside project" } }, aliasContext, async () => undefined)).toMatchObject({
-      block: true,
-      reason: expect.stringContaining('tier "host"'),
-    });
+    const outside = { ...inProject, toolCallId: "symlink-outside-write", input: { path: outsideTarget, content: "outside project" } };
+    const review = vi.fn(async () => undefined);
+    expect(await rig.execution.guard(outside, aliasContext, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(rig.execution.effectiveBaseline(outside, aliasContext)?.filesystem).not.toContainEqual(expect.objectContaining({
+      path: realpathSync(externalDirectory), access: "write",
+    }));
     expect(existsSync(join(externalDirectory, "outside.txt"))).toBe(false);
   });
 
@@ -1165,9 +1309,9 @@ describe("production controlled execution boundary", () => {
     expect(rig.definitions.get(enabled)!.exposure).not.toBe("hidden");
     const event = { type: "tool_call" as const, toolName: disabled, toolCallId: "disabled-shell", input: { command: "echo test" } };
     const review = vi.fn(async () => undefined);
-    expect(await rig.execution.guard(event, rig.ctx, review)).toMatchObject({ block: true, reason: expect.stringContaining("sandbox-capability-unsupported") });
+    expect(await rig.execution.guard(event, rig.ctx, review)).toMatchObject({ block: true, reason: "Host execution is not available for this call." });
     expect(review).not.toHaveBeenCalled();
-    await expect(rig.definitions.get(disabled)!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx)).rejects.toThrow("sandbox-capability-unsupported");
+    await expect(rig.definitions.get(disabled)!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx)).rejects.toThrow("Host execution is not available for this call.");
     expect(rig.controllers).toHaveLength(0);
     expect(rig.records).toEqual([]);
   });
@@ -1436,7 +1580,7 @@ describe("production controlled execution boundary", () => {
     "blocks the bash builtin before approval through production MXC", async () => {
       const rig = setup("default", true);
       const event = { type: "tool_call" as const, toolName: "bash", toolCallId: "native-bash", input: { command: "printf mxc-bash-ok" } };
-      expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toMatchObject({ block: true, reason: expect.stringContaining("sandbox-capability-unsupported") });
+      expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toMatchObject({ block: true, reason: "Host execution is not available for this call." });
       expect(rig.definitions.get("bash")!.exposure).toBe("hidden");
       expect(rig.records).toEqual([]);
     }, 25_000,
@@ -1465,9 +1609,9 @@ describe("production controlled execution boundary", () => {
     mkdirSync(dirname(rig.paths.globalConfigFile), { recursive: true });
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({
       mode,
-      experimental: { sandboxEnabled, mcpSandbox: true },
+      experimental: { sandboxEnabled },
       execution: { network: { mode: "none" } },
-      shellPolicy: { version: 1, rules: [], modes: { [mode]: { defaultPolicy: strict ? "ask" : "sandbox-run" } } },
+      policy: { shell: { rules: [], modes: { [mode]: { defaultPolicy: strict ? "ask" : "sandbox-run" } } } },
     }));
     const snapshot = rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
     expect(snapshot.source).toBe("global");
@@ -1489,7 +1633,7 @@ describe("production controlled execution boundary", () => {
     const rig = setup();
     await rig.execution.guard({ type: "tool_call", toolName: "read", toolCallId: "establish-reload", input: { path: "a.txt" } }, rig.ctx, async () => undefined);
     mkdirSync(dirname(rig.paths.globalConfigFile), { recursive: true });
-    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { mcpSandbox: true }, execution: { network: { mode: "none" } } }));
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "none" } } }));
     rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
     rig.registeredServers.push({ name: "fixture", extensionPath: join(rig.layout.workspace, "extension.ts"), config: {
       command: process.execPath, args: [fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))], exposure: "direct",
@@ -1505,7 +1649,8 @@ describe("production controlled execution boundary", () => {
     if (firstText?.type !== "text") throw new Error("MCP fixture returned no text");
     const firstPid = JSON.parse(firstText.text).pid;
 
-    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ debugLog: true, experimental: { mcpSandbox: false }, execution: { network: { mode: "none" } } }));
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true },
+      execution: { network: { mode: "none" } }, policy: { tool: { "mcp__fixture__ping": "ask" } } }));
     rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
     rig.execution.configurationChanged(rig.ctx.sessionManager.getSessionId());
     const second = await invoke("mcp-after-reload");
@@ -1526,7 +1671,7 @@ describe("production controlled execution boundary", () => {
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({
       mode: "auto-review",
       execution: { network: networkMode === "none" ? { mode: "none" } : { mode: "allowlist", allow: [{ host: "example.com", port: 443 }] } },
-      shellPolicy: { version: 1, rules: [], modes: { "auto-review": { defaultPolicy: "ask" } } },
+      policy: { shell: { rules: [], modes: { "auto-review": { defaultPolicy: "ask" } } } },
     }));
     rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
     const server = createServer(async (request, response) => {
@@ -1602,25 +1747,78 @@ describe("production controlled execution boundary", () => {
     expect(rig.records).toHaveLength(4);
     expect(rig.records).toEqual(expect.arrayContaining([expect.objectContaining({ toolName: "mcp__fixture__ping", state: "completed", started: true })]));
   }, 20_000);
-  it("skips repeated review inside Codemode but keeps controlled execution", async () => {
+  it("routes CodeMode child calls through review before controlled execution", async () => {
     const rig = setup();
-    const review = vi.fn(async () => ({ block: true as const, reason: "nested-review" }));
+    const review = vi.fn(async () => undefined);
     const event = { type: "tool_call" as const, toolName: "write", toolCallId: "codemode-nested",
-      input: { path: "nested.txt", content: "sandboxed" } };
-    await runWithApprovedCodemode("controlled-session", () => true, async () => {
-      expect(await rig.execution.guard(event, rig.ctx, review)).toBeUndefined();
-      const result = await rig.definitions.get("write")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
-      expect(result.isError).not.toBe(true);
-    });
-    expect(review).not.toHaveBeenCalled();
-    expect(readFileSync(join(rig.layout.workspace, "nested.txt"), "utf8")).toBe("sandboxed");
-    await runWithApprovedCodemode("controlled-session", () => false, async () => {
-      expect(await rig.execution.guard({ ...event, toolCallId: "expired-codemode" }, rig.ctx, review))
-        .toMatchObject({ block: true, reason: "nested-review" });
-    });
+      parentToolCallId: "codemode-outer", input: { path: "nested.txt", content: "sandboxed" } };
+    expect(await rig.execution.guard(event, rig.ctx, review)).toBeUndefined();
     expect(review).toHaveBeenCalledTimes(1);
+    const baseline = rig.execution.effectiveBaseline(event, rig.ctx);
+    expect(baseline?.filesystem).toContainEqual(expect.objectContaining({
+      path: rig.layout.workspace, access: "write", granularity: "directory",
+    }));
+    const result = await rig.definitions.get("write")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
+    expect(result.isError).not.toBe(true);
+    expect(readFileSync(join(rig.layout.workspace, "nested.txt"), "utf8")).toBe("sandboxed");
   });
 
+  it("passes out-of-baseline calls to review and lets the plan confine a child call", async () => {
+    const rig = setup("default");
+    const outside = join(rig.layout.root, "outside-target.txt");
+    const review = vi.fn(async () => undefined);
+
+    const ordinary = { type: "tool_call" as const, toolName: "write", toolCallId: "codemode-ordinary",
+      input: { path: outside, content: "ordinary" } };
+    expect(rig.execution.effectiveBaseline(ordinary, rig.ctx)?.filesystem).not.toContainEqual(expect.objectContaining({
+      path: outside, access: "write",
+    }));
+    expect(await rig.execution.guard(ordinary, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(existsSync(outside)).toBe(false);
+
+    const nested = { ...ordinary, toolCallId: "codemode-nested-scope", parentToolCallId: "codemode-outer" };
+    expect(await rig.execution.guard(nested, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(2);
+    const result = await rig.definitions.get("write")!
+      .execute(nested.toolCallId, nested.input, undefined, undefined, rig.ctx)
+      .catch((error: unknown) => error);
+    expect(toErrorText(result), JSON.stringify(result)).not.toBeUndefined();
+    expect(existsSync(outside)).toBe(false);
+  });
+
+  it("keeps the execution deny paths in a CodeMode sub-call's compiled plan", async () => {
+    const rig = setup("default");
+    const secret = join(rig.layout.workspace, "codemode-secret.txt");
+    writeFileSync(secret, "codemode-secret-content");
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "default",
+      experimental: { sandboxEnabled: true }, execution: { denyPaths: [secret] } }));
+    rig.owner.reload();
+    const review = vi.fn(async () => undefined);
+    const requests: SandboxExecutionRequest[] = [];
+    const execute = ExecutionController.prototype.execute;
+    const executeSpy = vi.spyOn(ExecutionController.prototype, "execute").mockImplementation(function(this: ExecutionController, input) {
+      requests.push(input.request);
+      return execute.call(this, input);
+    });
+    try {
+      const nested = { type: "tool_call" as const, toolName: "read", toolCallId: "codemode-deny-path",
+        parentToolCallId: "codemode-outer", input: { path: secret } };
+      expect(await rig.execution.guard(nested, rig.ctx, review)).toBeUndefined();
+      await rig.definitions.get("read")!
+        .execute(nested.toolCallId, nested.input, undefined, undefined, rig.ctx)
+        .catch(() => undefined);
+      expect(review).toHaveBeenCalledTimes(1);
+      // The child still enters review; its own plan carries the sandbox
+      // deny-access rule for the configured path.
+      const request = requests.find(candidate => candidate.toolCallId === nested.toolCallId);
+      expect(request?.plan.filesystem).toContainEqual(expect.objectContaining({
+        path: realpathSync(secret), access: "deny-access",
+      }));
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
   it("invalidates a pending approval when only the project execution network changes", async () => {
     const rig = setup();
     mkdirSync(dirname(rig.paths.globalConfigFile), { recursive: true });
@@ -1638,7 +1836,7 @@ describe("production controlled execution boundary", () => {
       rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
       return undefined;
     });
-    expect(result).toMatchObject({ block: true, reason: expect.stringContaining("plan-invalidated") });
+    expect(result).toMatchObject({ block: true, reason: "Host check failed." });
   });
   it("waits for the original close across consecutive configuration invalidations", async () => {
     const rig = setup();
@@ -1697,122 +1895,8 @@ describe("production controlled execution boundary", () => {
   }, 20_000);
 });
 
-describe("tool admission rules at the gate (design §5)", () => {
-  function configureRules(rig: ReturnType<typeof setup>, rules: unknown): void {
-    const current = existsSync(rig.paths.globalConfigFile)
-      ? JSON.parse(readFileSync(rig.paths.globalConfigFile, "utf8")) as Record<string, unknown>
-      : {};
-    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ ...current, toolRules: rules }));
-    rig.owner.reload();
-  }
-
-  it("refuses a denied tool without running the approval chain", async () => {
-    const rig = setup();
-    configureRules(rig, [{ id: "deny-mcp", match: { tool: "mcp__*" }, decision: "deny" }]);
-    const review = vi.fn(async () => undefined);
-    const event = { type: "tool_call" as const, toolName: "mcp__shell", toolCallId: "denied-1", input: { command: "ls" } };
-
-    expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
-      block: true,
-      reason: "sandbox-denied-tool:deny-mcp",
-    });
-    expect(review).not.toHaveBeenCalled();
-    expect(rig.records).toEqual([expect.objectContaining({
-      toolCallId: "denied-1",
-      toolName: "mcp__shell",
-      decision: "deny",
-      ruleId: "deny-mcp",
-      scope: "global",
-      argumentLevel: false,
-    })]);
-  });
-
-  it("refuses one-time Host elevation when toolRules deny the target", async () => {
-    const rig = setup("read-only");
-    configureRules(rig, [{ id: "deny-host-write", match: { tool: "write" }, decision: "deny" }]);
-    const targetPath = join(rig.layout.agent, "denied-host-write.txt");
-    const definition = rig.definitions.get("write")!;
-    const target = rig.execution.resolveHostTool("write", definition.parameters)!;
-    const execute = vi.spyOn(target, "execute");
-    const review = vi.fn(async () => undefined);
-    const bypass = createSandboxBypass({
-      mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
-      policyRevision: ctx => rig.execution.configurationRevision(ctx),
-      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
-      validateElevation: (name, args, elevation, ctx) => rig.execution.validateElevation(name, args, elevation, ctx),
-      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
-      recordExecution: vi.fn(),
-    });
-    bypass.install(rig.api);
-    bypass.setReviewer(review);
-
-    await expect(bypass.tool.execute("denied-host-write", {
-      reason: "save outside the workspace",
-      toolName: "write",
-      arguments: { path: targetPath, content: "must not be written" },
-      tier: "host",
-    }, undefined, undefined, rig.ctx)).rejects.toThrow("sandbox-denied-tool:deny-host-write");
-    expect(review).not.toHaveBeenCalled();
-    expect(execute).not.toHaveBeenCalled();
-    expect(existsSync(targetPath)).toBe(false);
-  });
-
-  it.each(["default", "read-only", "full-access"] as const)(
-    "hands an allow-rule unmanaged host tool to the host in %s mode (single-tool exemption)",
-    async (mode) => {
-      const rig = setup(mode);
-      configureRules(rig, [{ id: "allow-diff", match: { tool: "watchdog_diff" }, decision: "allow" }]);
-      const review = vi.fn(async () => undefined);
-      const event = { type: "tool_call" as const, toolName: "watchdog_diff", toolCallId: "allow-host", input: { path: "a.ts" } };
-
-      // specs/tool-access.md §10: an allow rule on an unmanaged host tool equals a
-      // one-tool exemption. The gate returns no decision and no scope: the host
-      // runs its own definition natively, outside this plugin's OS sandbox, in
-      // every mode (read-only included). The rule table grants no OS permission.
-      expect(await rig.execution.guard(event, rig.ctx, review)).toBeUndefined();
-      expect(review).not.toHaveBeenCalled();
-      expect(rig.definitions.has("watchdog_diff")).toBe(false);
-      expect(rig.records).toEqual([expect.objectContaining({
-        decision: "allow", ruleId: "allow-diff", toolName: "watchdog_diff", scope: "global", argumentLevel: false,
-      })]);
-    },
-  );
-
-  it("refuses an allow-rule sandbox tool whose module cannot be resolved", async () => {
-    const rig = setup();
-    configureRules(rig, [{
-      id: "allow-missing", match: { tool: "missing_tool" }, decision: "allow",
-      sandbox: { path: "./does-not-exist.mjs" },
-    }]);
-    const review = vi.fn(async () => undefined);
-    const event = { type: "tool_call" as const, toolName: "missing_tool", toolCallId: "unavailable", input: {} };
-
-    // Declaring `sandbox` opts into the sandbox path; an unusable declaration
-    // never falls back to host-native execution.
-    expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
-      block: true,
-      reason: "sandbox-tool-unavailable: missing_tool",
-    });
-    expect(review).not.toHaveBeenCalled();
-    expect(rig.records).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "sandbox-tool-diagnostic", ruleId: "allow-missing", name: "missing_tool", reason: "module-not-found" }),
-      expect.objectContaining({ decision: "allow", ruleId: "allow-missing", toolName: "missing_tool" }),
-    ]));
-  });
-
-  it("still asks for an unmanaged tool without a rule", async () => {
-    const rig = setup();
-    const review = vi.fn(async () => undefined);
-    const event = { type: "tool_call" as const, toolName: "watchdog_diff", toolCallId: "unmanaged-1", input: {} };
-    expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
-      block: true,
-      reason: "sandbox-unmanaged-tool: watchdog_diff",
-    });
-    expect(review).not.toHaveBeenCalled();
-  });
-
-  it("takes the ask branch through the review channel for an owned tool", async () => {
+describe("production approval handoff", () => {
+  it("routes owned file calls through review with the selected target", async () => {
     const rig = setup();
     const review = vi.fn(async (_input?: { readonly ask?: boolean }) => undefined);
     const event = { type: "tool_call" as const, toolName: "write", toolCallId: "ask-1", input: { path: "a.txt", content: "x" } };
@@ -1824,47 +1908,6 @@ describe("tool admission rules at the gate (design §5)", () => {
     }));
   });
 
-  it("skips the review channel when an allow rule admits an owned tool", async () => {
-    const rig = setup();
-    configureRules(rig, [{ id: "allow-write", match: { tool: "write" }, decision: "allow" }]);
-    const review = vi.fn(async () => undefined);
-    const event = { type: "tool_call" as const, toolName: "write", toolCallId: "rule-allowed", input: { path: "a.txt", content: "x" } };
-    expect(await rig.execution.guard(event, rig.ctx, review)).toBeUndefined();
-    expect(review).not.toHaveBeenCalled();
-  });
-
-  it("validates declared locations before an allow rule runs", async () => {
-    const rig = setup();
-    configureRules(rig, [{
-      id: "allow-diff",
-      match: { tool: "watchdog_diff" },
-      decision: "allow",
-      profile: "file-reader",
-      locations: [{ pointer: "/path", access: "read" }],
-    }]);
-    const event = { type: "tool_call" as const, toolName: "watchdog_diff", toolCallId: "missing-path", input: {} };
-    expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toEqual({
-      block: true,
-      reason: "sandbox-tool-rule:allow-diff:missing-location",
-    });
-  });
-
-  it("applies argument-level deny before a tool-level allow", async () => {
-    const rig = setup();
-    configureRules(rig, [
-      { id: "allow-bash", match: { tool: "bash" }, decision: "allow" },
-      { id: "deny-rm", match: { tool: "bash", args: { "/command": "rm *" } }, decision: "deny" },
-    ]);
-    const event = { type: "tool_call" as const, toolName: "write", toolCallId: "arg-deny", input: { path: "a.txt", content: "x" } };
-    // `write` is not covered by these rules, so the ask branch still applies.
-    const review = vi.fn(async (_input?: { readonly ask?: boolean }) => undefined);
-    expect(await rig.execution.guard(event, rig.ctx, review)).toBeUndefined();
-    expect(review).toHaveBeenCalledWith(expect.objectContaining({
-      ask: true,
-      requestedPath: "a.txt",
-      resolvedPath: expect.any(String),
-    }));
-  });
 });
 
 describe("sandbox-hosted tools through the controlled executor (design §6)", () => {
@@ -1887,8 +1930,12 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const current = existsSync(rig.paths.globalConfigFile)
       ? JSON.parse(readFileSync(rig.paths.globalConfigFile, "utf8")) as Record<string, unknown>
       : {};
-    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ ...current, toolRules: rules }));
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ ...current, sandboxTools: rules }));
     rig.owner.reload();
+  }
+
+  function sandboxTool(name: string, path: string, options: Record<string, unknown> = {}) {
+    return { name, path, ...options };
   }
 
   function textOf(result: { content: readonly { type: string; text?: string }[] }): string {
@@ -1932,12 +1979,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
       );
 
       writeFileSync(join(rig.layout.workspace, "update-tool.mjs"), "export async function execute() { return { content: [] }; }\n", "utf8");
-      configureSandboxRules(rig, [{
-        id: "allow-update-tool",
-        match: { tool: "update_tool" },
-        decision: "allow",
-        sandbox: { path: "./update-tool.mjs" },
-      }]);
+      configureSandboxRules(rig, [sandboxTool("update_tool", "./update-tool.mjs")]);
       await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
       const sandboxCall = { type: "tool_call" as const, toolName: "update_tool", toolCallId: "updates-sandbox-tool", input: {} };
       expect(await rig.execution.guard(sandboxCall, rig.ctx, async () => undefined)).toBeUndefined();
@@ -1982,12 +2024,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
         .rejects.toThrow("worker reported failure");
 
       writeFileSync(join(rig.layout.workspace, "unmarked-tool.mjs"), "export async function execute() { return { content: [] }; }\n", "utf8");
-      configureSandboxRules(rig, [{
-        id: "allow-unmarked-tool",
-        match: { tool: "unmarked_tool" },
-        decision: "allow",
-        sandbox: { path: "./unmarked-tool.mjs" },
-      }]);
+      configureSandboxRules(rig, [sandboxTool("unmarked_tool", "./unmarked-tool.mjs")]);
       await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
       const sandboxCall = { type: "tool_call" as const, toolName: "unmarked_tool", toolCallId: "failed-sandbox-unmarked", input: {} };
       expect(await rig.execution.guard(sandboxCall, rig.ctx, async () => undefined)).toBeUndefined();
@@ -2001,12 +2038,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
   it("runs a declared tool in the sandbox worker and keeps its state across calls", async () => {
     const rig = setup();
     writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
-    configureSandboxRules(rig, [{
-      id: "allow-counter",
-      match: { tool: "counter_tool" },
-      decision: "allow",
-      sandbox: { path: "./counter-tool.mjs", config: { maxLines: 200 } },
-    }]);
+    configureSandboxRules(rig, [sandboxTool("counter_tool", "./counter-tool.mjs", { config: { maxLines: 200 } })]);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
 
     const tool = rig.definitions.get("counter_tool");
@@ -2014,7 +2046,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const review = vi.fn(async (_input?: { readonly ask?: boolean }) => undefined);
     const first = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "counter-1", input: {} };
     expect(await rig.execution.guard(first, rig.ctx, review)).toBeUndefined();
-    expect(review).not.toHaveBeenCalled();
+    expect(review).toHaveBeenCalledTimes(1);
     const firstResult = await tool!.execute("counter-1", {}, undefined, undefined, rig.ctx);
     expect(firstResult.isError).not.toBe(true);
     expect(textOf(firstResult)).toContain("persisted=1;memory=1");
@@ -2022,6 +2054,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
 
     const second = { ...first, toolCallId: "counter-2" };
     expect(await rig.execution.guard(second, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(2);
     const secondResult = await tool!.execute("counter-2", {}, undefined, undefined, rig.ctx);
     expect(textOf(secondResult)).toContain("persisted=2;memory=1");
     expect(existsSync(join(rig.layout.workspace, ".pi", "sandbox-tools", "counter_tool", "count"))).toBe(true);
@@ -2033,10 +2066,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(rig.definitions.has("counter_tool")).toBe(false);
     const review = vi.fn(async () => undefined);
     const event = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "undeclared", input: {} };
-    expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
-      block: true,
-      reason: "sandbox-unmanaged-tool: counter_tool",
-    });
+    expect(await rig.execution.guard(event, rig.ctx, review)).toMatchObject({ block: true, reason: "Host check failed." });
     expect(review).not.toHaveBeenCalled();
   });
 
@@ -2044,12 +2074,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const rig = setup();
     writeFileSync(join(rig.layout.workspace, "throw-tool.mjs"),
       "export async function execute() { throw new Error('sandbox tool exploded'); }\n", "utf8");
-    configureSandboxRules(rig, [{
-      id: "allow-thrower",
-      match: { tool: "thrower_tool" },
-      decision: "allow",
-      sandbox: { path: "./throw-tool.mjs" },
-    }]);
+    configureSandboxRules(rig, [sandboxTool("thrower_tool", "./throw-tool.mjs")]);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     const tool = rig.definitions.get("thrower_tool")!;
     const event = { type: "tool_call" as const, toolName: "thrower_tool", toolCallId: "throw-1", input: {} };
@@ -2065,12 +2090,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
   it("retires a removed sandbox tool and revives it when the rule returns", async () => {
     const rig = setup();
     writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
-    const rule = [{
-      id: "allow-counter",
-      match: { tool: "counter_tool" },
-      decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    }];
+    const rule = [sandboxTool("counter_tool", "./counter-tool.mjs")];
     configureSandboxRules(rig, rule);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     const tool = rig.definitions.get("counter_tool")!;
@@ -2079,7 +2099,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(textOf(await tool.execute("live-1", {}, undefined, undefined, rig.ctx))).toContain("persisted=1");
 
     // Removing the declaration leaves the pi tool registered (no unregister
-    // API); the gate refuses it before the approval chain in every mode.
+    // API); the host retires it before the approval chain.
     configureSandboxRules(rig, []);
     rig.execution.configurationChanged("controlled-session");
     expect(rig.definitions.has("counter_tool")).toBe(true);
@@ -2087,29 +2107,24 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const retired = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "retired-1", input: {} };
     expect(await rig.execution.guard(retired, rig.ctx, review)).toEqual({
       block: true,
-      reason: "sandbox-tool-retired: counter_tool",
+      reason: "Sandbox denied: this call is outside the sandbox scope.",
     });
     expect(review).not.toHaveBeenCalled();
 
-    // Re-declaring the rule on the next configuration change revives the tool
+    // Re-declaring the sandbox tool on the next configuration change revives it
     // without a restart; its state directory survived the retirement.
     configureSandboxRules(rig, rule);
     rig.execution.configurationChanged("controlled-session");
     const revived = { ...first, toolCallId: "revived-1" };
     expect(await rig.execution.guard(revived, rig.ctx, review)).toBeUndefined();
-    expect(review).not.toHaveBeenCalled();
+    expect(review).toHaveBeenCalledTimes(1);
     expect(textOf(await tool.execute("revived-1", {}, undefined, undefined, rig.ctx))).toContain("persisted=2");
   }, 40_000);
 
   it("retires a removed sandbox tool on the full-access host path", async () => {
     const rig = setup("full-access");
     writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
-    const rule = [{
-      id: "allow-counter",
-      match: { tool: "counter_tool" },
-      decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    }];
+    const rule = [sandboxTool("counter_tool", "./counter-tool.mjs")];
     configureSandboxRules(rig, rule);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     const tool = rig.definitions.get("counter_tool")!;
@@ -2121,11 +2136,10 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     rig.execution.configurationChanged("controlled-session");
     const review = vi.fn(async () => undefined);
     const retired = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "retired-full", input: {} };
-    // full-access no longer reaches the host execute path for a retired tool:
-    // the gate blocks it before the (auto-approving) approval chain.
+    // full-access no longer reaches the host execute path for a retired tool.
     expect(await rig.execution.guard(retired, rig.ctx, review)).toEqual({
       block: true,
-      reason: "sandbox-tool-retired: counter_tool",
+      reason: "Sandbox denied: this call is outside the sandbox scope.",
     });
     expect(review).not.toHaveBeenCalled();
     expect(rig.definitions.has("counter_tool")).toBe(true);
@@ -2134,23 +2148,17 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
   it("retires the old name and registers a renamed sandbox tool", async () => {
     const rig = setup();
     writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
-    configureSandboxRules(rig, [{
-      id: "allow-counter", match: { tool: "counter_tool" }, decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    }]);
+    configureSandboxRules(rig, [sandboxTool("counter_tool", "./counter-tool.mjs")]);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     expect(rig.definitions.has("counter_tool")).toBe(true);
 
-    configureSandboxRules(rig, [{
-      id: "allow-counter-v2", match: { tool: "counter_tool_v2" }, decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    }]);
+    configureSandboxRules(rig, [sandboxTool("counter_tool_v2", "./counter-tool.mjs")]);
     rig.execution.configurationChanged("controlled-session");
     const review = vi.fn(async () => undefined);
     const oldName = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "renamed-old", input: {} };
     expect(await rig.execution.guard(oldName, rig.ctx, review)).toEqual({
       block: true,
-      reason: "sandbox-tool-retired: counter_tool",
+      reason: "Sandbox denied: this call is outside the sandbox scope.",
     });
     expect(review).not.toHaveBeenCalled();
 
@@ -2166,10 +2174,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const rig = setup();
     const modulePath = join(rig.layout.workspace, "counter-tool.mjs");
     writeFileSync(modulePath, COUNTER_TOOL, "utf8");
-    configureSandboxRules(rig, [{
-      id: "allow-counter", match: { tool: "counter_tool" }, decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    }]);
+    configureSandboxRules(rig, [sandboxTool("counter_tool", "./counter-tool.mjs")]);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     expect(rig.definitions.has("counter_tool")).toBe(true);
 
@@ -2182,7 +2187,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const event = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "module-gone", input: {} };
     expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
       block: true,
-      reason: "sandbox-tool-not-declared: counter_tool",
+      reason: "Sandbox denied: this call is outside the sandbox scope.",
     });
     expect(review).not.toHaveBeenCalled();
   }, 30_000);
@@ -2190,10 +2195,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
   it("keeps one session's live declaration when another session synchronizes", async () => {
     const rig = setup();
     writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
-    configureSandboxRules(rig, [{
-      id: "allow-counter", match: { tool: "counter_tool" }, decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    }]);
+    configureSandboxRules(rig, [sandboxTool("counter_tool", "./counter-tool.mjs")]);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     expect(rig.definitions.has("counter_tool")).toBe(true);
 
@@ -2205,7 +2207,6 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     for (const directory of [otherWorkspace, otherAgent]) mkdirSync(directory, { recursive: true });
     const otherPaths = resolveConfigPaths({
       agentDir: otherAgent, cwd: otherWorkspace,
-      extensionRoot: dirname(dirname(fileURLToPath(new URL("../../src/index.ts", import.meta.url)))),
     });
     const otherOwner = createApprovalChainConfigOwner({ paths: otherPaths, cwd: otherWorkspace, projectTrusted: true });
     const otherSession = { cwd: otherWorkspace, isProjectTrusted: () => true,
@@ -2215,82 +2216,51 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     await rig.emit("session_start", otherSession, { type: "session_start", reason: "startup" });
 
     // The first session's own snapshot still declares the tool, so its call
-    // keeps working: retirement must never leak across sessions.
+    // keeps working and still reaches review.
     const review = vi.fn(async () => undefined);
     const live = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "cross-live", input: {} };
     expect(await rig.execution.guard(live, rig.ctx, review)).toBeUndefined();
-    expect(review).not.toHaveBeenCalled();
+    expect(review).toHaveBeenCalledTimes(1);
     expect(textOf(await rig.definitions.get("counter_tool")!.execute("cross-live", {}, undefined, undefined, rig.ctx)))
       .toContain("persisted=1");
 
-    // The same registered name stays refused for the session whose rule table
-    // does not declare it: fail-closed, and the approval chain is never asked.
+    // The same registered name stays refused for the session whose declaration
+    // set does not contain it.
     const foreign = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "cross-foreign", input: {} };
     expect(await rig.execution.guard(foreign, otherSession, review)).toEqual({
       block: true,
-      reason: "sandbox-tool-retired: counter_tool",
+      reason: "Sandbox denied: this call is outside the sandbox scope.",
     });
-    expect(review).not.toHaveBeenCalled();
+    expect(review).toHaveBeenCalledTimes(1);
     await rig.emit("session_shutdown", otherSession, { type: "session_shutdown", reason: "quit" });
   }, 40_000);
-
-  it("lets a deny rule win over retirement and keeps its audit record", async () => {
-    const rig = setup();
-    writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
-    configureSandboxRules(rig, [{
-      id: "allow-counter", match: { tool: "counter_tool" }, decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    }]);
-    await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
-    expect(rig.definitions.has("counter_tool")).toBe(true);
-
-    // The declaration is replaced by a same-name deny rule. The deny branch
-    // must run first: the call is attributed to that rule and audited instead
-    // of disappearing behind the retired-tool refusal.
-    configureSandboxRules(rig, [{ id: "deny-counter", match: { tool: "counter_tool" }, decision: "deny" }]);
-    rig.execution.configurationChanged("controlled-session");
-    const review = vi.fn(async () => undefined);
-    const event = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "deny-beats-retired", input: {} };
-    expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
-      block: true,
-      reason: "sandbox-denied-tool:deny-counter",
-    });
-    expect(review).not.toHaveBeenCalled();
-    expect(rig.records).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        toolCallId: "deny-beats-retired", toolName: "counter_tool", decision: "deny", ruleId: "deny-counter",
-      }),
-    ]));
-  }, 30_000);
 
   it("keeps a plain allow re-declaration retired (fail-closed)", async () => {
     const rig = setup();
     writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
-    const sandboxRule = {
-      id: "allow-counter", match: { tool: "counter_tool" }, decision: "allow",
-      sandbox: { path: "./counter-tool.mjs" },
-    };
-    configureSandboxRules(rig, [sandboxRule]);
+    const declaration = sandboxTool("counter_tool", "./counter-tool.mjs");
+    configureSandboxRules(rig, [declaration]);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     expect(rig.definitions.has("counter_tool")).toBe(true);
 
-    // A rule that names the tool but no longer declares `sandbox` does not
-    // revive the registered definition: the stale definition may only run
-    // through the sandbox contract, so the gate keeps refusing it.
-    configureSandboxRules(rig, [{ id: "allow-counter-plain", match: { tool: "counter_tool" }, decision: "allow" }]);
+    const current = JSON.parse(readFileSync(rig.paths.globalConfigFile, "utf8")) as Record<string, unknown>;
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ ...current, sandboxTools: [],
+      policy: { tool: { counter_tool: "allow" } } }));
+    rig.owner.reload();
     rig.execution.configurationChanged("controlled-session");
     const review = vi.fn(async () => undefined);
     const event = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "plain-allow", input: {} };
     expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
       block: true,
-      reason: "sandbox-tool-retired: counter_tool",
+      reason: "Sandbox denied: this call is outside the sandbox scope.",
     });
     expect(review).not.toHaveBeenCalled();
 
-    // Declaring the sandbox tool again revives it.
-    configureSandboxRules(rig, [sandboxRule]);
+    // A policy allow cannot replace the hidden module declaration.
+    configureSandboxRules(rig, [declaration]);
     rig.execution.configurationChanged("controlled-session");
     expect(await rig.execution.guard({ ...event, toolCallId: "plain-allow-revived" }, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(1);
   }, 30_000);
 
   it("finishes a call whose module leaves an interval handle open and exits its worker", async () => {
@@ -2308,12 +2278,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
         return { content: [{ type: "text", text: "interval=ok" }] };
       }
     `, "utf8");
-    configureSandboxRules(rig, [{
-      id: "allow-interval",
-      match: { tool: "interval_tool" },
-      decision: "allow",
-      sandbox: { path: "./interval-tool.mjs" },
-    }]);
+    configureSandboxRules(rig, [sandboxTool("interval_tool", "./interval-tool.mjs")]);
     await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
     const tool = rig.definitions.get("interval_tool")!;
     expect(tool).toBeDefined();

@@ -12,9 +12,10 @@ export type DecisionClassifierProfile =
     }
   | {
       readonly kind: "custom";
-      readonly baseUrl: string;
+      readonly url: string;
       readonly modelId: string;
       readonly apiKey?: string;
+      readonly sendModel?: boolean;
       readonly timeoutMs: number;
       readonly contextBudgetTokens: number;
       readonly allowConfidenceThreshold: number;
@@ -28,9 +29,10 @@ export function decisionClassifierIdentity(
   if (profile.kind === "custom") {
     return jsonDigest({
       kind: "custom",
-      baseUrl: profile.baseUrl,
+      url: profile.url,
       model: profile.modelId,
       apiKey: profile.apiKey === undefined ? "" : "set",
+      ...(profile.sendModel ? { sendModel: true } : {}),
       timeoutMs: profile.timeoutMs,
       contextBudgetTokens: profile.contextBudgetTokens,
       allowConfidenceThreshold: profile.allowConfidenceThreshold,

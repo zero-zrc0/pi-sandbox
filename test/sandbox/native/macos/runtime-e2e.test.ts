@@ -48,7 +48,7 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
       mkdirSync(directory, { recursive: true });
     }
     vi.stubEnv("HOME", homeDir);
-    const paths = resolveConfigPaths({ agentDir, cwd: workspace, extensionRoot: dirname(dirname(extensionSource)) });
+    const paths = resolveConfigPaths({ agentDir, cwd: workspace });
     configPath = paths.globalConfigFile;
     writeFileSync(paths.globalConfigFile, JSON.stringify({ mode: "default", experimental: { sandboxEnabled: true } }));
     owner = createApprovalChainConfigOwner({ paths, cwd: workspace, projectTrusted: true });

@@ -46,12 +46,13 @@ describe("applyExperiments", () => {
 
   it("stores strict approval in the active mode without changing the other mode", () => {
     const current = buildConfig({
-      shellPolicy: {
-        version: 1,
-        rules: [],
-        modes: {
-          default: { defaultPolicy: "ask" },
-          "auto-review": { defaultPolicy: "ask" },
+      policy: {
+        shell: {
+          rules: [],
+          modes: {
+            default: { defaultPolicy: "ask" },
+            "auto-review": { defaultPolicy: "ask" },
+          },
         },
       },
     });
@@ -62,8 +63,8 @@ describe("applyExperiments", () => {
       mode: "default",
     });
 
-    expect(next.shellPolicy?.modes?.default?.defaultPolicy).toBe("sandbox-run");
-    expect(next.shellPolicy?.modes?.["auto-review"]?.defaultPolicy).toBe("ask");
+    expect(next.policy?.shell?.modes?.default?.defaultPolicy).toBe("sandbox-run");
+    expect(next.policy?.shell?.modes?.["auto-review"]?.defaultPolicy).toBe("ask");
   });
 
   it("creates a classifier judge with documented defaults when none exists", () => {

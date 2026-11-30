@@ -28,7 +28,7 @@ export function createExplicitRuleRestrictionHandler(): Handler {
     evaluate: (context: ApprovalContext): HandlerResult => {
       const rule = context.unit.rule;
       if (rule === undefined || rule.decision === "allow") return { action: "pass" };
-      const reason = `rules:${rule.origin}:${rule.decision}:${rule.pattern}`;
+      const reason = { code: "RULE_DENIED" as const, detail: `${rule.origin} rule ${rule.pattern}` };
       if (rule.decision === "deny") return { action: "deny", reason };
       return { action: "ask", reason };
     },
@@ -43,7 +43,7 @@ export function createExplicitRuleGrantHandler(): Handler {
     evaluate: (context: ApprovalContext): HandlerResult => {
       const rule = context.unit.rule;
       if (rule === undefined || rule.decision !== "allow") return { action: "pass" };
-      return { action: "allow", reason: `rules:${rule.origin}:allow:${rule.pattern}` };
+      return { action: "allow" };
     },
   });
 }

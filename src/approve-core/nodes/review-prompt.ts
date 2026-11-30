@@ -1,10 +1,14 @@
 /**
- * Default reviewer instructions for the LLM approver node.
+ * Shared review prompt for both model reviewers.
  *
- * Migrated from the retired classifier prompt module; only the
- * default instruction text remains part of the approval chain.
+ * The LLM approver carries this text as its system rubric, and the Decision
+ * classifier carries the same text as `state.rubric`. This file is the single
+ * maintained copy of the public review rules. The response protocols stay with
+ * their own node code: the LLM JSON output requirement lives in
+ * `llm-approver/protocol.ts`, and the Decision verdict question, choices,
+ * confidence thresholds and verdict mapping live in `decision-approver/node.ts`.
  */
-export const DEFAULT_INSTRUCTIONS = `You review permission asks raised by a coding agent's permission gate and
+export const REVIEW_PROMPT = `You review permission asks raised by a coding agent's permission gate and
 report exactly one verdict: allow, deny, or defer.
 
 Judge two dimensions separately: the inherent risk of the action, and the

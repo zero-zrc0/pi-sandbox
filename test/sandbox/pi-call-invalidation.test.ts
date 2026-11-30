@@ -120,7 +120,7 @@ describe("whole-call invalidation", () => {
     await harness.adapter.clearSession(SESSION_ID);
     const outcome = await outcomeText(pending);
 
-    expect(outcome).toContain("session-disposed");
+    expect(outcome).toBe("Approval channel unavailable.");
     const record = harness.records.find(
       (candidate) => candidate.toolCallId === "running-cancel",
     );
@@ -155,7 +155,7 @@ describe("whole-call invalidation", () => {
     const clearedText = await outcomeText(cleared);
     const keptText = await outcomeText(kept);
 
-    expect(clearedText).toContain("session-disposed");
+    expect(clearedText).toBe("Approval channel unavailable.");
     expect(keptText).not.toMatch(/session-disposed|plan-invalidated|aborted/);
     expect(existsSync(otherTarget)).toBe(true);
     expect(readFileSync(otherTarget, "utf8")).toBe("kept");
@@ -191,7 +191,7 @@ describe("whole-call invalidation", () => {
       /permission-scope-changed|approved-action-unavailable|session-disposed/,
     );
     const runningText = await outcomeText(running);
-    expect(runningText).toContain("session-disposed");
+    expect(runningText).toBe("Approval channel unavailable.");
     expect(existsSync(target)).toBe(false);
     const runningRecord = harness.records.find(
       (candidate) => candidate.toolCallId === "disposed-running",

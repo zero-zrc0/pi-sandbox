@@ -13,7 +13,7 @@ import {
   type ExecutionFailureCode,
   type ExecutionOutcome,
   type ExecutionPlan,
-  type ExecutionRequest,
+  type SandboxExecutionRequest,
   type ExecutionRecord,
   type ExecutionStarted,
   type ImpactState,
@@ -50,7 +50,7 @@ export interface EgressGrantRef {
 }
 
 export interface EgressProvider {
-  acquire(request: ExecutionRequest): Promise<EgressGrantRef | null>;
+  acquire(request: SandboxExecutionRequest): Promise<EgressGrantRef | null>;
   revoke(leaseId: string): void;
 }
 
@@ -70,7 +70,7 @@ export interface ExecutionControllerOptions {
 }
 
 export interface ExecuteInput {
-  readonly request: ExecutionRequest;
+  readonly request: SandboxExecutionRequest;
   readonly signal?: AbortSignal;
   readonly validity?: ExecutionValidityGuard;
   readonly onOutput?: (chunk: {
@@ -85,7 +85,7 @@ interface CancelIntent {
 }
 
 interface PendingTask {
-  readonly request: ExecutionRequest;
+  readonly request: SandboxExecutionRequest;
   readonly generation: number;
   readonly signal: AbortController;
   readonly validity?: ExecutionValidityGuard;
@@ -123,7 +123,7 @@ interface ActiveExecution {
   egressSettled: boolean;
 }
 
-function keyFor(request: ExecutionRequest): string {
+function keyFor(request: SandboxExecutionRequest): string {
   return correlationKey(request.requestId, request.toolCallId);
 }
 
@@ -154,7 +154,7 @@ function impactState(started: ExecutionStarted): ImpactState {
 }
 
 function makeRecord(
-  request: ExecutionRequest | undefined,
+  request: SandboxExecutionRequest | undefined,
   generation: number,
   state: ExecutionRecord["state"],
   started: ExecutionStarted,
@@ -609,16 +609,16 @@ export class ExecutionController {
     return this.failureOutcome(task.request, task.generation, "failed", false, "none", { code, reason });
   }
 
-  private immediateFailure(request: ExecutionRequest, code: ExecutionFailureCode, reason: string): ExecutionOutcome {
+  private immediateFailure(request: SandboxExecutionRequest, code: ExecutionFailureCode, reason: string): ExecutionOutcome {
     return this.failureOutcome(request, this.generation, "failed", false, "none", { code, reason });
   }
 
-  private invalidPlanOutcome(reason: string, request: ExecutionRequest | undefined, code: ExecutionFailureCode): ExecutionOutcome {
+  private invalidPlanOutcome(reason: string, request: SandboxExecutionRequest | undefined, code: ExecutionFailureCode): ExecutionOutcome {
     return this.failureOutcome(request, this.generation, "failed", false, "none", { code, reason });
   }
 
   private failureOutcome(
-    request: ExecutionRequest | undefined,
+    request: SandboxExecutionRequest | undefined,
     generation: number,
     state: "failed" | "cancelled",
     started: ExecutionStarted,

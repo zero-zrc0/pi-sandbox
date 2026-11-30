@@ -1,4 +1,6 @@
 import { formatPiSandboxError } from "../error-format";
+import type { ReasonCode } from "#approve-core/reasons";
+import { sandboxToolRefusalCode } from "./sandbox-tools";
 
 export interface OperationOutputChunk {
   readonly stream: "stdout" | "stderr";
@@ -19,11 +21,15 @@ export class ControlledOperationError extends Error {
   readonly code: string;
   readonly reason: string;
 
-  constructor(code: string, reason: string) {
-    // Pi's shell tool matches these two messages exactly, so preserve them.
-    const message = code === "aborted" || code === "timeout"
-      ? code === "aborted" ? "aborted" : reason
-      : formatPiSandboxError(`[${code}] ${reason}`);
+  constructor(code: string, reason: string, renderReason: (code: ReasonCode) => string) {
+    const refusalCode = sandboxToolRefusalCode(code);
+    const message = code === "aborted"
+      ? "Operation aborted"
+      : code === "timeout"
+        ? reason
+        : refusalCode === undefined
+          ? formatPiSandboxError(`[${code}] ${reason}`)
+          : renderReason(refusalCode);
     super(message);
     this.name = "ControlledOperationError";
     this.code = code;

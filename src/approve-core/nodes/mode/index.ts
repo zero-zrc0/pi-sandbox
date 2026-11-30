@@ -17,7 +17,7 @@ import type { ShellPolicy } from "#config/shell-policy-schema";
 import type { ShellPolicyPathVariables, ShellPolicySubject } from "#approve-core/policy/shell-policy/evaluate";
 import { evaluateShellPolicySubject } from "#approve-core/policy/shell-policy/evaluate";
 import type { ShellEffect, ShellOperationFact } from "#approve-core/policy/shell-policy/facts";
-import type { ShellExecutionPermissions } from "#config/execution-source-schema";
+import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
 import type { ProgramInvocation } from "#approve-core/policy/shell-policy/facts";
 import { analyzeBashProgramCalls, type BashProgramAnalysis } from "#approve-core/nodes/shell-policy";
 
@@ -55,7 +55,7 @@ export interface ModeNodeOptions {
   readonly shellPathVariables?: ShellPolicyPathVariables;
   readonly additionalLocalPaths?: readonly string[];
   readonly enabledShellNodes?: readonly string[];
-  readonly shellGrants?: ShellExecutionPermissions;
+  readonly executionFilesystem?: ExecutionFilesystemPermissions;
   /**
    * The step-local BashProgram provider the host hands the built-in nodes
    * When absent — or when it answers `undefined` for a call —
@@ -101,18 +101,18 @@ function isExternal(
   return ![cwd, ...additionalLocalPaths].some(root => isWithin(candidate, root, platform));
 }
 
-function shellWriteGrantCovers(
+function writeGrantCovers(
   path: string,
   cwd: string,
   platform: NodeJS.Platform,
-  grants: ShellExecutionPermissions | undefined,
+  grants: ExecutionFilesystemPermissions | undefined,
   additionalLocalPaths: readonly string[] = [],
 ): boolean {
   const flavor = pathFlavorForPlatform(platform);
   const target = flavor.isAbsolute(path) ? path : flavor.resolve(cwd, path);
   if ([cwd, ...additionalLocalPaths].some(root => isWithin(target, root, platform))) return true;
   if (grants === undefined) return false;
-  return grants.filesystem.write.some((grant) => {
+  return grants.write.some((grant) => {
     const root = flavor.isAbsolute(grant.path) ? grant.path : flavor.resolve(cwd, grant.path);
     return grant.granularity === "file"
       ? isWithin(target, root, platform) && isWithin(root, target, platform)
@@ -127,7 +127,7 @@ async function shellFacts(
   platform: NodeJS.Platform,
   getBashProgram?: BashProgramProvider,
   commandEffects?: unknown,
-  shellGrants?: ShellExecutionPermissions,
+  executionFilesystem?: ExecutionFilesystemPermissions,
   additionalLocalPaths: readonly string[] = [],
 ): Promise<readonly AccessFact[]> {
   const facts: AccessFact[] = [];
@@ -163,7 +163,7 @@ async function shellFacts(
   for (const external of program.externalAccesses()) {
     const externalWrite = external.effect.effect === "write" &&
       isExternal(external.path.value(), cwd, platform, additionalLocalPaths) &&
-      !shellWriteGrantCovers(external.path.value(), cwd, platform, shellGrants, additionalLocalPaths);
+      !writeGrantCovers(external.path.value(), cwd, platform, executionFilesystem, additionalLocalPaths);
     facts.push({
       kind: external.effect.effect === "read"
         ? "read"
@@ -292,7 +292,7 @@ function shellAccessFacts(
         const rule = options.shellPolicy?.rules.find((candidate) => candidate.id === exception.ruleId);
         if (rule === undefined || rule.node !== node) continue;
         const exceptionMatch = evaluateShellPolicySubject({
-          policy: { version: 1, rules: [rule] },
+          policy: { rules: [rule] },
           subject,
           platform: options.platform,
           pathVariables: options.shellPathVariables,
@@ -329,7 +329,7 @@ function shellAccessFacts(
               path: target.path,
               external: isExternal(target.path, operationSet.cwd, options.platform ?? process.platform, options.additionalLocalPaths) &&
                 (operationSet.shell === "powershell" && effect === "file.delete" ||
-                  !shellWriteGrantCovers(target.path, operationSet.cwd, options.platform ?? process.platform, options.shellGrants, options.additionalLocalPaths)),
+                  !writeGrantCovers(target.path, operationSet.cwd, options.platform ?? process.platform, options.executionFilesystem, options.additionalLocalPaths)),
               externalDelete: operationSet.shell === "powershell" && effect === "file.delete" &&
                 isExternal(target.path, operationSet.cwd, options.platform ?? process.platform, options.additionalLocalPaths),
             });
@@ -467,7 +467,7 @@ async function bashFactsForView(
  */
 export async function deriveAccessFacts(
   call: CallState,
-  options: Pick<ModeNodeOptions, "cwd" | "platform" | "getBashProgram" | "commandEffects" | "shellGrants" | "additionalLocalPaths"> = {},
+  options: Pick<ModeNodeOptions, "cwd" | "platform" | "getBashProgram" | "commandEffects" | "executionFilesystem" | "additionalLocalPaths"> = {},
 ): Promise<readonly AccessFact[]> {
   const cwd = options.cwd ?? process.cwd();
   const platform = options.platform ?? process.platform;
@@ -478,7 +478,7 @@ export async function deriveAccessFacts(
       return [{ kind: "unknown" }];
     }
     try {
-      return await shellFacts(call, command, cwd, platform, options.getBashProgram, options.commandEffects, options.shellGrants, options.additionalLocalPaths);
+      return await shellFacts(call, command, cwd, platform, options.getBashProgram, options.commandEffects, options.executionFilesystem, options.additionalLocalPaths);
     } catch {
       return [{ kind: "unknown" }];
     }

@@ -2,11 +2,11 @@
  * Tool classification.
  *
  * Names are trimmed, then classified by a fixed priority: native shells, the
- * MCP proxy tool, Pi MCP tools, skill, built-in path tools and finally any
+ * MCP proxy tool, Pi MCP tools, built-in path tools and finally any
  * other extension surface.
  */
 
-export type ToolKind = "bash" | "powershell" | "mcp" | "mcp-tool" | "skill" | "path" | "extension";
+export type ToolKind = "bash" | "powershell" | "mcp" | "mcp-tool" | "path" | "extension";
 
 export const BUILTIN_PATH_TOOLS = ["read", "write", "edit", "find", "grep", "ls"] as const;
 export type BuiltinPathToolName = (typeof BUILTIN_PATH_TOOLS)[number];
@@ -38,7 +38,6 @@ export function classifyToolKind(rawName: string): ToolKind {
   if (name === "powershell") return "powershell";
   if (name === "mcp") return "mcp";
   if (isPiMcpToolName(name)) return "mcp-tool";
-  if (name === "skill") return "skill";
   if (isBuiltinPathToolName(name)) return "path";
   return "extension";
 }

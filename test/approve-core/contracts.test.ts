@@ -4,6 +4,8 @@ import {
   applyNodeResult,
   captureStep,
   describeEffectiveNodes,
+  MAX_RESULT_BYTES,
+  MAX_REASON_LENGTH,
   mapCallReview,
   prepareStep,
   readyCallResults,
@@ -85,7 +87,7 @@ describe("review decisions", () => {
           toolCallId: "call-review",
           unitId: "unit-review",
           decision: "ask",
-          reason: "rules:global:ask:write:*",
+          reason: { code: "RULE_DENIED", detail: "rules:global:ask:write:*" },
         }],
       },
     });
@@ -100,7 +102,6 @@ describe("review decisions", () => {
           toolCallId: "call-review",
           unitId: "unit-review",
           decision: "allow",
-          reason: "plugin-allow",
         }],
       },
     });
@@ -110,7 +111,6 @@ describe("review decisions", () => {
     const mapped = mapCallReview(ruled.state, { id: "builtin/human", priority: null }, {
       toolCallId: "call-review",
       decision: "approve",
-      reason: "human-approved-exact-call",
     });
     expect(mapped.ok).toBe(true);
     if (!mapped.ok) throw new Error("review approval was rejected");
@@ -119,7 +119,6 @@ describe("review decisions", () => {
       toolCallId: "call-review",
       unitId: "unit-review",
       decision: "approve",
-      reason: "human-approved-exact-call",
     }]);
 
     const reviewed = applyNodeResult(ruled.state, mapped.submission);
@@ -131,7 +130,7 @@ describe("review decisions", () => {
     const denied = mapCallReview(ruled.state, { id: "builtin/decision-approver", priority: null }, {
       toolCallId: "call-review",
       decision: "deny",
-      reason: "reviewer-denied-exact-call",
+      reason: { code: "HUMAN_DENIED", detail: "reviewer denied exact call" },
     });
     expect(denied.ok).toBe(true);
     if (!denied.ok) throw new Error("review denial was rejected");
@@ -143,7 +142,95 @@ describe("review decisions", () => {
     expect(mapCallReview(deniedState.state, { id: "builtin/human", priority: null }, {
       toolCallId: "call-review",
       decision: "approve",
-      reason: "attempted-revival",
     })).toEqual({ ok: false, reason: "call-already-denied" });
+  });
+});
+
+describe("structured decision reasons", () => {
+  function preparedState() {
+    const args = { path: "./report.txt" };
+    const captured = captureStep({
+      stepKey: "step-reason",
+      sessionId: "session-reason",
+      sourceEntryId: "entry-reason",
+      manifestRevision: 1,
+      complete: true,
+      directCalls: [{
+        toolCallId: "call-reason",
+        toolName: "write",
+        arguments: args,
+        argumentsDigest: reviewDigest(args),
+      }],
+    });
+    if (!captured.ok) throw new Error("valid reason call was rejected");
+    const prepared = prepareStep(captured.capture, [{
+      toolCallId: "call-reason",
+      unitId: "unit-reason",
+      actionDigest: captured.capture.directCalls[0]!.digest,
+      reason: "write target requires review",
+    }]);
+    if (!prepared.ok) throw new Error("valid reason unit was rejected");
+    return prepared.state;
+  }
+
+  it("rejects reason codes outside the approved set", () => {
+    const result = applyNodeResult(preparedState(), JSON.parse(JSON.stringify({
+      node: { id: "builtin/decision", priority: 0 },
+      evaluatedRevision: 1,
+      result: { decisions: [{
+        toolCallId: "call-reason",
+        unitId: "unit-reason",
+        decision: "deny",
+        reason: { code: "FUTURE_CODE", detail: "unknown" },
+      }] },
+    })));
+
+    expect(result).toEqual({ ok: false, reason: "invalid-decision" });
+  });
+
+  it("requires a reason for a denied unit", () => {
+    const result = applyNodeResult(preparedState(), {
+      node: { id: "builtin/decision", priority: 0 },
+      evaluatedRevision: 1,
+      result: { decisions: [{
+        toolCallId: "call-reason",
+        unitId: "unit-reason",
+        decision: "deny",
+      } as never] },
+    });
+
+    expect(result).toEqual({ ok: false, reason: "invalid-decision" });
+  });
+
+  it("requires a reason for a denied review", () => {
+    const result = applyNodeResult(preparedState(), {
+      node: { id: "builtin/human", priority: 0 },
+      evaluatedRevision: 1,
+      result: { decisions: [], reviews: [{
+        toolCallId: "call-reason",
+        unitId: "unit-reason",
+        decision: "deny",
+      } as never] },
+    });
+
+    expect(result).toEqual({ ok: false, reason: "invalid-review" });
+  });
+
+  it("clips long audit detail and records a truncation marker", () => {
+    const result = applyNodeResult(preparedState(), JSON.parse(JSON.stringify({
+      node: { id: "builtin/decision", priority: 0 },
+      evaluatedRevision: 1,
+      result: { decisions: [{
+        toolCallId: "call-reason",
+        unitId: "unit-reason",
+        decision: "deny",
+        reason: { code: "RULE_DENIED", detail: "x".repeat(MAX_RESULT_BYTES + 10) },
+      }] },
+    })));
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied[0]?.reason?.detail).toHaveLength(MAX_REASON_LENGTH);
+    expect(result.applied[0]?.reason?.detail?.endsWith("...")).toBe(true);
   });
 });

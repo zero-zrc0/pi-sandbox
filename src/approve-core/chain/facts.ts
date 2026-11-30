@@ -1,4 +1,4 @@
-import type { ExecutionRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../../elevation";
 /**
  * Facts a chain link may read (v4 §1 `ApprovalContext`, §3 `ShellFacts`).
  *
@@ -21,6 +21,7 @@ import type { ExecutionRequest } from "../../elevation";
  * Nothing here decides anything: the handlers do, and they only read fields.
  */
 import type { PermissionMode } from "../../contracts";
+import type { ReasonCode } from "../reasons";
 import type { DangerHit } from "../risk/danger";
 import type { Decision, Verdict } from "./verdict";
 
@@ -51,11 +52,6 @@ export interface UnitRuleFact {
   readonly decision: Decision;
   readonly pattern: string;
   readonly origin: "global" | "project" | "session";
-  /**
-   * For `decision: "ask"`: true when the user asked for a human decision.
-   * Unset means a grant or the model resolver may still approve it.
-   */
-  readonly locked?: boolean;
 }
 
 /** What a unit does to one sensitive target. */
@@ -66,6 +62,23 @@ export interface SensitiveRef {
   /** The protected family the path belongs to (`.git`, `.ssh`, `.env`, ...). */
   readonly category: string;
   readonly surface: SensitiveSurface;
+}
+
+export interface EffectiveBaselineGrant {
+  readonly path: string;
+  readonly access: "read" | "write";
+  readonly granularity: "file" | "directory";
+}
+
+export interface EffectiveBaselineRestriction extends EffectiveBaselineGrant {
+  /** Stable chain reason for a host-derived restriction, such as a protected path. */
+  readonly reasonCode: ReasonCode;
+}
+
+/** Host-derived file reach; the chain compares it with already-projected access facts. */
+export interface ChainEffectiveBaseline {
+  readonly filesystem: readonly EffectiveBaselineGrant[];
+  readonly restrictions?: readonly EffectiveBaselineRestriction[];
 }
 
 /** One unit's frozen facts; `unitId` binds to the prepared unit and its digest. */
@@ -83,9 +96,11 @@ export interface ChainUnitFacts {
 export interface ChainCallFacts {
   readonly toolCallId: string;
   readonly toolName: string;
+  readonly parentToolCallId?: string;
   readonly units: readonly ChainUnitFacts[];
+  readonly effectiveBaseline?: ChainEffectiveBaseline;
   /** Set when the call came through the one-time host-execution channel. */
-  readonly hostExecutionRequest?: ExecutionRequest;
+  readonly hostExecutionRequest?: ToolElevationRequest;
 }
 
 /** What a link receives for one unit. */

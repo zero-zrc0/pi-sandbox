@@ -1,4 +1,4 @@
-import type { ExecutionRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../../elevation";
 /**
  * Step facts capture (specs/host-integration.md §3).
  *
@@ -30,7 +30,7 @@ export interface StepFactsEvent {
   readonly toolName: string;
   readonly input: unknown;
   readonly parentToolCallId?: string;
-  readonly hostExecutionRequest?: ExecutionRequest;
+  readonly hostExecutionRequest?: ToolElevationRequest;
 }
 
 export type StepFactsFailure = "incomplete" | "invalid" | "capture-failed";
@@ -104,7 +104,7 @@ function directManifestCall(
 function hostExecutionRequestOf(
   event: StepFactsEvent,
   toolCallId: string,
-): { readonly hostExecutionRequest: ExecutionRequest } | undefined {
+): { readonly hostExecutionRequest: ToolElevationRequest } | undefined {
   if (event.hostExecutionRequest === undefined || event.toolCallId !== toolCallId) return undefined;
   return { hostExecutionRequest: event.hostExecutionRequest };
 }

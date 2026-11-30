@@ -24,15 +24,15 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it } from "vitest";
+import { sentenceFor } from "../../src/approve-core/reasons";
 
-import type { PermissionScope } from "../../src/action";
 import type { DirectBackendDriver } from "#sandbox/backend/direct";
 import {
   createPiExecutionAdapter,
   type PiExecutionHostBinding,
 } from "#sandbox/pi";
 import type { ExecutionController } from "#sandbox/lifecycle";
-import type { ExecutionRecord } from "#sandbox/types";
+import type { ExecutionRecord, FilesystemGrantInput } from "#sandbox/types";
 import { ToolInvocationBindingStore } from "#sandbox/execution-binding";
 import {
   captureToolInvocationSeed,
@@ -54,23 +54,21 @@ const SESSION_ID = "plan-11-pi-session";
 const POLICY_REVISION = "plan11-pi-policy-r1";
 const CONFIG_REVISION = "plan11-pi-config-r1";
 
-interface ToolCallFacts {
-  readonly toolName: string;
-  readonly input: Record<string, unknown>;
-}
-
 interface HarnessOptions {
   /** When false the gate never authorizes, exercising the fail-closed path. */
   readonly authorize: boolean;
   readonly mode?: "default" | "full-access";
-  /** Allow scopes to bind with the approval; defaults to a bash execute scope. */
-  readonly scopes?: (facts: ToolCallFacts) => readonly PermissionScope[];
+  /**
+   * Extra baseline filesystem grants on top of the workspace read/write
+   * directories. The layout is passed so a test can grant a path it does not
+   * know until the harness has created it.
+   */
+  readonly baselineFilesystem?: (layout: TestLayout) => readonly FilesystemGrantInput[];
   /** Override the fake backend to exercise a failure mode. */
   readonly directBackend?: DirectBackendDriver;
   /** The active tool names offered to the faux model. */
   readonly activeTools?: readonly string[];
   readonly readConfigRevision?: () => string;
-  readonly ownsAdditionalTool?: (name: string) => boolean;
   readonly shell?: string;
   readonly resolvePath?: (path: string) => string | null;
   /** Approval budget for every operation of one captured call. */
@@ -102,36 +100,6 @@ afterEach(async () => {
   );
   for (const layout of activeLayouts.splice(0)) removeTestLayout(layout);
 });
-
-function bashScopes(): readonly PermissionScope[] {
-  return [
-    {
-      id: "plan11-pi-bash-scope",
-      surface: "bash",
-      target: "execute",
-      access: "other",
-      state: "allow",
-      source: "tool",
-    },
-  ];
-}
-
-function fileScope(
-  toolName: string,
-  access: "read" | "write",
-  target: string,
-): readonly PermissionScope[] {
-  return [
-    {
-      id: `plan11-pi-${access}-scope`,
-      surface: toolName,
-      target,
-      access,
-      state: "allow",
-      source: "tool",
-    },
-  ];
-}
 
 async function createPiHostHarness(
   options: HarnessOptions,
@@ -174,15 +142,14 @@ async function createPiHostHarness(
     host,
     owner: OWNER,
     bindingId: BINDING_ID,
-    ...(options.ownsAdditionalTool === undefined
-      ? {}
-      : { ownsAdditionalTool: options.ownsAdditionalTool }),
+    renderReason: sentenceFor,
     plan: {
       mode: options.mode ?? "default",
       baseline: {
         filesystem: [
           { path: cwd, access: "read", granularity: "directory" },
           { path: cwd, access: "write", granularity: "directory" },
+          ...(options.baselineFilesystem?.(layout) ?? []),
         ],
         network: { kind: "none" },
       },
@@ -201,13 +168,11 @@ async function createPiHostHarness(
   });
 
   const extensionFactory = (pi: ExtensionAPI): void => {
-    adapter.install(pi);
+    // Test-only harness: register the adapter's controlled definitions directly.
+    // Production registers them through createControlledExecution().install.
+    for (const definition of adapter.definitions) pi.registerTool(definition);
     pi.on("tool_call", (event, ctx) => {
       if (!options.authorize) return undefined;
-      const facts: ToolCallFacts = {
-        toolName: event.toolName,
-        input: event.input as Record<string, unknown>,
-      };
       const captured = captureToolInvocationSeed({
         event,
         registeredTools: session?.getAllTools() ?? [],
@@ -223,7 +188,6 @@ async function createPiHostHarness(
       }
       const finalized = finalizeToolInvocation(captured.seed, {
         requestId: `plan11-pi-request-${event.toolCallId}`,
-        scopes: options.scopes?.(facts) ?? bashScopes(),
         executionBinding: {
           status: "bound",
           owner: OWNER,
@@ -349,12 +313,6 @@ describe("public Pi controlled execution host", () => {
   it("writes a file only through the negotiated native backend", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "write",
-          join(harness.layout.workspace, "controlled.txt"),
-        ),
     });
     const { session, faux, layout } = harness;
 
@@ -380,15 +338,12 @@ describe("public Pi controlled execution host", () => {
     );
   });
 
-  it("writes to an existing external parent with only an exact file approval", async () => {
+  it("writes to an existing external parent with only an exact file grant", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "write",
-          join(harness.layout.root, "external", "report.txt"),
-        ),
+      baselineFilesystem: (layout) => [
+        { path: join(layout.root, "external", "report.txt"), access: "write", granularity: "file" },
+      ],
     });
     const { session, faux, layout } = harness;
     const external = join(layout.root, "external");
@@ -421,15 +376,12 @@ describe("public Pi controlled execution host", () => {
     );
   });
 
-  it("refuses to create an unapproved parent for an exact file approval", async () => {
+  it("refuses to create a missing parent for an exact file grant", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "write",
-          join(harness.layout.root, "external", "absent", "report.txt"),
-        ),
+      baselineFilesystem: (layout) => [
+        { path: join(layout.root, "external", "absent", "report.txt"), access: "write", granularity: "file" },
+      ],
     });
     const { session, faux, layout } = harness;
     const external = join(layout.root, "external");
@@ -457,7 +409,7 @@ describe("public Pi controlled execution host", () => {
 
     const result = toolResultFor(session, "write");
     expect(result.isError).toBe(true);
-    expect(resultText(result)).toContain("scope-expansion");
+    expect(resultText(result)).toContain("Sandbox denied: this call is outside the sandbox scope.");
     expect(existsSync(absent)).toBe(false);
     expect(existsSync(join(absent, "report.txt"))).toBe(false);
   });
@@ -465,12 +417,6 @@ describe("public Pi controlled execution host", () => {
   it("reads an existing file through the native worker", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "read",
-          join(harness.layout.workspace, "seed.txt"),
-        ),
     });
     const { session, faux, layout } = harness;
     writeFileSync(join(layout.workspace, "seed.txt"), "seed-content", "utf8");
@@ -499,12 +445,6 @@ describe("public Pi controlled execution host", () => {
   it("preserves SDK path variant resolution inside the baseline workspace", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "read",
-          join(harness.layout.workspace, "note's.txt"),
-        ),
     });
     const { session, faux, layout } = harness;
     // Only the curly-quote variant exists; Pi's default resolver would probe
@@ -535,12 +475,6 @@ describe("public Pi controlled execution host", () => {
   it("preserves SDK image results in the builtin process", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "read",
-          join(harness.layout.workspace, "picture.png"),
-        ),
     });
     const { session, faux, layout } = harness;
     writeFileSync(
@@ -609,12 +543,6 @@ describe("public Pi controlled execution host", () => {
         // The captured budget is spent once the first operation settles.
         elapsed = 20_000;
       },
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "write",
-          join(harness.layout.workspace, "budget.txt"),
-        ),
     });
     const { session, faux, layout } = harness;
 
@@ -645,7 +573,6 @@ describe("public Pi controlled execution host", () => {
   it("edits a file through the native worker with the real Pi edit definition", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: () => [],
     });
     const { session, faux, layout } = harness;
     const target = join(layout.workspace, "editable.txt");
@@ -700,12 +627,6 @@ describe("public Pi controlled execution host", () => {
     let reads = 0;
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "write",
-          join(harness.layout.workspace, "stale.txt"),
-        ),
       readConfigRevision: () =>
         reads++ === 0 ? "plan11-config-r1" : "plan11-config-r2",
     });
@@ -729,29 +650,8 @@ describe("public Pi controlled execution host", () => {
 
     const result = toolResultFor(session, "write");
     expect(result.isError).toBe(true);
-    expect(resultText(result)).toContain("plan-invalidated");
+    expect(resultText(result)).toContain("Host check failed.");
     expect(existsSync(join(layout.workspace, "stale.txt"))).toBe(false);
-  });
-
-  it("does not bypass a builtin binding through additional tool ownership", async () => {
-    const harness = await createPiHostHarness({
-      authorize: false,
-      activeTools: ["ls"],
-      ownsAdditionalTool: name => name === "ls",
-    });
-    const { session, faux } = harness;
-
-    faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("ls", { path: "." }, { id: "plan11-pi-ls-allowed" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("finished"),
-    ]);
-
-    await session.prompt("List with a host-vouched tool.");
-
-    expect(toolResultFor(session, "ls").isError).toBe(true);
   });
 
   it("fails closed when no approval was captured and never starts a native process", async () => {
@@ -783,12 +683,6 @@ describe("public Pi controlled execution host", () => {
   it("reports an unavailable native backend without starting a process", async () => {
     const harness = await createPiHostHarness({
       authorize: true,
-      scopes: (facts) =>
-        fileScope(
-          facts.toolName,
-          "write",
-          join(harness.layout.workspace, "never.txt"),
-        ),
       directBackend: createTestDirectBackend({ scenario: "unavailable" }),
     });
     const { session, faux, layout } = harness;
@@ -811,7 +705,7 @@ describe("public Pi controlled execution host", () => {
 
     const result = toolResultFor(session, "write");
     expect(result.isError).toBe(true);
-    expect(resultText(result)).toContain("sandbox-unavailable");
+    expect(resultText(result)).toContain("Host execution is not available for this call.");
     expect(existsSync(join(layout.workspace, "never.txt"))).toBe(false);
   });
 

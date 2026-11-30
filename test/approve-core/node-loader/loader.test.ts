@@ -11,7 +11,6 @@ function effectiveNode(overrides: Partial<EffectiveNode> = {}): EffectiveNode {
     id: "user/check",
     source: "global",
     position: "user",
-    order: 0,
     enabled: true,
     path: "nodes/check.js",
     priority: 4,

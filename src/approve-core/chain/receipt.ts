@@ -19,11 +19,12 @@
  *
  * - {@link createSandboxReceipt} projects the documented fields and appends
  *   `digest = jsonDigest(fields)` (`src/json.ts`, canonical key order).
- * - {@link readSandboxReceipt} is the validation boundary: unknown values are
- *   rejected with `undefined`, never repaired. It requires the exact key set,
- *   non-empty strings, a usable time window, a known network policy and a
- *   matching digest, so extra or mutated fields cannot ride along.
- * - {@link receiptAllows} applies a receipt to one call. Its checks run in a
+ * - {@link receiptAllows} applies a receipt to one call, and it is also the
+ *   validation boundary: it parses untrusted data through the internal reader,
+ *   which rejects unknown values with `undefined` rather than repairing them.
+ *   It requires the exact key set, non-empty strings, a usable time window, a
+ *   known network policy and a matching digest, so extra or mutated fields
+ *   cannot ride along. Its checks run in a
  *   fixed order — integrity, freshness, call binding, session/workspace binding,
  *   backend, shell, network — and the first failure names the reason. A caller
  *   must treat every non-`ok` result as "no receipt".
@@ -225,10 +226,7 @@ function parseReceipt(value: unknown): ParsedReceipt | undefined {
 
 /**
  * Seal the documented fields into a receipt. The input is projected, so extra
- * properties a caller happens to hold never become part of the sealed object;
- * {@link readSandboxReceipt} is still the authority on whether the result is
- * usable (an empty backend, an inverted window, or a NaN instant is rejected
- * there rather than silently repaired here).
+ * properties a caller happens to hold never become part of the sealed object.
  */
 export function createSandboxReceipt(fields: SandboxReceiptFields): SandboxReceipt {
   const binding: SandboxReceiptFields = {
@@ -242,18 +240,6 @@ export function createSandboxReceipt(fields: SandboxReceiptFields): SandboxRecei
     networkPolicy: fields.networkPolicy,
   };
   return Object.freeze({ ...binding, digest: receiptDigest(binding) });
-}
-
-/**
- * Read a receipt from untrusted data, or `undefined` when it is not a valid,
- * untampered one. Never repairs, fills in defaults, or throws: a malformed
- * receipt and an absent one must be indistinguishable to the chain, so neither
- * can widen access.
- */
-export function readSandboxReceipt(value: unknown): SandboxReceipt | undefined {
-  const parsed = parseReceipt(value);
-  if (parsed === undefined) return undefined;
-  return Object.freeze({ ...parsed.fields, digest: parsed.digest });
 }
 
 /**
@@ -315,7 +301,9 @@ export function chainCallDigest(call: ChainCallFacts): string {
   return jsonDigest({
     toolCallId: call.toolCallId,
     toolName: call.toolName,
+    ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
     units: call.units,
     hostExecutionRequest: call.hostExecutionRequest,
+    ...(call.effectiveBaseline === undefined ? {} : { effectiveBaseline: call.effectiveBaseline }),
   });
 }

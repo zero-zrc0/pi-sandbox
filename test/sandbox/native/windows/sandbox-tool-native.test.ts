@@ -8,7 +8,7 @@ import { ExecutionController } from "#sandbox/lifecycle";
 import { createWindowsDirectBackend } from "#sandbox/backend/windows/direct";
 import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
 import { windowsRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import type { ExecutionRequest } from "#sandbox/types";
+import type { SandboxExecutionRequest } from "#sandbox/types";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
 import { compileTestRequest, makeInvocation, runtimeEnvironment, waitFor } from "../../fixtures/harness";
 import { installWindowsTestRuntime } from "../../fixtures/runtime";
@@ -96,7 +96,7 @@ function toolPlan(options: {
   readonly arguments?: Record<string, string>;
   readonly config?: Record<string, string>;
   readonly protectedPaths?: readonly string[];
-}): ExecutionRequest {
+}): SandboxExecutionRequest {
   const operation = {
     kind: "sandbox-tool" as const, name: TOOL_NAME, modulePath: options.modulePath,
     stateDirectory: options.layout.stateDirectory, arguments: options.arguments ?? {},
@@ -107,8 +107,8 @@ function toolPlan(options: {
   const filesystem = [
     { path: options.layout.workspace, access: "read" as const, granularity: "directory" as const, source: "baseline" as const },
     { path: options.layout.workspace, access: "write" as const, granularity: "directory" as const, source: "baseline" as const },
-    { path: options.layout.modules, access: "read" as const, granularity: "directory" as const, source: "approved-extension" as const },
-    { path: options.layout.stateDirectory, access: "write" as const, granularity: "directory" as const, source: "approved-extension" as const },
+    { path: options.layout.modules, access: "read" as const, granularity: "directory" as const, source: "baseline" as const },
+    { path: options.layout.stateDirectory, access: "write" as const, granularity: "directory" as const, source: "baseline" as const },
     ...runtime.grants.map(grant => ({ ...grant, source: "runtime" as const })),
     ...[...(options.protectedPaths ?? []), ...runtime.protectedPaths].map(path => ({ path,
       access: "deny-write" as const, granularity: path === realpathSync.native(process.execPath) ? "file" as const : "directory" as const,
@@ -275,17 +275,13 @@ describe.skipIf(process.platform !== "win32" || !existsSync(executable))("Window
     readonly toolCallId: string;
     readonly arguments?: Record<string, string>;
     readonly deadlineMs: number;
-  }): ExecutionRequest {
+  }): SandboxExecutionRequest {
     const invocation = makeInvocation({
       cwd: options.layout.workspace,
       toolName: TOOL_NAME,
       args: options.arguments ?? {},
       requestId: options.requestId,
       toolCallId: options.toolCallId,
-      scopes: [
-        { id: "sandbox-tool:module", surface: "path_read", target: options.layout.modules, access: "read", state: "allow", source: "native-test" },
-        { id: "sandbox-tool:state", surface: "path_write", target: options.layout.stateDirectory, access: "write", state: "allow", source: "native-test" },
-      ],
     });
     const operation = { kind: "sandbox-tool" as const, name: TOOL_NAME, modulePath: options.modulePath,
       stateDirectory: options.layout.stateDirectory, arguments: options.arguments ?? {} };
@@ -298,12 +294,12 @@ describe.skipIf(process.platform !== "win32" || !existsSync(executable))("Window
       protectedPaths: runtime.protectedPaths,
       workspace: options.layout.workspace,
       backendId: "windows-mxc",
-      approved: {
-        filesystem: [
-          { path: options.layout.modules, access: "read", granularity: "directory" },
-          { path: options.layout.stateDirectory, access: "write", granularity: "directory" },
-        ],
-      },
+      baselineFilesystem: [
+        { path: options.layout.workspace, access: "read", granularity: "directory" },
+        { path: options.layout.workspace, access: "write", granularity: "directory" },
+        { path: options.layout.modules, access: "read", granularity: "directory" },
+        { path: options.layout.stateDirectory, access: "write", granularity: "directory" },
+      ],
       environment: toolEnvironment(),
       deadlineMs: options.deadlineMs,
     });

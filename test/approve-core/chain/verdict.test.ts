@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ReasonCode } from "#approve-core/reasons";
 import {
   allowVerdict,
   askVerdict,
@@ -12,26 +13,28 @@ import {
   unknownVerdict,
 } from "#approve-core/chain/verdict";
 
+const reason = (detail: string, code: ReasonCode = "UNKNOWN_DENIED") => ({ code, detail });
+
 describe("verdict constructors", () => {
   it("starts with no opinion", () => {
-    expect(NO_VERDICT).toEqual({ state: "none", locked: false, reason: "", source: "" });
+    expect(NO_VERDICT).toEqual({ state: "none", locked: false, source: "" });
   });
 
   it("marks an ordinary ask as eligible for review", () => {
-    const verdict = askVerdict("fallback:no-handler", "builtin/fallback");
+    const verdict = askVerdict(reason("no handler supplied a verdict"), "builtin/fallback");
     expect(verdict.locked).toBe(false);
     expect(verdict.askFor).toBeUndefined();
     expect(isResolverEligible(verdict)).toBe(true);
   });
 
   it("keeps unknown distinct from no opinion and review asks", () => {
-    const verdict = unknownVerdict("mode:default:effect-unproven", "builtin/mode-base");
+    const verdict = unknownVerdict(reason("the effect could not be proven", "MODE_ELEVATION_DENIED"), "builtin/mode-base");
     expect(verdict.state).toBe("unknown");
     expect(isResolverEligible(verdict)).toBe(false);
   });
 
   it("keeps an escalation ask eligible for an exact-call reviewer", () => {
-    const verdict = askVerdict("risk:host-control:blocked", "builtin/danger-intent", {
+    const verdict = askVerdict(reason("host control", "DANGER_DENIED"), "builtin/danger-intent", {
       askFor: "escalate",
     });
     expect(verdict.locked).toBe(true);
@@ -39,8 +42,8 @@ describe("verdict constructors", () => {
   });
 
   it("keeps allow and deny resolver-ineligible", () => {
-    expect(isResolverEligible(allowVerdict("mode:default:workspace-read-allow", "base"))).toBe(false);
-    expect(isResolverEligible(denyVerdict("mode:read-only:write-forbidden", "base"))).toBe(false);
+    expect(isResolverEligible(allowVerdict("base"))).toBe(false);
+    expect(isResolverEligible(denyVerdict(reason("read-only mode forbids writes", "MODE_READ_ONLY_DENIED"), "base"))).toBe(false);
   });
 
   it("prefers escalation over a plain approval", () => {
@@ -53,18 +56,18 @@ describe("verdict constructors", () => {
 
 describe("composition from no opinion", () => {
   it("lets base state an allow", () => {
-    const out = composeVerdict(NO_VERDICT, { action: "allow", reason: "mode:r" }, "base", "builtin/mode-base");
-    expect(out.verdict).toEqual(allowVerdict("mode:r", "builtin/mode-base"));
+    const out = composeVerdict(NO_VERDICT, { action: "allow" }, "base", "builtin/mode-base");
+    expect(out.verdict).toEqual(allowVerdict("builtin/mode-base"));
     expect(out.violation).toBeUndefined();
   });
 
   it("lets a grant state an allow", () => {
-    const out = composeVerdict(NO_VERDICT, { action: "allow", reason: "rules:allow" }, "grant", "g");
+    const out = composeVerdict(NO_VERDICT, { action: "allow" }, "grant", "g");
     expect(out.verdict.state).toBe("allow");
   });
 
   it("fails a restriction that tries to allow", () => {
-    const out = composeVerdict(NO_VERDICT, { action: "allow", reason: "sneaky" }, "restriction", "r");
+    const out = composeVerdict(NO_VERDICT, { action: "allow" }, "restriction", "r");
     expect(out.violation).toBe("restriction-cannot-allow");
     expect(out.verdict.state).toBe("ask");
     expect(out.verdict.askFor).toBe("escalate");
@@ -72,7 +75,7 @@ describe("composition from no opinion", () => {
 
   it("accepts an ask from base and restriction", () => {
     for (const kind of ["base", "restriction"] as const) {
-      const out = composeVerdict(NO_VERDICT, { action: "ask", reason: "x" }, kind, "h");
+      const out = composeVerdict(NO_VERDICT, { action: "ask", reason: reason("x") }, kind, "h");
       expect(out.verdict.state).toBe("ask");
       expect(out.verdict.askFor).toBeUndefined();
       expect(out.violation).toBeUndefined();
@@ -80,122 +83,124 @@ describe("composition from no opinion", () => {
   });
 
   it("fails a grant that tries to ask", () => {
-    const out = composeVerdict(NO_VERDICT, { action: "ask", reason: "grant-ask" }, "grant", "g");
+    const out = composeVerdict(NO_VERDICT, { action: "ask", reason: reason("grant ask") }, "grant", "g");
     expect(out.violation).toBe("grant-cannot-ask");
     expect(out.verdict.askFor).toBe("escalate");
   });
 
   it("accepts a deny from base and restriction", () => {
     for (const kind of ["base", "restriction"] as const) {
-      const out = composeVerdict(NO_VERDICT, { action: "deny", reason: "no" }, kind, "h");
-      expect(out.verdict).toEqual(denyVerdict("no", "h"));
+      const out = composeVerdict(NO_VERDICT, { action: "deny", reason: reason("no") }, kind, "h");
+      expect(out.verdict).toEqual(denyVerdict(reason("no"), "h"));
     }
   });
 
   it("fails a grant that tries to deny", () => {
-    const out = composeVerdict(NO_VERDICT, { action: "deny", reason: "grant-deny" }, "grant", "g");
+    const out = composeVerdict(NO_VERDICT, { action: "deny", reason: reason("grant deny") }, "grant", "g");
     expect(out.violation).toBe("grant-cannot-deny");
     expect(out.verdict.state).toBe("ask");
   });
 
   it("keeps the current verdict on pass", () => {
-    const current = allowVerdict("mode:default:workspace-read-allow", "base");
+    const current = allowVerdict("base");
     expect(composeVerdict(current, { action: "pass" }, "restriction", "r").verdict).toBe(current);
   });
 });
 
 describe("composition against an allowed verdict", () => {
-  const allowed = allowVerdict("mode:default:workspace-write-allow", "builtin/mode-base");
+  const allowed = allowVerdict("builtin/mode-base");
 
   it("keeps allow when a restriction has no opinion", () => {
     expect(composeVerdict(allowed, { action: "pass" }, "restriction", "r").verdict).toBe(allowed);
   });
 
   it("tightens allow into ask", () => {
-    const out = composeVerdict(allowed, { action: "ask", reason: "rules:ask" }, "restriction", "builtin/explicit-rules-restrict");
-    expect(out.verdict).toEqual(askVerdict("rules:ask", "builtin/explicit-rules-restrict"));
+    const ruleReason = reason("global rule pattern", "RULE_DENIED");
+    const out = composeVerdict(allowed, { action: "ask", reason: ruleReason }, "restriction", "builtin/explicit-rules-restrict");
+    expect(out.verdict).toEqual(askVerdict(ruleReason, "builtin/explicit-rules-restrict"));
   });
 
   it("tightens allow into deny", () => {
-    const out = composeVerdict(allowed, { action: "deny", reason: "risk:blocked" }, "restriction", "builtin/danger-intent");
+    const out = composeVerdict(allowed, { action: "deny", reason: reason("danger blocked", "DANGER_DENIED") }, "restriction", "builtin/danger-intent");
     expect(out.verdict.state).toBe("deny");
   });
 });
 
 describe("composition against an ordinary ask", () => {
-  const ordinaryAsk = askVerdict("mode:default:effect-unproven", "builtin/mode-base");
+  const ordinaryAsk = askVerdict(reason("effect is unproven", "UNKNOWN_DENIED"), "builtin/mode-base");
 
   it("does not let a grant erase it", () => {
-    const out = composeVerdict(ordinaryAsk, { action: "allow", reason: "rules:global:allow:x" }, "grant", "g");
+    const out = composeVerdict(ordinaryAsk, { action: "allow" }, "grant", "g");
     expect(out.verdict).toBe(ordinaryAsk);
   });
 
   it("does not let a base link erase an ask", () => {
-    const out = composeVerdict(ordinaryAsk, { action: "allow", reason: "mode:r" }, "base", "b");
+    const out = composeVerdict(ordinaryAsk, { action: "allow" }, "base", "b");
     expect(out.verdict).toBe(ordinaryAsk);
   });
 
   it("is never lifted by a later restriction asking again", () => {
-    const out = composeVerdict(ordinaryAsk, { action: "ask", reason: "sensitive:read" }, "restriction", "s");
+    const sensitive = reason("dotenv read", "SENSITIVE_PATH_DENIED");
+    const out = composeVerdict(ordinaryAsk, { action: "ask", reason: sensitive }, "restriction", "s");
     expect(out.verdict.state).toBe("ask");
-    expect(out.verdict.reason).toBe("sensitive:read");
+    expect(out.verdict.reason).toEqual(sensitive);
     expect(out.verdict.source).toBe("s");
   });
 
   it("escalates when any link asks for a host execution", () => {
-    const out = composeVerdict(ordinaryAsk, { action: "ask", askFor: "escalate", reason: "mode:one-time" }, "restriction", "r");
+    const out = composeVerdict(ordinaryAsk, { action: "ask", askFor: "escalate", reason: reason("one-time elevation", "MODE_ELEVATION_DENIED") }, "restriction", "r");
     expect(out.verdict.askFor).toBe("escalate");
     expect(out.verdict.locked).toBe(true);
   });
 
   it("keeps escalation when a later plain ask follows", () => {
-    const escalated = askVerdict("mode:one-time", "builtin/mode-base", { askFor: "escalate" });
-    const out = composeVerdict(escalated, { action: "ask", reason: "later" }, "restriction", "r");
+    const escalated = askVerdict(reason("one-time elevation", "MODE_ELEVATION_DENIED"), "builtin/mode-base", { askFor: "escalate" });
+    const out = composeVerdict(escalated, { action: "ask", reason: reason("later") }, "restriction", "r");
     expect(out.verdict.askFor).toBe("escalate");
     expect(out.verdict.locked).toBe(true);
   });
 });
 
 describe("composition with an unknown verdict", () => {
-  const unknown = unknownVerdict("mode:default:effect-unproven", "builtin/mode-base");
+  const unknown = unknownVerdict(reason("effect is unproven", "UNKNOWN_DENIED"), "builtin/mode-base");
 
   it("lets an explicit allow resolve unknown", () => {
-    expect(composeVerdict(unknown, { action: "allow", reason: "rules:allow" }, "grant", "rules")
-      .verdict).toEqual(allowVerdict("rules:allow", "rules"));
+    expect(composeVerdict(unknown, { action: "allow" }, "grant", "rules")
+      .verdict).toEqual(allowVerdict("rules"));
   });
 
   it("keeps an ask above unknown", () => {
-    expect(composeVerdict(unknown, { action: "ask", reason: "rules:ask" }, "restriction", "rules")
+    expect(composeVerdict(unknown, { action: "ask", reason: reason("rule asks for review", "RULE_DENIED") }, "restriction", "rules")
       .verdict.state).toBe("ask");
   });
 });
 
 describe("composition against an escalation ask", () => {
-  const escalated = askVerdict("mode:one-time-host-execution", "builtin/mode-base", {
+  const escalated = askVerdict(reason("one-time host execution", "MODE_ELEVATION_DENIED"), "builtin/mode-base", {
     askFor: "escalate",
   });
 
   it("is not lifted by a grant", () => {
-    const out = composeVerdict(escalated, { action: "allow", reason: "rules:allow" }, "grant", "g");
+    const out = composeVerdict(escalated, { action: "allow" }, "grant", "g");
     expect(out.verdict).toBe(escalated);
   });
 
   it("is not lifted by base", () => {
-    const out = composeVerdict(escalated, { action: "allow", reason: "mode:allow" }, "base", "b");
+    const out = composeVerdict(escalated, { action: "allow" }, "base", "b");
     expect(out.verdict).toBe(escalated);
   });
 
   it("is never turned into an allow by a later deny", () => {
-    const out = composeVerdict(escalated, { action: "deny", reason: "risk:blocked" }, "restriction", "d");
+    const out = composeVerdict(escalated, { action: "deny", reason: reason("danger blocked", "DANGER_DENIED") }, "restriction", "d");
     expect(out.verdict.state).toBe("deny");
   });
 });
 
 describe("composition against a denied verdict", () => {
   it("never revives a deny", () => {
-    const denied = denyVerdict("risk:catastrophic-delete:blocked", "builtin/danger-intent");
+    const denied = denyVerdict(reason("catastrophic delete", "DANGER_DENIED"), "builtin/danger-intent");
     for (const kind of ["base", "restriction", "grant"] as const) {
-      const out = composeVerdict(denied, { action: "allow", reason: "late" }, kind, "h");
+      const out = composeVerdict(denied, { action: "allow" }, kind, "h");
       expect(out.verdict).toBe(denied);
     }
   });
@@ -204,33 +209,33 @@ describe("composition against a denied verdict", () => {
 describe("call-level fold", () => {
   it("prefers deny over everything", () => {
     const verdict = strongestVerdict([
-      allowVerdict("a", "x"),
-      askVerdict("b", "y"),
-      denyVerdict("c", "z"),
+      allowVerdict("x"),
+      askVerdict(reason("b"), "y"),
+      denyVerdict(reason("c"), "z"),
     ]);
     expect(verdict.state).toBe("deny");
-    expect(verdict.reason).toBe("c");
+    expect(verdict.reason).toEqual(reason("c"));
   });
 
   it("prefers an escalation ask over an ordinary ask", () => {
     const verdict = strongestVerdict([
-      askVerdict("plain", "a"),
-      askVerdict("escalate", "b", { askFor: "escalate" }),
+      askVerdict(reason("plain"), "a"),
+      askVerdict(reason("escalate"), "b", { askFor: "escalate" }),
     ]);
     expect(verdict.state).toBe("ask");
     expect(verdict.askFor).toBe("escalate");
     expect(verdict.locked).toBe(true);
-    expect(verdict.reason).toBe("escalate");
+    expect(verdict.reason).toEqual(reason("escalate"));
   });
 
   it("falls back to the first allow", () => {
-    expect(strongestVerdict([allowVerdict("a", "x"), allowVerdict("b", "y")]).reason).toBe("a");
+    expect(strongestVerdict([allowVerdict("x"), allowVerdict("y")]).reason).toBeUndefined();
   });
 
   it("does not let one allowed unit mask another unknown unit", () => {
     expect(strongestVerdict([
-      allowVerdict("explicit-allow", "rules"),
-      unknownVerdict("unclassified", "mode-base"),
+      allowVerdict("rules"),
+      unknownVerdict(reason("unclassified"), "mode-base"),
     ]).state).toBe("unknown");
   });
 
@@ -242,10 +247,10 @@ describe("call-level fold", () => {
 describe("handler result shape", () => {
   it("accepts the three actions", () => {
     expect(isHandlerResult({ action: "pass" })).toBe(true);
-    expect(isHandlerResult({ action: "unknown", reason: "unclassified" })).toBe(true);
-    expect(isHandlerResult({ action: "allow", reason: "x" })).toBe(true);
-    expect(isHandlerResult({ action: "ask", reason: "x", askFor: "escalate" })).toBe(true);
-    expect(isHandlerResult({ action: "deny", reason: "x" })).toBe(true);
+    expect(isHandlerResult({ action: "unknown", reason: reason("unclassified") })).toBe(true);
+    expect(isHandlerResult({ action: "allow" })).toBe(true);
+    expect(isHandlerResult({ action: "ask", reason: reason("elevation"), askFor: "escalate" })).toBe(true);
+    expect(isHandlerResult({ action: "deny", reason: reason("unsafe") })).toBe(true);
   });
 
   it("rejects malformed results", () => {
@@ -253,6 +258,8 @@ describe("handler result shape", () => {
     expect(isHandlerResult([])).toBe(false);
     expect(isHandlerResult({ action: "escalate" })).toBe(false);
     expect(isHandlerResult({ action: "allow", reason: 7 })).toBe(false);
+    expect(isHandlerResult({ action: "ask", reason: "legacy reason" })).toBe(false);
+    expect(isHandlerResult({ action: "deny", reason: { code: "FUTURE_CODE" } })).toBe(false);
     expect(isHandlerResult({ action: "ask", askFor: "host" })).toBe(false);
     // askFor describes an ask only.
     expect(isHandlerResult({ action: "allow", askFor: "allow" })).toBe(false);

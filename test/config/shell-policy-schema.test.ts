@@ -12,41 +12,42 @@ const gitStatusRule = {
 
 describe("shell policy schema", () => {
   it("accepts a scoped cross-shell command rule and preserves defaults only when declared", () => {
-    expect(shellPolicySchema.parse({ version: 1, rules: [gitStatusRule] })).toMatchObject({
-      version: 1,
+    expect(shellPolicySchema.parse({ rules: [gitStatusRule] })).toMatchObject({
       rules: [gitStatusRule],
     });
-    expect(approvalChainConfigSchema.parse({})).not.toHaveProperty("shellPolicy");
-    expect(approvalChainConfigSchema.parse({ shellPolicy: { version: 1 } }).shellPolicy?.rules).toEqual([]);
+    expect(approvalChainConfigSchema.parse({})).not.toHaveProperty("policy");
+    expect(approvalChainConfigSchema.parse({ policy: { shell: {} } }).policy?.shell?.rules).toEqual([]);
   });
 
   it("rejects empty conditions, empty groups, and unsupported fields", () => {
     for (const when of [{}, { all: [] }, { program: "git", regex: ".*" }]) {
       expect(shellPolicySchema.safeParse({
-        version: 1,
         rules: [{ ...gitStatusRule, when }],
       }).success).toBe(false);
     }
   });
 
+  it("rejects retired marker and unused reason fields", () => {
+    expect(shellPolicySchema.safeParse({ version: 1 }).success).toBe(false);
+    expect(shellPolicySchema.safeParse({
+      rules: [{ ...gitStatusRule, then: { decision: "deny", reason: "unused" } }],
+    }).success).toBe(false);
+  });
+
   it("preserves empty argv tokens while rejecting empty argument lists", () => {
     expect(shellPolicySchema.safeParse({
-      version: 1,
       rules: [{ ...gitStatusRule, when: { args: { exact: [""] } } }],
     }).success).toBe(true);
     expect(shellPolicySchema.safeParse({
-      version: 1,
       rules: [{ ...gitStatusRule, when: { args: { exact: [] } } }],
     }).success).toBe(false);
   });
 
   it("rejects duplicate rule ids and exceptions that do not reference an allow rule", () => {
     expect(shellPolicySchema.safeParse({
-      version: 1,
       rules: [gitStatusRule, { ...gitStatusRule, node: "builtin/powershell" }],
     }).success).toBe(false);
     expect(shellPolicySchema.safeParse({
-      version: 1,
       modes: { "read-only": { exceptions: [{ ruleId: "missing", effects: ["file.write"] }] } },
     }).success).toBe(false);
   });
@@ -63,7 +64,6 @@ describe("shell policy schema", () => {
       then: { decision: "allow" },
     };
     const exception = {
-      version: 1,
       modes: { "read-only": { exceptions: [{ ruleId: exceptionRule.id, effects: ["file.create", "file.write"] }] } },
       rules: [exceptionRule],
     };
@@ -82,25 +82,24 @@ describe("shell policy schema", () => {
 
   it("keeps uncertain shell behavior reviewable outside full access", () => {
     expect(shellPolicySchema.safeParse({
-      version: 1,
       modes: { default: { uncertain: "allow" } },
     }).success).toBe(false);
     expect(shellPolicySchema.safeParse({
-      version: 1,
       modes: { "full-access": { uncertain: "allow" } },
     }).success).toBe(true);
   });
 
-  it("validates the additional shell execution grant as a strict object", () => {
+  it("validates the shared execution filesystem grant as a strict object", () => {
     const execution = {
-      shell: {
-        filesystem: { read: [{ path: "${workspace}", granularity: "directory" }], write: [] },
-        network: { mode: "none" },
-      },
+      filesystem: { read: [{ path: "${workspace}", granularity: "directory" }], write: [] },
     };
     expect(approvalChainConfigSchema.safeParse({ execution }).success).toBe(true);
     expect(approvalChainConfigSchema.safeParse({
-      execution: { ...execution, shell: { ...execution.shell, extra: true } },
+      execution: { filesystem: { ...execution.filesystem, extra: true } },
+    }).success).toBe(false);
+    // The removed shell-only grant is not an accepted field any more.
+    expect(approvalChainConfigSchema.safeParse({
+      execution: { shell: { filesystem: { read: [], write: [] }, network: { mode: "none" } } },
     }).success).toBe(false);
   });
 });

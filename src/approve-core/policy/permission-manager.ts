@@ -1,9 +1,9 @@
 /**
  * Policy manager.
  *
- * The manager turns the four resolved intent kinds into one check result. It
+ * The manager turns the resolved intent kinds into one check result. It
  * caches only compiled config views, keyed by agent and loader stamp; a view
- * combines default, MCP baseline and config with the current session rules and,
+ * combines defaults and config with the current session rules and,
  * when enabled, the yolo rewrite. Replacing the stamp builds a new evaluator,
  * and a caller that already obtained a result is unaffected.
  *
@@ -100,7 +100,6 @@ function sourceFor(surface: string, rule: Rule): PermissionCheckResult["source"]
   if (splitPathSurface(surface) !== undefined) return "special";
   if (surface === "bash") return "bash";
   if (surface === "mcp") return rule.layer === "default" ? "default" : "mcp";
-  if (surface === "skill") return "skill";
   return rule.layer === "default" ? "default" : "tool";
 }
 

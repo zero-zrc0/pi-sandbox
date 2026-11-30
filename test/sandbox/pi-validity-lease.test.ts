@@ -230,7 +230,7 @@ describe("the validity lease reaches every wait the controller owns", () => {
       harness.runCall("read", "never-stable", { path: target }),
     );
 
-    expect(result).toContain("stable snapshot");
+    expect(result).toBe("Host check failed.");
     expect(result).not.toContain("private-value");
     expect(harness.records).toHaveLength(0);
     // One capture read plus the bounded validation passes; never a spin.
@@ -428,7 +428,7 @@ describe("outstanding work stays bounded", () => {
 
     const third = await outcomeText(harness.runCall("read", "bound-third", { path: holder }));
 
-    expect(third).toContain("sandbox-queue-full");
+    expect(third).toBe("Host execution is not available for this call.");
     expect(harness.adapter.outstandingWork().activeCalls).toBe(2);
     // The two owners were never displaced, so both still deliver their result.
     expect(await outcomeText(first)).toContain("holder-value");
@@ -452,7 +452,7 @@ describe("outstanding work stays bounded", () => {
       harness.runCall("read", "duplicate-key", { path: target }),
     );
 
-    expect(second).toContain("sandbox-queue-full");
+    expect(second).toBe("Host execution is not available for this call.");
     expect(await outcomeText(first)).toContain("duplicate-value");
     expect(harness.adapter.outstandingWork().activeCalls).toBe(0);
   }, 20_000);

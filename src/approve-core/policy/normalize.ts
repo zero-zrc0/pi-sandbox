@@ -13,7 +13,7 @@
  * tool name are also copied onto the `mcp` surface, after every original rule.
  */
 import { splitPathSurface } from "../utils/access-intent/path-surfaces";
-import type { Rule, RuleAction, RuleOrigin } from "./rule";
+import type { RuleAction } from "./rule";
 import { wildcardMatch } from "./wildcard-matcher";
 
 export type PermissionState = "allow" | "ask" | "deny";
@@ -41,8 +41,6 @@ export interface ScopeRuleEntry {
   readonly pattern: string;
   readonly action: RuleAction;
   readonly reason?: string;
-  /** A compatibility copy produced from a Pi MCP surface key. */
-  readonly synthetic?: boolean;
 }
 
 export interface ScopeRuleGroup {
@@ -55,13 +53,6 @@ export interface ScopeRuleGroup {
 export interface ExpandedScopePermission {
   readonly groups: readonly ScopeRuleGroup[];
   readonly universal?: UniversalDefault;
-  readonly truncated: boolean;
-}
-
-export interface NormalizedPermission {
-  readonly rules: readonly Rule[];
-  readonly universal?: UniversalDefault;
-  readonly truncated: boolean;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -133,10 +124,11 @@ export function matchesPiMcpToolName(pattern: string): boolean {
 
 export function expandScopePermission(permission: unknown): ExpandedScopePermission {
   const raw = asRecord(permission);
-  if (raw === undefined) return { groups: [], truncated: false };
+  if (raw === undefined) return { groups: [] };
 
   const explicits = new Map<string, ParsedSurface>();
   const families = new Map<string, ParsedSurface>();
+  const directionAliases = new Map<string, ParsedSurface>();
   const targetOrder: string[] = [];
   const targets = new Set<string>();
   const piMcpCopies: ScopeRuleEntry[] = [];
@@ -157,6 +149,12 @@ export function expandScopePermission(permission: unknown): ExpandedScopePermiss
     if (key.length === 0 || value === undefined) continue;
     const parsed = parseSurface(value);
     if (parsed === undefined) continue;
+    if (key === "read" || key === "write") {
+      const surface = key === "read" ? "path_read" : "path_write";
+      directionAliases.set(surface, parsed);
+      addTarget(surface);
+      continue;
+    }
     const parts = splitPathSurface(key);
     if (parts !== undefined && parts.direction === undefined) {
       if (parsed.entries.length === 0) continue;
@@ -170,21 +168,16 @@ export function expandScopePermission(permission: unknown): ExpandedScopePermiss
     addTarget(key);
     if (parsed.catchAll && matchesPiMcpToolName(key)) {
       const entry = parsed.entries[0];
-      piMcpCopies.push({ ...entry, pattern: key, synthetic: true });
+      piMcpCopies.push({ ...entry, pattern: key });
     }
   }
 
   const groups: ScopeRuleGroup[] = [];
   let remaining = MAX_SCOPE_RULES;
-  let truncated = false;
 
   const pushGroup = (group: ScopeRuleGroup): void => {
-    if (remaining <= 0) {
-      truncated = true;
-      return;
-    }
+    if (remaining <= 0) return;
     const entries = group.entries.slice(0, remaining);
-    if (entries.length < group.entries.length) truncated = true;
     remaining -= entries.length;
     if (entries.length > 0) groups.push({ ...group, entries });
   };
@@ -193,17 +186,21 @@ export function expandScopePermission(permission: unknown): ExpandedScopePermiss
     const parts = splitPathSurface(surface);
     if (parts !== undefined && parts.direction !== undefined) {
       const family = families.get(parts.family);
+      const alias = directionAliases.get(surface);
       const direct = explicits.get(surface);
-      if (family === undefined && direct === undefined) continue;
+      if (family === undefined && alias === undefined && direct === undefined) continue;
       const explicitEntries = direct?.entries ?? [];
-      const defined = new Set(explicitEntries.map((entry) => entry.pattern));
-      const sugar = (family?.entries ?? []).filter((entry) => !defined.has(entry.pattern));
-      const entries = [...sugar, ...explicitEntries];
+      const explicitPatterns = new Set(explicitEntries.map((entry) => entry.pattern));
+      const aliasEntries = (alias?.entries ?? []).filter((entry) => !explicitPatterns.has(entry.pattern));
+      const aliasPatterns = new Set(aliasEntries.map((entry) => entry.pattern));
+      const familyEntries = (family?.entries ?? []).filter((entry) =>
+        !explicitPatterns.has(entry.pattern) && !aliasPatterns.has(entry.pattern));
+      const entries = [...familyEntries, ...aliasEntries, ...explicitEntries];
       if (entries.length === 0) continue;
       pushGroup({
         surface,
         replacesSurface: direct === undefined
-          ? family!.catchAll
+          ? (alias?.catchAll ?? family?.catchAll ?? false)
           : direct.catchAll,
         entries,
       });
@@ -219,29 +216,6 @@ export function expandScopePermission(permission: unknown): ExpandedScopePermiss
   }
 
   return universal === undefined
-    ? { groups, truncated }
-    : { groups, universal, truncated };
-}
-
-export function normalizePermissionConfig(
-  permission: unknown,
-  origin: RuleOrigin,
-): NormalizedPermission {
-  const expanded = expandScopePermission(permission);
-  const rules: Rule[] = [];
-  for (const group of expanded.groups) {
-    for (const entry of group.entries) {
-      rules.push({
-        surface: group.surface,
-        pattern: entry.pattern,
-        action: entry.action,
-        origin,
-        layer: "config",
-        ...(entry.reason === undefined ? {} : { reason: entry.reason }),
-      });
-    }
-  }
-  return expanded.universal === undefined
-    ? { rules, truncated: expanded.truncated }
-    : { rules, universal: expanded.universal, truncated: expanded.truncated };
+    ? { groups }
+    : { groups, universal };
 }

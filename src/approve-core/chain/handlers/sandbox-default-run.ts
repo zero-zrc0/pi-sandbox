@@ -32,7 +32,6 @@ import type { HandlerResult } from "../verdict";
 export const SANDBOX_DEFAULT_RUN_ID = "builtin/sandbox-default-run";
 export const SANDBOX_DEFAULT_RUN_PRIORITY = 60;
 
-const REASON_PREFIX = "sandbox:default-run";
 
 /** The host-supplied facts this link reads. Everything else is in the context. */
 export interface SandboxDefaultRunOptions {
@@ -98,7 +97,7 @@ function sandboxDefaultRun(
   if (!check.ok) return PASS;
 
   if (!unitIsClean(unit)) return PASS;
-  return { action: "allow", reason: `${REASON_PREFIX}:${receipt.backend}` };
+  return { action: "allow" };
 }
 
 /** The unit's shell, when its tool name names one. */

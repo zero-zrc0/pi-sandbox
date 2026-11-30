@@ -1,4 +1,4 @@
-import { MAX_REASON_LENGTH, type BashProgramFactsView, type CallState, type UnitDecision } from "#approve-core/contracts";
+import type { BashProgramFactsView, CallState, UnitDecision } from "#approve-core/contracts";
 import type { StepContext } from "#approve-core/runtime";
 import type { PermissionMode } from "../../../contracts";
 import type { ShellPolicy } from "#config/shell-policy-schema";
@@ -22,10 +22,6 @@ export interface ShellPolicyNodeOptions {
   readonly mode?: PermissionMode;
   readonly pathVariables?: ShellPolicyPathVariables;
   readonly platform?: NodeJS.Platform;
-}
-
-function clip(value: string): string {
-  return value.length <= MAX_REASON_LENGTH ? value : `${value.slice(0, MAX_REASON_LENGTH - 3)}...`;
 }
 
 function invocationByOperation(
@@ -253,6 +249,8 @@ function languageOperations(view: PowerShellProgramFactsView | undefined): reado
 }
 
 /**\n * The per-unit shell-policy opinion of one node family (uiltin/powershell or\n * uiltin/external-command). Exported so the responsibility chain can read the\n * configured policy as facts instead of letting a node write final decisions:\n * deny/sk become a restriction, llow becomes a grant.\n */
+export type ShellPolicyUnitOpinion = UnitDecision & { readonly unmatched: boolean };
+
 export function shellPolicyUnitDecisions(input: {
   readonly node: "builtin/powershell" | "builtin/external-command";
   readonly call: CallState;
@@ -261,7 +259,7 @@ export function shellPolicyUnitDecisions(input: {
   readonly bashView: BashProgramFactsView | undefined;
   readonly bashAnalysis?: BashProgramAnalysis;
   readonly options: ShellPolicyNodeOptions;
-}): readonly UnitDecision[] {
+}): readonly ShellPolicyUnitOpinion[] {
   if (input.call.units.some((unit) => unit.decision === "deny")) return [];
   const owner = input.node === "builtin/powershell" ? "powershell" : "external-command";
   const bash = input.node === "builtin/external-command" && input.view === undefined
@@ -294,7 +292,7 @@ export function shellPolicyUnitDecisions(input: {
     groups.set(operation.unitId, entries);
   }
 
-  const decisions: UnitDecision[] = [];
+  const decisions: ShellPolicyUnitOpinion[] = [];
   for (const unit of input.call.units) {
     const entries = groups.get(unit.unitId);
     if (entries === undefined || entries.length === 0) continue;
@@ -304,15 +302,18 @@ export function shellPolicyUnitDecisions(input: {
         ? "ask"
         : "allow";
     const ruleIds = [...new Set(entries.flatMap((entry) => entry.rules))];
-    const coverage = entries.some((entry) => entry.decision === undefined)
-      ? "unmatched"
-      : ruleIds.join(",") || "incomplete-coverage";
-    decisions.push(Object.freeze({
-      toolCallId: input.call.toolCallId,
-      unitId: unit.unitId,
-      decision,
-      reason: clip(`shell-policy:${input.node}:${decision}:${coverage}`),
-    }));
+    const unmatched = entries.some((entry) => entry.decision === undefined);
+    const identity = { toolCallId: input.call.toolCallId, unitId: unit.unitId, unmatched };
+    decisions.push(Object.freeze(decision === "allow"
+      ? { ...identity, decision }
+      : {
+          ...identity,
+          decision,
+          reason: {
+            code: "RULE_DENIED" as const,
+            detail: unmatched ? `${input.node} has unmatched operations` : `${input.node} rules ${ruleIds.join(",") || "incomplete coverage"}`,
+          },
+        }));
   }
   return decisions;
 }

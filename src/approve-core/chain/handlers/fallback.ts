@@ -17,9 +17,14 @@ export function createFallbackHandler(): Handler {
     kind: "restriction" as const,
     evaluate: (context: ApprovalContext): HandlerResult => {
       if (context.accumulated.state === "unknown") {
-        return { action: "ask", reason: context.accumulated.reason || "fallback:unknown-effect" };
+        return {
+          action: "ask",
+          reason: context.accumulated.reason ?? { code: "UNKNOWN_DENIED", detail: "the effect is unknown" },
+        };
       }
-      if (context.accumulated.state === "none") return { action: "ask", reason: "fallback:no-handler" };
+      if (context.accumulated.state === "none") {
+        return { action: "ask", reason: { code: "UNKNOWN_DENIED", detail: "no policy handler supplied a verdict" } };
+      }
       return { action: "pass" };
     },
   });

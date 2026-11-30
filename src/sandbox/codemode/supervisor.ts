@@ -9,6 +9,7 @@ import { CODEMODE_RUNTIME_LIMITS } from "./limits";
 import { createWindowsCodemodeSandbox } from "./windows-runtime";
 import type { ResolvedRuntimeFiles } from "../runtime-store";
 import type { SensitivePath } from "../sensitive-paths";
+import type { ReasonCode } from "#approve-core/reasons";
 
 export type CodemodeRuntimeBackend = "restricted" | "full-access";
 
@@ -332,7 +333,10 @@ export class CodemodeRuntimeSupervisor {
   }
 }
 
-export function createPiCodemodeRuntimeFactory(runtime: () => ResolvedRuntimeFiles | undefined = () => undefined): CodemodeRuntimeFactory {
+export function createPiCodemodeRuntimeFactory(
+  runtime: () => ResolvedRuntimeFiles | undefined = () => undefined,
+  renderReason: (code: ReasonCode) => string = () => "",
+): CodemodeRuntimeFactory {
   return async input => {
     const options = {
       ...input.sandboxOptions,
@@ -341,7 +345,7 @@ export function createPiCodemodeRuntimeFactory(runtime: () => ResolvedRuntimeFil
     if (input.backend === "restricted") {
       const selected = runtime();
       if (!selected) throw new Error("sandbox-unavailable: restricted Codemode requires a ready OS runtime");
-      return createWindowsCodemodeSandbox(options, { transferRuntime: input.transferRuntime }, selected, input.sensitivePaths);
+      return createWindowsCodemodeSandbox(options, { transferRuntime: input.transferRuntime }, selected, input.sensitivePaths, renderReason);
     }
 
     const wasm = await loadQuickJSWasm();

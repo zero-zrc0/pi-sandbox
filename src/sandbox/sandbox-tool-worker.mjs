@@ -25,6 +25,10 @@ function finish(payload) {
   process.stdout.write(line, () => process.exit(0));
 }
 
+function finishFailure(code, detail) {
+  finish({ error: { code, detail } });
+}
+
 /** Trim a thrown value into a readable, single-line diagnostic. */
 function describe(error) {
   if (error instanceof Error) {
@@ -59,7 +63,7 @@ for await (const line of lines) {
   try {
     request = readRequest(line);
   } catch (error) {
-    finish({ error: `sandbox-tool-not-loadable: ${describe(error)}` });
+    finishFailure("HOST_CHECK_FAILED", describe(error));
     break;
   }
 
@@ -68,13 +72,13 @@ for await (const line of lines) {
   try {
     module = await import(pathToFileURL(request.modulePath).href);
   } catch (error) {
-    finish({ error: `sandbox-tool-not-loadable: ${toolName}: ${describe(error)}` });
+    finishFailure("HOST_EXECUTION_UNAVAILABLE", describe(error));
     break;
   }
 
   const execute = module?.execute;
   if (typeof execute !== "function") {
-    finish({ error: `sandbox-tool-not-loadable: ${toolName}: module does not export execute()` });
+    finishFailure("HOST_EXECUTION_UNAVAILABLE", "module does not export execute()");
     break;
   }
 
@@ -84,7 +88,7 @@ for await (const line of lines) {
     try {
       await module.probe();
     } catch (error) {
-      finish({ error: `sandbox-tool-not-loadable: ${toolName}: ${describe(error)}` });
+      finishFailure("HOST_EXECUTION_UNAVAILABLE", describe(error));
       break;
     }
   }
@@ -103,7 +107,7 @@ for await (const line of lines) {
       signal: controller.signal,
     });
     if (result === null || typeof result !== "object" || !Array.isArray(result.content)) {
-      finish({ error: `sandbox-tool-invalid-result: ${toolName}: execute() must return { content: [...] }` });
+      finishFailure("HOST_CHECK_FAILED", "execute() must return { content: [...] }");
       break;
     }
     finish({ result });

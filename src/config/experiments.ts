@@ -20,7 +20,7 @@ export interface ExperimentSelection {
   readonly sandboxEnabled?: boolean;
   /** Per-mode approval default. `ask` is strict; `sandbox-run` is non-strict. */
   readonly strictApproval?: boolean;
-  /** The active mode whose existing shell-policy default is being changed. */
+  /** The active mode whose existing policy.shell default is being changed. */
   readonly mode?: ApprovalChainConfig["mode"];
 }
 
@@ -33,9 +33,10 @@ export type ExperimentJudge =
     }
   | {
       readonly kind: "custom";
-      readonly baseUrl: string;
+      readonly url: string;
       readonly model: string;
       readonly apiKey?: string;
+      readonly sendModel?: boolean;
       readonly timeoutMs?: number;
       readonly contextBudgetTokens?: number;
       readonly allowThreshold?: number;
@@ -43,7 +44,7 @@ export type ExperimentJudge =
     };
 
 function isCustomJudge(judge: ExperimentJudge): judge is Extract<ExperimentJudge, { readonly kind: "custom" }> {
-  return judge.kind === "custom" || "baseUrl" in judge;
+  return judge.kind === "custom" || "url" in judge;
 }
 
 /**
@@ -59,9 +60,10 @@ export function applyExperiments(
     if (isCustomJudge(judge)) {
       nextJudge = {
         type: "custom" as const,
-        baseUrl: judge.baseUrl,
+        url: judge.url,
         model: judge.model,
         ...(judge.apiKey === undefined ? {} : { apiKey: judge.apiKey }),
+        ...(judge.sendModel === undefined ? {} : { sendModel: judge.sendModel }),
         timeoutMs: judge.timeoutMs ??
           (current.approver.judge?.type === "custom" ? current.approver.judge.timeoutMs : DEFAULT_APPROVER_TIMEOUT_MS),
         contextBudgetTokens: judge.contextBudgetTokens ??
@@ -92,13 +94,13 @@ export function applyExperiments(
   const mode = selection.mode ?? current.mode;
   const shellPolicy = selection.strictApproval === undefined ||
       (mode !== "default" && mode !== "auto-review")
-    ? current.shellPolicy
+    ? current.policy?.shell
     : {
-        ...(current.shellPolicy ?? { version: 1 as const, rules: [] }),
+        ...(current.policy?.shell ?? { rules: [] }),
         modes: {
-          ...current.shellPolicy?.modes,
+          ...current.policy?.shell?.modes,
           [mode]: {
-            ...current.shellPolicy?.modes?.[mode],
+            ...current.policy?.shell?.modes?.[mode],
             defaultPolicy: selection.strictApproval ? "ask" as const : "sandbox-run" as const,
           },
         },
@@ -106,6 +108,9 @@ export function applyExperiments(
 
   return {
     ...current,
+    ...(shellPolicy === undefined
+      ? {}
+      : { policy: { ...current.policy, shell: shellPolicy } }),
     approver: {
       ...current.approver,
       judge: nextJudge,
@@ -114,7 +119,6 @@ export function applyExperiments(
       ...current.experimental,
       ...(selection.sandboxEnabled === undefined ? {} : { sandboxEnabled: selection.sandboxEnabled }),
     },
-    ...(shellPolicy === undefined ? {} : { shellPolicy }),
     approval: {
       ...current.approval,
       nodes: {

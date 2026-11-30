@@ -1,7 +1,6 @@
 import type { PermissionCheckResult, PermissionState } from "./contracts";
 
 export type { PermissionCheckResult, PermissionState } from "./contracts";
-export type { ToolBindingDeclaration } from "#config/tool-binding-schema";
 
 export type ToolInputFormatter = (input: unknown) => string | undefined;
 

@@ -31,6 +31,7 @@ import type {
   StepCapture,
   StepState,
   UnitPreparation,
+  Reason,
 } from "#approve-core/contracts";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
 import type {
@@ -73,7 +74,7 @@ export type StepBlockedReason =
   | "chain-failed"
   | "chain-cancelled"
   | "chain-deadline"
-  | "needs-human"
+  | "approval-unavailable"
   | "no-result"
   | "capacity"
   | "duplicate-step";
@@ -274,7 +275,7 @@ const AUDIT_OMISSION = "…";
  * a Bash command fragment (after `command:` or a backtick-quoted command) never
  * reaches the audit sink.
  */
-function sanitizeAuditReason(reason: string): string {
+function sanitizeAuditText(reason: string): string {
   return reason
     .replace(/`[^`\n]*`/g, AUDIT_OMISSION)
     .replace(/(command\s*:)[^\n]*/gi, `$1 ${AUDIT_OMISSION}`)
@@ -283,19 +284,36 @@ function sanitizeAuditReason(reason: string): string {
     .replace(/^(structure:bash:\d+):[\s\S]*$/, `$1:${AUDIT_OMISSION}`);
 }
 
+function sanitizeAuditReason(reason: string | Reason): string | Reason {
+  if (typeof reason === "string") return sanitizeAuditText(reason);
+  if (reason.detail === undefined) return reason;
+  return Object.freeze({ ...reason, detail: sanitizeAuditText(reason.detail) });
+}
+
+function sanitizeStructuredReason(reason: Reason): Reason {
+  if (reason.detail === undefined) return reason;
+  return Object.freeze({ ...reason, detail: sanitizeAuditText(reason.detail) });
+}
+
 function sanitizeNodeAudit(entry: ChainAuditEntry): ChainAuditEntry {
   if (entry.reason === undefined) return entry;
-  return Object.freeze({ ...entry, reason: sanitizeAuditReason(entry.reason) });
+  return Object.freeze({ ...entry, reason: sanitizeStructuredReason(entry.reason) });
 }
 
 function sanitizeUnitChanges(changes: readonly ChainUnitChange[]): readonly ChainUnitChange[] {
   return Object.freeze(changes.map((change) =>
-    Object.freeze({ ...change, reason: sanitizeAuditReason(change.reason) })));
+    Object.freeze({
+      ...change,
+      ...(change.reason === undefined ? {} : { reason: sanitizeAuditReason(change.reason) }),
+    })));
 }
 
 function sanitizeReviewChanges(changes: readonly ChainReviewChange[]): readonly ChainReviewChange[] {
   return Object.freeze(changes.map((change) =>
-    Object.freeze({ ...change, reason: sanitizeAuditReason(change.reason) })));
+    Object.freeze({
+      ...change,
+      ...(change.reason === undefined ? {} : { reason: sanitizeStructuredReason(change.reason) }),
+    })));
 }
 
 /** A pending join of one direct call. The promise is created once and shared. */
@@ -667,8 +685,8 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
         return "chain-cancelled";
       case "deadline":
         return "chain-deadline";
-      case "needs-human":
-        return "needs-human";
+      case "pending":
+        return "approval-unavailable";
       default:
         return "no-result";
     }

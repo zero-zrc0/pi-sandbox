@@ -40,7 +40,7 @@ try {
   for (const symbol of [
     "getPermissionsService", "publishPermissionsService", "unpublishPermissionsService",
     "PermissionsService", "PermissionQuery", "PermissionCheckResult", "PermissionState",
-    "ToolInputFormatter", "ToolBindingDeclaration",
+    "ToolInputFormatter",
   ]) {
     if (!declarations.includes(symbol)) throw new Error(`Missing public export: ${symbol}`);
   }

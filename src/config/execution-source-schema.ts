@@ -1,9 +1,9 @@
 /**
  * Shared execution configuration (specs/config-schema.md §6).
  *
- * Built-in tools use the sandbox network ceiling. MCP services use host
- * transports and do not consume these permissions. Shell calls may declare
- * additional filesystem and network grants. The published JSON Schema is
+ * Every controlled tool -- the built-in file tools and both shells -- reads the
+ * same filesystem and network permissions from here. MCP services use host
+ * transports and do not consume these permissions. The published JSON Schema is
  * derived from these declarations.
  */
 import { z } from "zod";
@@ -43,19 +43,13 @@ export const networkScopeSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
-/** Additional filesystem and network permissions available to shell calls. */
-export const shellExecutionPermissionsSchema = z.strictObject({
-  filesystem: executionFilesystemPermissionsSchema,
-  network: networkScopeSchema,
-});
-
-/** Shared execution network plus optional shell-specific grants. */
+/** Shared execution permissions: generic filesystem grants, network and denied paths. */
 export const executionConfigSchema = z.strictObject({
+  filesystem: executionFilesystemPermissionsSchema.optional(),
   network: networkScopeSchema.optional(),
-  shell: shellExecutionPermissionsSchema.optional(),
   denyPaths: z.array(nonEmptyStringSchema).optional(),
 });
 
 export type NetworkScope = z.infer<typeof networkScopeSchema>;
 export type ExecutionConfig = z.infer<typeof executionConfigSchema>;
-export type ShellExecutionPermissions = z.infer<typeof shellExecutionPermissionsSchema>;
+export type ExecutionFilesystemPermissions = z.infer<typeof executionFilesystemPermissionsSchema>;

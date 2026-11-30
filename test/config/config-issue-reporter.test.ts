@@ -23,8 +23,7 @@ function issue(code: string, message: string, path = "", file?: string): ConfigM
 
 const PARSE_FAILED = issue("parse-failed", "The configuration file is not valid JSON.", "", CONFIG_FILE);
 const UNKNOWN_KEY = issue("unknown-key", "Unrecognized configuration key.", "mode", CONFIG_FILE);
-const DEPRECATED = issue("deprecated", "toolInputPreviewMaxLength is deprecated.", "toolInputPreviewMaxLength");
-const DIALOG_KEY = issue("dialog-key", "The dialog key for approve cannot be used.", "permissionDialogKeys.approve");
+const POLICY_UNKNOWN = issue("unknown-key", "unexpected field: version", "policy.shell.version");
 
 interface MutableHarness {
   readonly notifications: string[];
@@ -92,19 +91,19 @@ describe("config issue reporter latch", () => {
   it("notifies only the issues that were not reported before", () => {
     const harness = createHarness([PARSE_FAILED]);
     harness.report();
-    harness.setIssues([PARSE_FAILED, UNKNOWN_KEY, DEPRECATED]);
-    expect(harness.report()).toEqual([UNKNOWN_KEY, DEPRECATED]);
+    harness.setIssues([PARSE_FAILED, UNKNOWN_KEY, POLICY_UNKNOWN]);
+    expect(harness.report()).toEqual([UNKNOWN_KEY, POLICY_UNKNOWN]);
     expect(harness.notifications).toHaveLength(2);
-    expect(harness.notifications[1]).toBe(expectedNotification([UNKNOWN_KEY, DEPRECATED]));
+    expect(harness.notifications[1]).toBe(expectedNotification([UNKNOWN_KEY, POLICY_UNKNOWN]));
   });
 
   it("collapses a batch of new issues into a single notification", () => {
     const harness = createHarness([]);
     harness.report();
-    harness.setIssues([PARSE_FAILED, UNKNOWN_KEY, DEPRECATED, DIALOG_KEY]);
-    expect(harness.report()).toHaveLength(4);
+    harness.setIssues([PARSE_FAILED, UNKNOWN_KEY, POLICY_UNKNOWN]);
+    expect(harness.report()).toHaveLength(3);
     expect(harness.notifications).toHaveLength(1);
-    expect(harness.notifications[0].split("\n")).toHaveLength(4);
+    expect(harness.notifications[0].split("\n")).toHaveLength(3);
   });
 
   it("replaces its set with the current one, so disappeared issues are forgotten", () => {
@@ -118,12 +117,12 @@ describe("config issue reporter latch", () => {
   });
 
   it("notifies a disappeared issue again when it reappears", () => {
-    const harness = createHarness([DIALOG_KEY]);
+    const harness = createHarness([POLICY_UNKNOWN]);
     harness.report();
     harness.setIssues([]);
     harness.report();
-    harness.setIssues([DIALOG_KEY]);
-    expect(harness.report()).toEqual([DIALOG_KEY]);
+    harness.setIssues([POLICY_UNKNOWN]);
+    expect(harness.report()).toEqual([POLICY_UNKNOWN]);
     expect(harness.notifications).toHaveLength(2);
   });
 

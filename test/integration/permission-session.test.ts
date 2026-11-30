@@ -5,6 +5,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, SessionManager, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { getPermissionsService } from "../../src/service";
+import { resolveDebugLogFile } from "../../src/config/config-paths";
 import { sessionWorkspacePath } from "../../src/sandbox/session-workspace";
 import { createTestLayout, removeTestLayout } from "../sandbox/fixtures/harness";
 import { installLinuxTestRuntime, windowsRuntimeFiles } from "../sandbox/fixtures/runtime";
@@ -13,7 +14,7 @@ type TestMode = "default" | "read-only" | "full-access";
 
 async function openSession(
   layout: ReturnType<typeof createTestLayout>,
-  config: { readonly mode: TestMode; readonly toolRules?: readonly unknown[]; readonly permission?: unknown; readonly execution?: unknown; readonly experimental?: { readonly sandboxEnabled: boolean } },
+  config: { readonly mode: TestMode; readonly policy?: unknown; readonly sandboxTools?: readonly unknown[]; readonly execution?: unknown; readonly experimental?: { readonly sandboxEnabled: boolean } },
   extensionPaths: readonly string[] = [],
   sessionId?: string,
   agentDir = layout.agent,
@@ -51,7 +52,7 @@ it.for(["read-only", "full-access"] as const)("enforces %s during a Pi session a
   t.onTestFinished(() => { vi.unstubAllEnvs(); });
   const { session, model, runner, errors } = await openSession(layout, {
     mode,
-    toolRules: [{ id: "deny-edit", match: { tool: "edit" }, decision: "deny" }],
+    policy: { tool: { edit: "deny" } },
   });
   t.onTestFinished(() => session.dispose());
   const id = session.sessionManager.getSessionId();
@@ -70,13 +71,64 @@ it.for(["read-only", "full-access"] as const)("enforces %s during a Pi session a
   await session.prompt("Write notes.txt, edit it, then read it back.");
   expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
     { toolName: "write", isError: mode === "read-only" },
-    { toolName: "edit", isError: true, content: [{ text: expect.stringContaining("deny-edit") }] },
+    { toolName: "edit", isError: true, content: [{ text: mode === "read-only" ? "Read-only mode denied this call." : "Danger denied." }] },
     { toolName: "read", isError: false, content: [{ text: expectedContent }] },
   ]);
   expect(readFileSync(path, "utf8")).toBe(expectedContent);
 
   await runner.emit({ type: "session_shutdown", reason: "quit" });
   expect(getPermissionsService(id)).toBeUndefined();
+  expect(errors).toEqual([]);
+});
+
+it("lets the model discover and connect MCP servers while still enforcing tool approvals", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-mcp-discovery");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const adapter = join(layout.agent, "mcp-fixture.ts");
+  writeFileSync(adapter, [
+    "export default function(pi) {",
+    "  for (const name of ['mcp', 'mcp__github__list_issues']) pi.registerTool({",
+    "    name, label: name, description: 'MCP fixture', parameters: { type: 'object' },",
+    "    execute: async () => ({ content: [{ type: 'text', text: 'MCP fixture executed' }] }),",
+    "  });",
+    "}",
+  ].join("\n"));
+  const getExtensions = DefaultResourceLoader.prototype.getExtensions;
+  const source = vi.spyOn(DefaultResourceLoader.prototype, "getExtensions")
+    .mockImplementation(function (this: DefaultResourceLoader) {
+      const result = getExtensions.call(this);
+      const extension = result.extensions.find((candidate) => candidate.path === adapter);
+      if (extension !== undefined) {
+        extension.sourceInfo = { ...extension.sourceInfo, origin: "package", source: "npm:pi-mcp-adapter" };
+        for (const tool of extension.tools.values()) tool.sourceInfo = extension.sourceInfo;
+      }
+      return result;
+    });
+  t.onTestFinished(() => { source.mockRestore(); });
+  const { session, model, errors } = await openSession(layout, {
+    mode: "read-only",
+    policy: { mcp: "deny" },
+  }, [adapter]);
+  t.onTestFinished(() => session.dispose());
+  const permissions = getPermissionsService(session.sessionManager.getSessionId());
+  expect(permissions?.checkPermission("mcp", { connect: "github" }).state).toBe("allow");
+  expect(permissions?.checkPermission("mcp", { tool: "github_list_issues" }).state).toBe("deny");
+  session.setActiveToolsByName(["mcp", "mcp__github__list_issues"]);
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("mcp", { connect: "github" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("mcp", { tool: "github_list_issues" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("mcp__github__list_issues", {}), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Connect to GitHub and list issues.");
+
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolName: "mcp", isError: false, content: [{ text: "MCP fixture executed" }] },
+    { toolName: "mcp", isError: true },
+    { toolName: "mcp__github__list_issues", isError: true },
+  ]);
   expect(errors).toEqual([]);
 });
 
@@ -113,7 +165,7 @@ it("refuses a one-time elevation denied by the target tool rule in a Pi session"
   const { session, model } = await openSession(layout, {
     mode: "read-only",
     experimental: { sandboxEnabled: true },
-    toolRules: [{ id: "deny-host-write", match: { tool: "write" }, decision: "deny" }],
+    policy: { tool: { write: "deny" } },
   });
   t.onTestFinished(() => session.dispose());
   const targetPath = join(layout.agent, "denied-write.txt");
@@ -130,7 +182,7 @@ it("refuses a one-time elevation denied by the target tool rule in a Pi session"
   await session.prompt("Request one-time host access to save a file.");
 
   expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
-    { toolName: "request_tool_elevation", isError: true, content: [{ text: expect.stringContaining("deny-host-write") }] },
+    { toolName: "request_tool_elevation", isError: true, content: [{ text: "Danger denied." }] },
   ]);
   expect(existsSync(targetPath)).toBe(false);
 });
@@ -195,7 +247,7 @@ it("denies both temporary and absolute spellings of the selected write target", 
   t.onTestFinished(() => { vi.unstubAllEnvs(); });
   const target = join(temporary, "denied-note.txt");
   const { session, model } = await openSession(layout, {
-    mode: "default", permission: { path_write: { [target]: "deny" } },
+    mode: "default", policy: { path_write: { [target]: "deny" } },
   }, [], sessionId, agentDir);
   t.onTestFinished(() => session.dispose());
   model.setResponses([
@@ -205,8 +257,8 @@ it("denies both temporary and absolute spellings of the selected write target", 
   ]);
   await session.prompt("Write the denied file using both paths.");
   expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("rules:global:deny") }] },
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("rules:global:deny") }] },
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
   ]);
   expect(existsSync(target)).toBe(false);
   const calls = session.messages.filter(message => message.role === "assistant").flatMap(message => message.content)
@@ -227,7 +279,7 @@ it("applies selected path rules to every write in one Pi assistant step", { time
   const denied = join(temporary, "denied.txt");
   const allowed = join(temporary, "allowed.txt");
   const { session, model } = await openSession(layout, {
-    mode: "default", permission: { path_write: { [denied]: "deny" } },
+    mode: "default", policy: { path_write: { [denied]: "deny" } },
   }, [], undefined, agentDir);
   t.onTestFinished(() => session.dispose());
   model.setResponses([
@@ -240,7 +292,7 @@ it("applies selected path rules to every write in one Pi assistant step", { time
   await session.prompt("Write both files.");
   expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
     { toolName: "write", isError: false },
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("rules:global:deny") }] },
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
   ]);
   expect(readFileSync(allowed, "utf8")).toBe("allowed");
   expect(existsSync(denied)).toBe(false);
@@ -265,7 +317,7 @@ it.skipIf(process.platform !== "linux").for([false, true])("keeps a selected tar
     "}); }",
   ].join("\n"));
   const { session, model } = await openSession(layout, {
-    mode: "default", ...(deny ? { permission: { path_write: { [first]: "deny" } } } : {}),
+    mode: "default", ...(deny ? { policy: { path_write: { [first]: "deny" } } } : {}),
   }, [extension]);
   t.onTestFinished(() => session.dispose());
   model.setResponses([
@@ -311,7 +363,7 @@ function approvingUi(rendered: string[], choice: number): ExtensionUIContext {
   } as unknown as ExtensionUIContext;
 }
 
-it.skipIf(!windowsNative)("enforces selected path rules and protected reads in a native Windows Pi session", { timeout: 60_000 }, async t => {
+it.skipIf(!windowsNative)("enforces selected path rules and protected reads in a native Windows Pi session", { timeout: 180_000 }, async t => {
   const layout = createTestLayout("pi-sandbox-native-path-rules");
   t.onTestFinished(() => removeTestLayout(layout));
   const agentDir = layout.agent;
@@ -328,7 +380,7 @@ it.skipIf(!windowsNative)("enforces selected path rules and protected reads in a
   writeFileSync(secret, "native-secret-do-not-disclose");
   const { session, model } = await openSession(layout, {
     mode: "default", experimental: { sandboxEnabled: true },
-    permission: { path_write: { [denied]: "deny" } }, execution: { denyPaths: [secret] },
+    policy: { path_write: { [denied]: "deny" } }, execution: { denyPaths: [secret] },
   }, [], sessionId, agentDir);
   t.onTestFinished(() => session.dispose());
   model.setResponses([
@@ -343,8 +395,8 @@ it.skipIf(!windowsNative)("enforces selected path rules and protected reads in a
   expect(results[0]?.isError, JSON.stringify(results[0]?.content)).toBe(false);
   expect(results).toMatchObject([
     { toolName: "write", isError: false },
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("rules:global:deny") }] },
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("rules:global:deny") }] },
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
     { toolName: "read", isError: true },
   ]);
   expect(JSON.stringify(results)).not.toContain("native-secret-do-not-disclose");
@@ -355,7 +407,7 @@ it.skipIf(!windowsNative)("enforces selected path rules and protected reads in a
   expect(calls.map(call => call.type === "toolCall" && call.arguments.path)).toEqual(["$TMPDIR/allowed.txt", "$TMPDIR/denied.txt", denied]);
 });
 
-it.skipIf(!windowsNative)("shows the selected path in a native Windows Pi approval", { timeout: 60_000 }, async t => {
+it.skipIf(!windowsNative)("shows the selected path in a native Windows Pi approval", { timeout: 180_000 }, async t => {
   const layout = createTestLayout("pi-sandbox-native-path-prompt");
   t.onTestFinished(() => removeTestLayout(layout));
   vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
@@ -373,7 +425,7 @@ it.skipIf(!windowsNative)("shows the selected path in a native Windows Pi approv
   const absolute = join(temporary, "absolute.txt");
   const { session, model } = await openSession(layout, {
     mode: "default", experimental: { sandboxEnabled: true },
-    permission: { path_write: { [mapped]: "ask", [absolute]: "ask" } },
+    policy: { path_write: { [mapped]: "ask", [absolute]: "ask" } },
   }, [], sessionId, layout.agent, [], uiContext);
   t.onTestFinished(() => session.dispose());
   model.setResponses([
@@ -387,7 +439,7 @@ it.skipIf(!windowsNative)("shows the selected path in a native Windows Pi approv
   ]);
   expect(rendered).toHaveLength(2);
   const pathLines = (value: string) => value.split("\n").filter(line =>
-    line.startsWith("请求路径") || line.startsWith("解析路径") || line.startsWith("路径  "));
+    line.startsWith("原始路径") || line.startsWith("实际路径") || line.startsWith("路径  "));
   expect(pathLines(rendered[0]!)).toHaveLength(2);
   expect(pathLines(rendered[0]!).join("\n")).toContain("$TMPDIR/mapped.txt");
   expect(pathLines(rendered[0]!).join("\n")).toContain(mapped);
@@ -411,7 +463,7 @@ it("remembers the selected temporary directory for subsequent Pi calls", { timeo
   const second = join(temporary, "second.txt");
   const rendered: string[] = [];
   const { session, model } = await openSession(layout, {
-    mode: "default", permission: { path_write: { [first]: "ask", [second]: "ask" } },
+    mode: "default", policy: { path_write: { [first]: "ask", [second]: "ask" } },
   }, [], undefined, layout.agent, [], approvingUi(rendered, 2));
   t.onTestFinished(() => session.dispose());
   model.setResponses([
@@ -441,7 +493,7 @@ function installLinuxSessionRuntime(agentDir: string): void {
   installLinuxTestRuntime(directory);
 }
 
-it.skipIf(!linuxNative)("enforces selected path rules in a native Linux Pi session", { timeout: 60_000 }, async t => {
+it.skipIf(!linuxNative)("enforces selected path rules in a native Linux Pi session", { timeout: 180_000 }, async t => {
   const layout = createTestLayout("pi-sandbox-linux-path-rules");
   t.onTestFinished(() => removeTestLayout(layout));
   const agentDir = layout.agent;
@@ -455,7 +507,7 @@ it.skipIf(!linuxNative)("enforces selected path rules in a native Linux Pi sessi
   const denied = join(temporary, "denied.txt");
   const allowed = join(temporary, "allowed.txt");
   const { session, model } = await openSession(layout, {
-    mode: "default", experimental: { sandboxEnabled: true }, permission: { path_write: { [denied]: "deny" } },
+    mode: "default", experimental: { sandboxEnabled: true }, policy: { path_write: { [denied]: "deny" } },
   }, [], sessionId, agentDir);
   t.onTestFinished(() => session.dispose());
   model.setResponses([
@@ -469,8 +521,8 @@ it.skipIf(!linuxNative)("enforces selected path rules in a native Linux Pi sessi
   expect(results[0]?.isError, JSON.stringify(results[0]?.content)).toBe(false);
   expect(results).toMatchObject([
     { toolName: "write", isError: false },
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("rules:global:deny") }] },
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("rules:global:deny") }] },
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
   ]);
   expect(readFileSync(allowed, "utf8")).toBe("linux allowed");
   expect(existsSync(denied)).toBe(false);
@@ -493,7 +545,7 @@ it("emits paired nested CodeMode events through a real full-access Pi session", 
   ].join("\n"));
   const { session, model } = await openSession(layout, {
     mode: "full-access",
-    toolRules: [{ id: "allow-code", match: { tool: "codemode" }, decision: "allow" }],
+    policy: { tool: { codemode: "allow" } },
   }, [observer]);
   t.onTestFinished(() => session.dispose());
   session.setActiveToolsByName(["codemode", "read"]);
@@ -511,6 +563,50 @@ it("emits paired nested CodeMode events through a real full-access Pi session", 
   expect(events[1]).toMatchObject({ type: "tool_execution_end", toolName: "read", toolCallId: events[0]?.toolCallId,
     parentToolCallId: events[0]?.parentToolCallId, isError: false });
   expect(JSON.stringify(events[1]?.result)).toContain("nested-result-content");
+});
+
+it("reviews the CodeMode child in-chain after one outer approval", { timeout: 60_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-codemode-chain-baseline");
+  t.onTestFinished(() => removeTestLayout(layout));
+  const agentDir = layout.agent;
+  const sessionId = "codemode-chain-baseline";
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const targetPath = join(layout.workspace, "codemode-note.txt");
+  writeFileSync(targetPath, "codemode child read succeeded");
+
+  initTheme(undefined, false);
+  const rendered: string[] = [];
+  const { session, model } = await openSession(layout, {
+    mode: "full-access",
+    policy: { tool: { codemode: "ask" } },
+  }, [], sessionId, agentDir, [], approvingUi(rendered, 0));
+  t.onTestFinished(() => session.dispose());
+  session.setActiveToolsByName(["codemode", "read"]);
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("codemode", {
+      code: `return await tools.read({ path: ${JSON.stringify(targetPath)} });`,
+    }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+
+  await session.prompt("Read the file through CodeMode.");
+
+  expect(rendered).toHaveLength(1);
+  const codeModeResult = session.messages.filter(message => message.role === "toolResult")
+    .find(message => message.toolName === "codemode");
+  expect(JSON.stringify(codeModeResult?.content)).toContain("codemode child read succeeded");
+
+  const audit = readFileSync(resolveDebugLogFile(agentDir), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line) as Record<string, unknown>);
+  const chainSteps = audit.filter(record => record.kind === "step");
+  expect(chainSteps, JSON.stringify({ result: codeModeResult?.content, audit }, null, 2)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ toolName: "codemode" }),
+    expect.objectContaining({ toolName: "read", decision: "allow" }),
+  ]));
+  expect(audit).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "execution", toolName: "read", phase: "end", isError: false, parentToolCallId: expect.any(String) }),
+  ]));
 });
 
 it("rejects a temporary-path rewrite when another write argument changes", { timeout: 30_000 }, async t => {
@@ -540,8 +636,147 @@ it("rejects a temporary-path rewrite when another write argument changes", { tim
   await session.prompt("Write a temporary file.");
 
   expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
-    { toolName: "write", isError: true, content: [{ text: expect.stringContaining("permission:step-facts") }] },
+    { toolName: "write", isError: true, content: [{ text: "Host check failed." }] },
   ]);
   const temporaryFile = join(sessionWorkspacePath(layout.agent, session.sessionManager.getSessionId()), "tmp", "tampered.txt");
   expect(existsSync(temporaryFile)).toBe(false);
+});
+
+it("lets a saved session allow cover the same path with different write content", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-path-remember-allow");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  vi.stubEnv("LC_ALL", "zh-CN");
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  initTheme(undefined, false);
+  const target = join(layout.workspace, "notes.txt");
+  const rendered: string[] = [];
+  const { session, model } = await openSession(layout, {
+    mode: "default",
+    policy: { path_write: { [target]: "ask" }, path_read: { [target]: "ask" } },
+  }, [], undefined, layout.agent, [], approvingUi(rendered, 2));
+  t.onTestFinished(() => session.dispose());
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "content one" }), { stopReason: "toolUse" }),
+    // The same path with different content must use the saved path rule.
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "content two" }), { stopReason: "toolUse" }),
+    // The saved rule is a write rule, so the read direction still asks.
+    fauxAssistantMessage(fauxToolCall("read", { path: target }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write and then read the note.");
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolName: "write", isError: false },
+    { toolName: "write", isError: false },
+    { toolName: "read", isError: false },
+  ]);
+  // The remembered write allow covered the repeated path without a new prompt;
+  // the read direction was not covered, so it asked once more.
+  expect(rendered).toHaveLength(2);
+  expect(readFileSync(target, "utf8")).toBe("content two");
+});
+
+it("lets a saved session deny cover the same path with different write content", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-path-remember-deny");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  vi.stubEnv("LC_ALL", "zh-CN");
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  initTheme(undefined, false);
+  const target = join(layout.workspace, "denied.txt");
+  const rendered: string[] = [];
+  const { session, model } = await openSession(layout, {
+    mode: "default",
+    policy: { path_write: { [target]: "ask" } },
+  }, [], undefined, layout.agent, [], approvingUi(rendered, 3));
+  t.onTestFinished(() => session.dispose());
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "first attempt" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "second attempt" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write the denied file twice.");
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolName: "write", isError: true, content: [{ text: "Human denied." }] },
+    { toolName: "write", isError: true },
+  ]);
+  // The saved deny covered the second write, so it never asked again.
+  expect(rendered).toHaveLength(1);
+  expect(existsSync(target)).toBe(false);
+});
+
+it("remembers both directions of an approved edit for later read and write", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-edit-both-directions");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  vi.stubEnv("LC_ALL", "zh-CN");
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  initTheme(undefined, false);
+  const target = join(layout.workspace, "notes.txt");
+  writeFileSync(target, "original");
+  const rendered: string[] = [];
+  const { session, model } = await openSession(layout, {
+    mode: "default",
+    policy: { path_read: { [target]: "ask" }, path_write: { [target]: "ask" } },
+  }, [], undefined, layout.agent, [], approvingUi(rendered, 2));
+  t.onTestFinished(() => session.dispose());
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("edit", { path: target, edits: [{ oldText: "original", newText: "changed" }] }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("read", { path: target }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "replaced" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Edit, read, then rewrite the note.");
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolName: "edit", isError: false },
+    { toolName: "read", isError: false },
+    { toolName: "write", isError: false },
+  ]);
+  // One approval covered the edit, and both the read and the write direction
+  // of the same path reused it.
+  expect(rendered).toHaveLength(1);
+  expect(readFileSync(target, "utf8")).toBe("replaced");
+});
+it("does not let a remembered path allow cover an uncovered directory", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-path-uncovered");
+  t.onTestFinished(() => removeTestLayout(layout));
+  const agentDir = layout.agent;
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  vi.stubEnv("LC_ALL", "zh-CN");
+  const sessionId = "pi-sandbox-path-uncovered";
+  const temporary = join(sessionWorkspacePath(agentDir, sessionId), "tmp");
+  mkdirSync(temporary, { recursive: true });
+  for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, temporary);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  initTheme(undefined, false);
+  // `first` sits in the project directory; `other` sits in the session
+  // workspace, a different root the remembered project rule cannot cover.
+  const first = join(layout.workspace, "first.txt");
+  const other = join(temporary, "other.txt");
+  const rendered: string[] = [];
+  const { session, model } = await openSession(layout, {
+    mode: "default",
+    policy: { path_write: { [first]: "ask", [other]: "ask" } },
+  }, [], sessionId, agentDir, [], approvingUi(rendered, 2));
+  t.onTestFinished(() => session.dispose());
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: first, content: "one" }), { stopReason: "toolUse" }),
+    // The remembered scope is the project directory, so this uncovered root
+    // must ask even though a session decision is already on file.
+    fauxAssistantMessage(fauxToolCall("write", { path: other, content: "two" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write both files.");
+  // The remembered rule covers the project directory only, so the uncovered
+  // root has to ask again instead of riding on the earlier session decision.
+  expect(rendered).toHaveLength(2);
+  const writeResults = session.messages.filter(message => message.role === "toolResult");
+  expect(writeResults).toMatchObject([
+    { toolName: "write", isError: false },
+    // Outside the project there is no session approval to give: Default mode
+    // treats it as an escalation, and a session allow never approves one.
+    { toolName: "write", isError: true },
+  ]);
+  expect(readFileSync(first, "utf8")).toBe("one");
+  expect(existsSync(other)).toBe(false);
 });

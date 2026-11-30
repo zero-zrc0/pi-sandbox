@@ -39,6 +39,9 @@ export function createModeBaseHandler(options: ModeBaseOptions = {}): Handler {
 
 function baseOpinion(context: ApprovalContext, strictApproval: boolean): HandlerResult {
   const { call, unit, mode } = context;
+  if (context.channel === "normal" && call.parentToolCallId !== undefined) {
+    return { action: "allow" };
+  }
   if (call.hostExecutionRequest !== undefined) {
     const elevation = call.hostExecutionRequest.elevation;
     const facts = provenAccess(unit.access);
@@ -46,19 +49,21 @@ function baseOpinion(context: ApprovalContext, strictApproval: boolean): Handler
       // A Default request widens the sandbox, so its effects must be proven:
       // unproven or unsafe facts fail closed, and external targets exceed it.
       if (facts.some(fact => fact.kind === "unknown" || fact.kind === "network" || fact.kind === "review")) {
-        return { action: "deny", reason: "mode:elevation:effects-unproven-or-unsafe" };
+        return { action: "deny", reason: { code: "MODE_ELEVATION_DENIED", detail: "elevation effects are unproven or unsafe" } };
       }
       if (facts.some(fact => fact.external === true || fact.externalDelete === true)) {
-        return { action: "deny", reason: "mode:elevation:scope-exceeds-default" };
+        return { action: "deny", reason: { code: "MODE_ELEVATION_DENIED", detail: "default elevation does not cover this scope" } };
       }
     }
     // A Host request is always human-gated: even unproven or unsafe facts stay
     // reviewable, because the reviewer approves the exact command text.
-    return { action: "ask", askFor: "escalate", reason: `mode:${mode}:one-time-${elevation.tier}-execution` };
+    return {
+      action: "ask",
+      askFor: "escalate",
+      reason: { code: "MODE_ELEVATION_DENIED", detail: `one-time ${elevation.tier} execution was requested in ${mode} mode` },
+    };
   }
-  if (mode === "full-access") {
-    return { action: "allow", reason: "mode:full-access:bypass-remaining-ask" };
-  }
+  if (mode === "full-access") return { action: "allow" };
   const facts = provenAccess(unit.access);
   if (mode === "read-only") return readOnlyOpinion(facts);
   if (
@@ -70,7 +75,7 @@ function baseOpinion(context: ApprovalContext, strictApproval: boolean): Handler
     unit.access[0].external === true &&
     unit.access[0].externalDelete !== true
   ) {
-    return { action: "allow", reason: "mode:session-path-write-allow" };
+    return { action: "allow" };
   }
   return defaultOpinion(mode, facts, strictApproval);
 }
@@ -82,21 +87,19 @@ function provenAccess(facts: readonly UnitAccessFact[]): readonly UnitAccessFact
 
 function readOnlyOpinion(facts: readonly UnitAccessFact[]): HandlerResult {
   if (facts.some((fact) => fact.kind === "write")) {
-    return { action: "deny", reason: "mode:read-only:write-forbidden" };
+    return { action: "deny", reason: { code: "MODE_READ_ONLY_DENIED", detail: "read-only mode forbids writes" } };
   }
   if (facts.some((fact) => fact.kind === "network")) {
-    return { action: "deny", reason: "mode:read-only:network-forbidden" };
+    return { action: "deny", reason: { code: "MODE_READ_ONLY_DENIED", detail: "read-only mode forbids network access" } };
   }
   if (facts.some((fact) => fact.kind === "review")) {
-    return { action: "ask", reason: "mode:read-only:destructive-needs-approval" };
+    return { action: "ask", reason: { code: "MODE_READ_ONLY_DENIED", detail: "destructive work needs approval in read-only mode" } };
   }
   if (facts.some((fact) => fact.kind === "unknown")) {
-    return { action: "ask", reason: "mode:read-only:effect-unproven" };
+    return { action: "ask", reason: { code: "MODE_READ_ONLY_DENIED", detail: "the effect is unproven in read-only mode" } };
   }
-  if (isProvenLocal(facts)) {
-    return { action: "allow", reason: "mode:read-only:workspace-read-allow" };
-  }
-  return { action: "ask", reason: "mode:read-only:effect-unproven" };
+  if (isProvenLocal(facts)) return { action: "allow" };
+  return { action: "ask", reason: { code: "MODE_READ_ONLY_DENIED", detail: "the effect is unproven in read-only mode" } };
 }
 
 function defaultOpinion(
@@ -108,34 +111,30 @@ function defaultOpinion(
     return {
       action: "ask",
       askFor: "escalate",
-      reason: `mode:${mode}:external-delete-needs-approval`,
+      reason: { code: "MODE_ELEVATION_DENIED", detail: "external deletion needs approval" },
     };
   }
   if (facts.some((fact) => fact.kind === "network")) {
-    return { action: "ask", reason: `mode:${mode}:network-needs-approval` };
+    return { action: "ask", reason: { code: "MODE_ELEVATION_DENIED", detail: "network access needs approval" } };
   }
   if (facts.some((fact) => fact.kind === "write" && fact.external === true)) {
     return {
       action: "ask",
       askFor: "escalate",
-      reason: `mode:${mode}:external-write-needs-approval`,
+      reason: { code: "MODE_ELEVATION_DENIED", detail: "external writes need approval" },
     };
   }
   if (facts.some((fact) => fact.kind === "review")) {
-    return { action: "ask", reason: `mode:${mode}:destructive-needs-approval` };
+    return { action: "ask", reason: { code: "MODE_ELEVATION_DENIED", detail: "destructive work needs approval" } };
   }
   if (facts.some((fact) => fact.kind === "unknown")) {
-    return { action: "unknown", reason: `mode:${mode}:effect-unproven` };
+    return { action: "unknown", reason: { code: "UNKNOWN_DENIED", detail: "the effect could not be proven" } };
   }
   if (isProvenLocal(facts)) {
-    if (strictApproval) return { action: "unknown", reason: `mode:${mode}:strict-approval-required` };
-    const readsOnly = facts.every((fact) => fact.kind === "read");
-    return {
-      action: "allow",
-      reason: `mode:${mode}:${readsOnly ? "workspace-read-allow" : "workspace-write-allow"}`,
-    };
+    if (strictApproval) return { action: "unknown", reason: { code: "MODE_ELEVATION_DENIED", detail: "strict approval is required" } };
+    return { action: "allow" };
   }
-  return { action: "unknown", reason: `mode:${mode}:effect-unproven` };
+  return { action: "unknown", reason: { code: "UNKNOWN_DENIED", detail: "the effect could not be proven" } };
 }
 
 /**

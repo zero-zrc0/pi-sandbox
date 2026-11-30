@@ -21,6 +21,7 @@ import {
 import type { PermissionMode } from "../contracts";
 import { formatPiSandboxError } from "../error-format";
 import { freezeJson, jsonDigest, type JsonObject } from "../json";
+import { isReasonCode, type ReasonCode } from "#approve-core/reasons";
 import { builtinToolPath } from "./builtin-path";
 import {
   bindOwnedToolExecution,
@@ -31,7 +32,6 @@ import type {
   InvocationRequester,
   ToolInvocationFacts,
 } from "../invocation";
-import type { PermissionScope } from "../action";
 import { compileExecutionPlan, filterExecutionEnvironment, selectExecutionEnvironment } from "#sandbox/plan";
 import {
   DEFAULT_EXECUTION_ENVIRONMENT_ALLOWLIST,
@@ -46,7 +46,6 @@ import {
   type ExecutionOperation,
   type ExecutionOutcome,
   type FilesystemGrantInput,
-  type NetworkDestination,
   type NetworkScope,
   describeExecutionMode,
 } from "#sandbox/types";
@@ -63,10 +62,10 @@ import {
   type OperationRunOptions,
 } from "#sandbox/operations";
 import { findProtectedControlReadRoot, findProtectedControlRoot, isPathWithin, isSamePath, normalizeHostPath, PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
-import type { PlanApprovedScope, PlanBaselineScope } from "#sandbox/plan";
-import { intersectNetworkScopes } from "#sandbox/network-scope";
+import type { PlanBaselineScope } from "#sandbox/plan";
 import { sensitivePathIdentityMatches, type SensitivePath } from "#sandbox/sensitive-paths";
 import {
+  sandboxToolRefusalCode,
   sandboxToolDefinitionFields,
   SANDBOX_TOOL_TIMEOUT_MS,
   type SandboxToolSpec,
@@ -100,12 +99,8 @@ export interface PiExecutionPlanOptions {
   readonly mode: PermissionMode;
   readonly baseline: PlanBaselineScope;
   readonly oneCallDefault?: (invocation: ToolInvocationFacts) => PlanBaselineScope | undefined;
-  /** Trusted shell grants added only to Bash and PowerShell operations. */
-  readonly shellBaseline?: PlanBaselineScope;
   readonly networkCeiling?: NetworkScope;
   readonly metadataRead?: "none" | "all";
-  /** Host-approved extension. Defaults to the action's matching allow scopes. */
-  readonly approvedScope?: (invocation: ToolInvocationFacts) => PlanApprovedScope;
   readonly configRevision: string;
   readonly backendId: string;
   readonly deadlineMs?: number;
@@ -130,26 +125,13 @@ export interface PiExecutionPlanOptions {
   readonly now?: () => number;
 }
 
-export function effectiveBaselineForOperation(
-  baseline: PlanBaselineScope,
-  shellBaseline: PlanBaselineScope | undefined,
-  operation: ExecutionOperation,
-): PlanBaselineScope {
-  const isShell = operation.kind === "shell" ||
-    (operation.kind === "builtin-tool" && (operation.name === "bash" || operation.name === "powershell"));
-  if (!isShell || shellBaseline === undefined) return baseline;
-  return Object.freeze({
-    filesystem: Object.freeze([...baseline.filesystem, ...shellBaseline.filesystem]),
-    network: intersectNetworkScopes(baseline.network, shellBaseline.network),
-  });
-}
-
 export interface PiExecutionAdapterOptions {
   readonly controller: ExecutionController;
   readonly bindings: ToolInvocationBindingStore;
   readonly host: PiExecutionHostBinding;
   readonly owner: string;
   readonly bindingId: string;
+  readonly renderReason: (code: ReasonCode) => string;
   readonly plan: PiExecutionPlanOptions;
   /** Details returned when 04 blocks a call before the controlled executor. */
   readonly failureDetails?: unknown;
@@ -159,11 +141,6 @@ export interface PiExecutionAdapterOptions {
    * controlled definition that runs the module in a one-shot worker.
    */
   readonly sandboxTools?: readonly SandboxToolSpec[];
-  /**
-   * Host-declared tools with their own trusted executor. This is an explicit
-   * opt-in, never a default: restricted mode blocks everything else.
-   */
-  readonly ownsAdditionalTool?: (name: string) => boolean;
   /** Definition cwd fallback; Pi passes the live `ctx.cwd` at execute time. */
   readonly cwd?: string;
   /**
@@ -180,8 +157,6 @@ export interface PiExecutionAdapter {
   readonly definitions: readonly AnyToolDefinition[];
   readonly coverage: ExecutionCoverage;
   readonly mode: ExecutionModeDescription;
-  /** Register controlled definitions and block every uncontrolled tool. */
-  install(api: Pick<ExtensionAPI, "registerTool" | "on">): void;
   /** Drop captured approvals and cancel this session's executions. */
   clearSession(sessionId: string): Promise<void>;
   /** Drop captures and invalidate unstarted plans after a config change. */
@@ -210,6 +185,7 @@ export type AnyToolDefinition = ToolDefinition<any, any, any>;
 function createWorkerResultReceiver(
   kind: "builtin" | "sandbox-tool",
   onUpdate: Parameters<AnyToolDefinition["execute"]>[3],
+  renderReason: (code: ReasonCode) => string,
 ) {
   let pending = "";
   const label = kind === "builtin" ? "builtin result" : "sandbox tool result";
@@ -221,15 +197,31 @@ function createWorkerResultReceiver(
       while ((end = pending.indexOf("\n")) >= 0) {
         const line = pending.slice(0, end);
         pending = pending.slice(end + 1);
-        if (line) onUpdate?.(JSON.parse(line));
+        if (line) {
+          const payload = JSON.parse(line);
+          if (kind === "sandbox-tool" && typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
+            const error = (payload as Record<string, unknown>).error;
+            if (typeof error === "object" && error !== null && !Array.isArray(error)) {
+              const code = (error as { readonly code?: unknown }).code;
+              (payload as Record<string, unknown>).error = renderReason(
+                isReasonCode(code) ? code : "UNKNOWN_DENIED",
+              );
+            }
+          }
+          onUpdate?.(payload);
+        }
       }
     },
     decode(dataBase64: string | undefined) {
-      if (!dataBase64) throw new ControlledOperationError("sandbox-protocol-error", `${label} is missing`);
+      if (!dataBase64) throw new ControlledOperationError("sandbox-protocol-error", `${label} is missing`, renderReason);
       const envelope = JSON.parse(Buffer.from(dataBase64, "base64").toString("utf8"));
+      if (kind === "sandbox-tool" && typeof envelope.error === "object" && envelope.error !== null && !Array.isArray(envelope.error)) {
+        const code = (envelope.error as { readonly code?: unknown }).code;
+        throw new Error(renderReason(isReasonCode(code) ? code : "UNKNOWN_DENIED"));
+      }
       if (typeof envelope.error === "string") throw new Error(formatPiSandboxError(envelope.error));
       if (!envelope.result || !Array.isArray(envelope.result.content)) {
-        throw new ControlledOperationError("sandbox-protocol-error", `${label} is invalid`);
+        throw new ControlledOperationError("sandbox-protocol-error", `${label} is invalid`, renderReason);
       }
       return envelope.result;
     },
@@ -305,64 +297,6 @@ function sessionIdOf(ctx: ExtensionToolContext): string | null {
   } catch {
     return null;
   }
-}
-
-/** Parse only simple `host` or `host:port` allow-scope targets. */
-function networkDestination(target: string): NetworkDestination | null {
-  const trimmed = target.trim().toLowerCase();
-  if (!trimmed || trimmed === "*" || trimmed.includes("/")) return null;
-  const match = /^([^:\s]+)(?::(\d{1,5}))?$/u.exec(trimmed);
-  if (!match) return null;
-  const host = match[1]!;
-  if (!match[2]) return { host };
-  const port = Number(match[2]);
-  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null;
-  return { host, port };
-}
-
-/**
- * A scope names a concrete target; its granularity follows the filesystem so a
- * directory target is not planned as a regular file.
- */
-function pathGranularity(path: string): "file" | "directory" {
-  try {
-    return statSync(path).isDirectory() ? "directory" : "file";
-  } catch {
-    return "file";
-  }
-}
-
-/**
- * Conservative default: only allow scopes of the exact action become approved
- * extensions. A host that knows real directory granularity must pass its own
- * `approvedScope`; this default never widens a scope.
- */
-function approvedScopeFromInvocation(
-  invocation: ToolInvocationFacts,
-): PlanApprovedScope {
-  const filesystem: FilesystemGrantInput[] = [];
-  const network: NetworkDestination[] = [];
-  for (const scope of invocation.action.scopes as readonly PermissionScope[]) {
-    if (scope.state !== "allow") continue;
-    if (scope.access === "read" || scope.access === "write") {
-      const path = normalizeHostPath(scope.target);
-      if (!path) continue;
-      filesystem.push({
-        path,
-        access: scope.access,
-        granularity: pathGranularity(path),
-      });
-      continue;
-    }
-    if (scope.access === "network") {
-      const destination = networkDestination(scope.target);
-      if (destination) network.push(destination);
-    }
-  }
-  return {
-    filesystem,
-    ...(network.length === 0 ? {} : { network }),
-  };
 }
 
 /**
@@ -570,7 +504,6 @@ function grantCoversTarget(grant: FilesystemGrantInput, target: string): boolean
 export function validateOperationPermissions(input: {
   readonly operation: ExecutionOperation;
   readonly baseline: PlanBaselineScope;
-  readonly approved: PlanApprovedScope;
   readonly runtime: readonly FilesystemGrantInput[];
   readonly resolvePath: (path: string) => string | null;
   readonly protectedControlNames?: readonly string[];
@@ -607,10 +540,9 @@ export function validateOperationPermissions(input: {
     return result;
   };
   const baseline = canonicalize(input.baseline.filesystem);
-  const approved = canonicalize(input.approved.filesystem);
   const runtime = canonicalize(input.runtime);
-  if (!baseline || !approved || !runtime) return { ok: false, code: "invalid-plan", reason: "filesystem grant is invalid or cannot be resolved" };
-  const grants = [...baseline, ...approved, ...runtime];
+  if (!baseline || !runtime) return { ok: false, code: "invalid-plan", reason: "filesystem grant is invalid or cannot be resolved" };
+  const grants = [...baseline, ...runtime];
   if (operation.kind === "access-dir") {
     const forFile = resolveExecutionPath(accessDirForFile ?? "", ".", input.resolvePath);
     if (!forFile) return { ok: false, code: "invalid-plan", reason: "parent directory check file path cannot be resolved" };
@@ -631,7 +563,7 @@ export function validateOperationPermissions(input: {
         ? findProtectedControlReadRoot(canonicalTarget, protectedNames)
         : findProtectedControlRoot(canonicalTarget, protectedNames);
       if (!protectedRoot) continue;
-      const exactApprovedFile = approved.some(grant => grant.access === access && grant.granularity === "file" &&
+      const exactApprovedFile = baseline.some(grant => grant.access === access && grant.granularity === "file" &&
         isSamePath(grant.path, canonicalTarget));
       if (!exactApprovedFile) return { ok: false, code: "protected-path", reason: `protected control path requires an explicit ${access} approval: ${protectedRoot}` };
       if (access === "write") additionalProtectedPaths.add(protectedRoot);
@@ -669,7 +601,10 @@ function deadlineFor(
  */
 export function sandboxToolFailureReason(
   outcome: { readonly code: string; readonly reason: string },
+  renderReason: (code: ReasonCode) => string,
 ): string {
+  const refusalCode = sandboxToolRefusalCode(outcome.code);
+  if (refusalCode !== undefined) return renderReason(refusalCode);
   return outcome.code === "execution-timeout" && outcome.reason === "execution deadline expired"
     ? `sandbox tool timed out after ${SANDBOX_TOOL_TIMEOUT_MS / 1000}s`
     : outcome.reason;
@@ -684,6 +619,8 @@ export function createPiExecutionAdapter(
   options: PiExecutionAdapterOptions,
 ): PiExecutionAdapter {
   const mode = describeExecutionMode(options.plan.mode);
+  const operationError = (code: string, reason: string): ControlledOperationError =>
+    new ControlledOperationError(code, reason, options.renderReason);
   const tools = Object.freeze([...(options.tools ?? DEFAULT_CONTROLLED_TOOLS)]);
   const uncontrolledBuiltins = Object.freeze(
     options.plan.mode === "full-access"
@@ -707,7 +644,6 @@ export function createPiExecutionAdapter(
       definitions: [],
       coverage,
       mode,
-      install: () => undefined,
       clearSession: async () => undefined,
       updateConfiguration: () => options.controller.updateConfiguration(),
       dispose: () => options.controller.dispose(),
@@ -931,7 +867,7 @@ export function createPiExecutionAdapter(
   function assertCallLive(call: CapturedExecution): void {
     const refusal = callRefusal(call);
     if (refusal) {
-      throw new ControlledOperationError(refusal.code, refusal.reason);
+      throw operationError(refusal.code, refusal.reason);
     }
   }
 
@@ -1028,25 +964,25 @@ export function createPiExecutionAdapter(
       const approvedCwd = normalizeHostPath(call.invocation.action.cwd);
       const requestedCwd = normalizeHostPath(runOptions.cwd);
       if (!approvedCwd || !requestedCwd || !isSamePath(approvedCwd, requestedCwd)) {
-        throw new ControlledOperationError(
+        throw operationError(
           "invalid-plan",
           "tool cwd changed after approval",
         );
       }
     }
     if (runOptions.signal?.aborted || call.signal.aborted) {
-      throw new ControlledOperationError("aborted", "request was aborted");
+      throw operationError("aborted", "request was aborted");
     }
     assertCallLive(call);
     const mismatch = operationMatchesApprovedAction(call.invocation, operation);
     if (mismatch) {
-      throw new ControlledOperationError(
+      throw operationError(
         "action-changed-before-execution",
         mismatch,
       );
     }
     const preparedOperation = prepareExecutionOperation(operation, call.invocation, resolvePath, options.plan.shell);
-    if (!preparedOperation.ok) throw new ControlledOperationError("unsupported-operation", preparedOperation.reason);
+    if (!preparedOperation.ok) throw operationError("unsupported-operation", preparedOperation.reason);
     const startOperation = preparedOperation.operation;
     const current = now();
     const deadlineAt = deadlineFor(
@@ -1056,7 +992,7 @@ export function createPiExecutionAdapter(
       current,
     );
     if (deadlineAt <= current) {
-      throw new ControlledOperationError(
+      throw operationError(
         "sandbox-deadline-exceeded",
         "plan deadline has passed",
       );
@@ -1066,28 +1002,21 @@ export function createPiExecutionAdapter(
       selectExecutionEnvironment(call.invocation.action.environment, allowlist);
     const environmentCheck = filterExecutionEnvironment(environment, allowlist);
     if (!environmentCheck.ok) {
-      throw new ControlledOperationError(
+      throw operationError(
         "environment-not-allowed",
         environmentCheck.reason,
       );
     }
-    const requestedApproval = options.plan.approvedScope?.(call.invocation) ?? approvedScopeFromInvocation(call.invocation);
     const runtimeFailure = options.plan.validateRuntime?.();
-    if (runtimeFailure) throw new ControlledOperationError("sandbox-unavailable", runtimeFailure);
+    if (runtimeFailure) throw operationError("sandbox-unavailable", runtimeFailure);
     const oneCallDefault = options.plan.oneCallDefault?.(call.invocation);
-    const baseline = effectiveBaselineForOperation(oneCallDefault ?? options.plan.baseline, options.plan.shellBaseline, startOperation);
-    const approved = {
-      ...requestedApproval,
-      filesystem: requestedApproval.filesystem.filter(grant => !baseline.filesystem.some(baselineGrant =>
-        baselineGrant.access === grant.access && (baselineGrant.granularity === "directory"
-          ? isPathWithin(baselineGrant.path, grant.path) : isSamePath(baselineGrant.path, grant.path)))),
-    };
+    const baseline = oneCallDefault ?? options.plan.baseline;
     if (startOperation.kind === "builtin-tool" && startOperation.name === "write") {
       const path = String(startOperation.arguments.path);
       const parent = dirname(path);
-      if (!existsSync(parent) && ![...baseline.filesystem, ...approved.filesystem].some(grant =>
+      if (!existsSync(parent) && !baseline.filesystem.some(grant =>
         grant.access === "write" && grant.granularity === "directory" && isPathWithin(grant.path, parent))) {
-        throw new ControlledOperationError("scope-expansion", "creating the target parent requires an approved directory grant");
+        throw operationError("scope-expansion", "creating the target parent requires an approved directory grant");
       }
     }
     let sensitivePaths: readonly SensitivePath[];
@@ -1099,27 +1028,25 @@ export function createPiExecutionAdapter(
       runtimeFilesystem = runtime?.grants ?? [];
       runtimeProtectedPaths = runtime?.protectedPaths ?? [];
     } catch (error) {
-      throw new ControlledOperationError("invalid-plan", error instanceof Error ? error.message : String(error));
+      throw operationError("invalid-plan", error instanceof Error ? error.message : String(error));
     }
     const operationPermissions = validateOperationPermissions({
       operation: startOperation,
       baseline,
-      approved,
       runtime: runtimeFilesystem,
       resolvePath,
       ...(options.plan.protectedControlNames === undefined ? {} : { protectedControlNames: options.plan.protectedControlNames }),
     });
     if (!operationPermissions.ok) {
-      throw new ControlledOperationError(operationPermissions.code, operationPermissions.reason);
+      throw operationError(operationPermissions.code, operationPermissions.reason);
     }
     const cwd = resolveExecutionPath(call.invocation.action.cwd, call.invocation.action.cwd, resolvePath);
-    if (!cwd) throw new ControlledOperationError("invalid-plan", "approved cwd cannot be resolved");
+    if (!cwd) throw operationError("invalid-plan", "approved cwd cannot be resolved");
     const compiled = compileExecutionPlan({
       invocation: call.invocation,
       baseline,
       runtimeFilesystem,
       ...(options.plan.networkCeiling === undefined ? {} : { networkCeiling: options.plan.networkCeiling }),
-      approved,
       metadataRead: options.plan.metadataRead,
       protectedPaths: [...(options.plan.protectedPaths ?? []), ...runtimeProtectedPaths, ...operationPermissions.additionalProtectedPaths],
       ...(options.plan.protectedFilePaths === undefined ? {} : { protectedFilePaths: options.plan.protectedFilePaths }),
@@ -1130,13 +1057,13 @@ export function createPiExecutionAdapter(
         : { protectedControlNames: options.plan.protectedControlNames }),
     });
     if (!compiled.ok) {
-      throw new ControlledOperationError(compiled.code, compiled.reason);
+      throw operationError(compiled.code, compiled.reason);
     }
-    // Compilation ran host-owned callbacks (approved-scope derivation and path
-    // identity resolution) that can re-enter and invalidate this call.
+    // Compilation ran host-owned callbacks (path identity resolution) that can
+    // re-enter and invalidate this call.
     assertCallLive(call);
     if (call.signal.aborted || runOptions.signal?.aborted) {
-      throw new ControlledOperationError("aborted", "request was aborted");
+      throw operationError("aborted", "request was aborted");
     }
     const signal = runOptions.signal ?? call.signal;
     const executeInput = {
@@ -1189,21 +1116,21 @@ export function createPiExecutionAdapter(
       execute: async (toolCallId, params, signal, onUpdate, ctx) => {
         const sessionId = sessionIdOf(ctx);
         if (!sessionId) {
-          throw new ControlledOperationError(
+          throw operationError(
             "requester-unavailable",
             "requester session is unavailable",
           );
         }
         const entry = take(sessionId, toolCallId);
         if (!entry) {
-          throw new ControlledOperationError(
+          throw operationError(
             "approved-action-unavailable",
             "no captured approval matches this tool call",
           );
         }
         if (signal?.aborted) {
           releaseLease(entry.lease);
-          throw new ControlledOperationError("aborted", "request was aborted");
+          throw operationError("aborted", "request was aborted");
         }
         try {
           assertCallLive(entry);
@@ -1225,7 +1152,7 @@ export function createPiExecutionAdapter(
         if (!registerActiveCall(key, owner)) {
           if (signal) signal.removeEventListener("abort", forwardAbort);
           releaseLease(entry.lease);
-          throw new ControlledOperationError(
+          throw operationError(
             "sandbox-queue-full",
             activeCalls.has(key)
               ? "a controlled call with the same session and tool call id is already outstanding"
@@ -1309,8 +1236,8 @@ export function createPiExecutionAdapter(
     return controlledDefinition({ ...original, execute: async (id, args, signal, onUpdate, ctx) => {
       const run = async () => {
         const call = callStorage.getStore();
-        if (!call) throw new ControlledOperationError("approved-action-unavailable", "builtin ran outside a bound call");
-        const receiver = createWorkerResultReceiver("builtin", onUpdate);
+        if (!call) throw operationError("approved-action-unavailable", "builtin ran outside a bound call");
+        const receiver = createWorkerResultReceiver("builtin", onUpdate, options.renderReason);
         const context = freezeJson({
           sessionId: ctx.sessionManager.getSessionId(),
           ...(options.plan.backendId === "windows-mxc" && (name === "write" || name === "edit")
@@ -1330,17 +1257,17 @@ export function createPiExecutionAdapter(
           },
         });
         if (outcome.state !== "completed" && !(outcome.code === "execution-failed" && outcome.dataBase64)) {
-          throw new ControlledOperationError(outcome.code, outcome.reason);
+          throw operationError(outcome.code, outcome.reason);
         }
         const result = receiver.decode(outcome.dataBase64);
-        if (outcome.state !== "completed" && result.isError !== true) throw new ControlledOperationError(outcome.code, outcome.reason);
+        if (outcome.state !== "completed" && result.isError !== true) throw operationError(outcome.code, outcome.reason);
         return result;
       };
       if (name === "write" || name === "edit") {
         const invocation = callStorage.getStore()?.invocation;
         const path = (invocation === undefined ? undefined : selectedFilePath(invocation)) ??
           resolveHostPathIdentity(builtinToolPath(name, (args as { path: string }).path, ctx.cwd));
-        if (!path) throw new ControlledOperationError("invalid-plan", "mutation target cannot be resolved");
+        if (!path) throw operationError("invalid-plan", "mutation target cannot be resolved");
         return withFileMutationQueue(process.platform === "win32" ? path.toLowerCase() : path, run);
       }
       return run();
@@ -1363,8 +1290,8 @@ export function createPiExecutionAdapter(
         ctx: ExtensionToolContext,
       ) => {
         const call = callStorage.getStore();
-        if (!call) throw new ControlledOperationError("approved-action-unavailable", "sandbox tool ran outside a bound call");
-        const receiver = createWorkerResultReceiver("sandbox-tool", onUpdate);
+        if (!call) throw operationError("approved-action-unavailable", "sandbox tool ran outside a bound call");
+        const receiver = createWorkerResultReceiver("sandbox-tool", onUpdate, options.renderReason);
         const outcome = await runOperation(call, {
           kind: "sandbox-tool",
           name: spec.name,
@@ -1385,7 +1312,7 @@ export function createPiExecutionAdapter(
           },
         });
         if (outcome.state !== "completed" && !(outcome.code === "execution-failed" && outcome.dataBase64)) {
-          throw new ControlledOperationError(outcome.code, sandboxToolFailureReason(outcome));
+          throw operationError(outcome.code, sandboxToolFailureReason(outcome, options.renderReason));
         }
         return receiver.decode(outcome.dataBase64);
       },
@@ -1401,20 +1328,6 @@ export function createPiExecutionAdapter(
     definitions,
     coverage,
     mode,
-    install(api) {
-      for (const definition of definitions) api.registerTool(definition);
-      // Restricted mode is allowlist-only: a tool without controlled
-      // operations would execute in the Pi Node process. A host may explicitly
-      // vouch for another executor, but silence is never permission.
-      api.on("tool_call", (event) => {
-        if (tools.includes(event.toolName as ControlledToolName)) return undefined;
-        if (options.ownsAdditionalTool?.(event.toolName) === true) return undefined;
-        return {
-          block: true,
-          reason: `[sandbox-uncontrolled] ${event.toolName} has no controlled operations in ${modeWithSandbox} mode`,
-        };
-      });
-    },
     async clearSession(sessionId) {
       // Invalidate synchronously before any await: a continuation that is
       // already running must see its own lease dead, and a later approval that

@@ -1,4 +1,4 @@
-import type { ExecutionRequest } from "../types";
+import type { SandboxExecutionRequest } from "../types";
 import type { EgressGrantRef } from "../lifecycle";
 
 export interface DirectBackendProbe {
@@ -49,7 +49,7 @@ export interface DirectBackendDriver {
   readonly probeCacheKey?: string;
   probe(signal?: AbortSignal): Promise<DirectBackendProbe | DirectBackendUnavailable>;
   prepare(
-    request: ExecutionRequest,
+    request: SandboxExecutionRequest,
     egress?: EgressGrantRef,
     signal?: AbortSignal,
   ): Promise<NativeLaunchPlan | DirectBackendUnavailable>;

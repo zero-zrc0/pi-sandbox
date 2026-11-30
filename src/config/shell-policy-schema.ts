@@ -113,7 +113,6 @@ export const shellPolicyRuleSchema = z.strictObject({
   when: shellConditionSchema,
   then: z.strictObject({
     decision: z.enum(["allow", "ask", "deny"]),
-    reason: nonEmptyStringSchema.optional(),
   }),
 });
 
@@ -217,7 +216,6 @@ function isScopedReadOnlyException(
 }
 
 export const shellPolicySchema = z.strictObject({
-  version: z.literal(1),
   analysis: shellAnalysisLimitsSchema.optional(),
   modes: shellModePoliciesSchema.optional(),
   rules: z.array(shellPolicyRuleSchema).default([]),

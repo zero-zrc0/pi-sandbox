@@ -1,4 +1,45 @@
 {
   "schemaVersion": 1,
-  "runtimes": []
+  "runtimes": [
+    {
+      "version": "1.0.1",
+      "stable": true,
+      "platform": "linux",
+      "arch": "x64",
+      "protocolVersion": 3,
+      "minPluginVersion": "1.0.1",
+      "maxPluginVersionExclusive": "2.0.0",
+      "backendId": "linux-bwrap-landlock-seccomp",
+      "url": "https://github.com/zero-zrc0/pi-sandbox/releases/download/v1.0.1/pi-sandbox-linux-x64.tar.gz",
+      "archiveFormat": "tar.gz",
+      "archiveSizeBytes": 193768,
+      "archiveSha256": "c463259d30e8c87cd491693e535f088bb94b4fa4bf481f91a12f071afc01e4ad",
+      "files": [
+        { "role": "runtimeManifest", "path": "runtime.json", "sha256": "16aba191cd0c2d24905953704494697318c91f2515786cd1b48c1d5bf46222be", "executable": false },
+        { "role": "linuxLauncher", "path": "linux-sandbox", "sha256": "0a42cd01d71f14e0843b70aea21ad3eb4ff1fe5892cabc5f33ec88a39dd7d181", "executable": true },
+        { "role": "egressBridge", "path": "linux-egress-bridge", "sha256": "f646ad04cdb1b4987d6c435c16ee4b626f650c410ab98bafffe89358075eb9e4", "executable": true },
+        { "role": "bubblewrap", "path": "bwrap", "sha256": "8f110977a23a40fbe65a9f26e3406921d2c37a944d1ac13cbc55a665f8a1da8b", "executable": true },
+        { "role": "bubblewrapLicense", "path": "bwrap.LICENSE", "sha256": "e5b1a78e8ad194271d12b8169eca101ddd4065d360a5150081cc4ce724a264c9", "executable": false }
+      ]
+    },
+    {
+      "version": "1.0.1",
+      "stable": true,
+      "platform": "win32",
+      "arch": "x64",
+      "protocolVersion": 3,
+      "minPluginVersion": "1.0.1",
+      "maxPluginVersionExclusive": "2.0.0",
+      "backendId": "windows-mxc",
+      "url": "https://github.com/zero-zrc0/pi-sandbox/releases/download/v1.0.1/pi-sandbox-windows-x64.tar.gz",
+      "archiveFormat": "tar.gz",
+      "archiveSizeBytes": 527274,
+      "archiveSha256": "99337098883a42d06b65f35d7b4736c538de0ac3017abe22650ac9a2f78fce9c",
+      "files": [
+        { "role": "runtimeManifest", "path": "runtime.json", "sha256": "16b50b0d2fdceb96304e1cebc8f8606845be8c10c31cc33682133e194038e615", "executable": false },
+        { "role": "windowsExecutable", "path": "pi-sandbox-windows-mxc.exe", "sha256": "e0c71598da74ba5192b53e519126c04b020af390d658933fe88d0795162d80f0", "executable": true },
+        { "role": "mxcManifest", "path": "mxc-runtime.json", "sha256": "0a3f6c5889648a3c9f3d6bc2d286f59b19ed0e11d9dda4e0d7f56c836fc73ef4", "executable": false }
+      ]
+    }
+  ]
 }

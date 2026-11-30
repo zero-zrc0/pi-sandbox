@@ -5,7 +5,7 @@ import type { EgressGrantRef } from "../../lifecycle";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeCompletionInput, NativeLaunchPlan } from "../direct";
 
 import type { ResolvedRuntimeFiles } from "../../runtime-store";
-import type { ExecutionOperation, ExecutionRequest } from "../../types";
+import type { ExecutionOperation, SandboxExecutionRequest } from "../../types";
 
 const BACKEND_ID = "linux-bwrap-landlock-seccomp";
 const BACKEND_VERSION = "1.1.0";
@@ -165,7 +165,7 @@ export function createLinuxDirectBackend(options: LinuxBackendOptions): DirectBa
       probed = { bubblewrap, capabilities: result.capabilities };
       return result;
     },
-    async prepare(request: ExecutionRequest, egress?: EgressGrantRef, signal?: AbortSignal): Promise<NativeLaunchPlan | DirectBackendUnavailable> {
+    async prepare(request: SandboxExecutionRequest, egress?: EgressGrantRef, signal?: AbortSignal): Promise<NativeLaunchPlan | DirectBackendUnavailable> {
 
 
       const nativePath = options.runtime.files.linuxLauncher;

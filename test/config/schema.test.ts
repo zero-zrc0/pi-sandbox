@@ -4,7 +4,6 @@ import { z } from "zod";
 import {
   APPROVAL_CHAIN_JSON_SCHEMA_ID,
   APPROVAL_CHAIN_JSON_SCHEMA_TITLE,
-  LEGACY_CONFIG_SOURCES,
   MAX_NODE_ID_LENGTH,
   PERMISSION_MODES,
   approvalChainConfigSchema,
@@ -54,29 +53,15 @@ describe("runtime configuration schema", () => {
   it("accepts every optional runtime field", () => {
     const config = {
       $schema: "https://example.test/config.schema.json",
-      debugLog: true,
-      permissionReviewLog: false,
-      yoloMode: true,
-      doublePressToConfirm: true,
-      forwardingTimeoutMs: 3000,
-      promptTimeoutMs: 60000,
-      promptMaxRows: 12,
-      promptFieldMaxWidth: 80,
-      reviewLogFieldMaxWidth: 120,
-      toolInputPreviewMaxLength: 200,
-      toolTextSummaryMaxLength: 80,
-      promptNotifications: ["bell", "osc9", "osc777"],
       piInfrastructureReadPaths: ["~/.pi/cache"],
-      authorizerChain: ["builtin/rules", "model"],
-      permission: { bash: { "git status": "allow" }, path_write: "ask" },
+      policy: { bash: { "git status": "allow" }, write: "ask", shell: { rules: [] } },
       shellTools: { shell: { commandArgument: "command", workdirArgument: "cwd" } },
       commandEffects: { tool: { effects: "write" } },
-      permissionDialogKeys: { approve: "y" },
     };
     expect(runtimeConfigSchema.safeParse(config).success).toBe(true);
   });
 
-  it("rejects unknown runtime fields and a legacy selector outside the runtime table", () => {
+  it("rejects unknown runtime fields", () => {
     expect(parseRuntimeConfig({ unknownField: true })).toEqual({
       ok: false,
       issues: [{ path: "unknownField", code: "unknown-key", message: 'unexpected field: unknownField' }],
@@ -86,26 +71,26 @@ describe("runtime configuration schema", () => {
 
   it("rejects malformed runtime field shapes", () => {
     const invalid = [
-      { debugLog: "yes" },
-      { forwardingTimeoutMs: 0 },
-      { promptMaxRows: 1.5 },
-      { toolInputPreviewMaxLength: -1 },
-      { promptNotifications: ["ding"] },
-      { promptNotifications: "bell" },
       { piInfrastructureReadPaths: [""] },
       { piInfrastructureReadPaths: [1] },
-      { authorizerChain: [""] },
-      { permision: {} },
+      { policy: { bash: 1 } },
+      { policy: { path_reed: "allow" } },
       { shellTools: { shell: { commandArgument: "" } } },
       { shellTools: { shell: { commandArgument: "command", extra: 1 } } },
       { commandEffects: { "a/b": { effects: "read" } } },
-      { permission: { "": "allow" } },
+      { policy: { "": "allow" } },
     ];
     for (const value of invalid) expect(rejects(value, runtimeConfigSchema)).toBe(true);
   });
 
-  it("keeps the deprecated preview caps accepted", () => {
-    expect(runtimeConfigSchema.safeParse({ toolInputPreviewMaxLength: 100, toolTextSummaryMaxLength: 40 }).success).toBe(true);
+  it("rejects configuration fields with no runtime reader", () => {
+    for (const key of [
+      "debugLog", "permissionReviewLog", "doublePressToConfirm", "forwardingTimeoutMs",
+      "promptTimeoutMs", "promptMaxRows", "promptFieldMaxWidth", "reviewLogFieldMaxWidth",
+      "toolInputPreviewMaxLength", "toolTextSummaryMaxLength", "promptNotifications", "permissionDialogKeys",
+    ]) {
+      expect(runtimeConfigSchema.safeParse({ [key]: true }).success, key).toBe(false);
+    }
   });
 });
 
@@ -114,8 +99,7 @@ describe("formal approval-chain defaults", () => {
     expect(approvalChainConfigSchema.parse(minimalChain)).toEqual({
       mode: "default",
       approver: { timeoutMs: 15000, decisionContextAcquisition: "llm" },
-      toolBindings: [],
-      toolRules: [],
+      sandboxTools: [],
       learning: { enabled: false },
       execution: {},
       experimental: { sandboxEnabled: false },
@@ -137,8 +121,8 @@ describe("formal approval-chain defaults", () => {
     }
   });
 
-  it("rejects the removed legacy selectors", () => {
-    for (const value of [{ yoloMode: true }, { authorizerChain: ["model"] }, { strategy: "model" }]) {
+  it("treats retired selector names as plain unknown keys", () => {
+    for (const value of [{ retiredBooleanSelector: true }, { retiredListSelector: ["model"] }, { strategy: "model" }]) {
       expect(rejects(value)).toBe(true);
       const result = approvalChainConfigSchema.safeParse(value);
       expect(result.success).toBe(false);
@@ -147,14 +131,69 @@ describe("formal approval-chain defaults", () => {
     }
   });
 
-  it("still accepts the deprecated preview caps after merge", () => {
-    expect(parseApprovalChainConfig({ toolInputPreviewMaxLength: 10, toolTextSummaryMaxLength: 10 }).ok).toBe(true);
+  it("rejects the retired permission blocks and unused runtime fields", () => {
+    for (const key of ["permission", "shellPolicy", "toolRules", "promptTimeoutMs", "debugLog"]) {
+      expect(parseApprovalChainConfig({ [key]: {} }).ok, key).toBe(false);
+    }
   });
 
-  it.each([true, false])("ignores the removed MCP sandbox setting when loading legacy configuration (%s)", mcpSandbox => {
-    const result = parseApprovalChainConfig({ experimental: { mcpSandbox } });
+  it("accepts the url form of a custom Decision judge and rejects the retired baseUrl alias", () => {
+    const current = { approver: { judge: { type: "custom", model: "judge", url: "https://example.test/decisions", apiKey: "key" } } };
+    const result = parseApprovalChainConfig(current);
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.config.experimental).toEqual({ sandboxEnabled: false });
+    if (result.ok) expect(result.config.approver.judge).toMatchObject(current.approver.judge);
+    expect(parseApprovalChainConfig({
+      approver: { judge: { type: "custom", model: "judge", baseUrl: "https://example.test/decisions" } },
+    }).ok).toBe(false);
+  });
+});
+
+describe("unified policy configuration", () => {
+  it("accepts path, tool, shell and direction sugar under policy", () => {
+    const result = parseApprovalChainConfig({
+      policy: {
+        read: { "/tmp/*": "deny" },
+        write: "allow",
+        path: "ask",
+        path_read: { "/etc/*": "deny" },
+        tool: "ask",
+        mcp: "deny",
+        bash: "allow",
+        shell: { rules: [] },
+      },
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects removed top-level fields and the unreachable skill surface", () => {
+    for (const key of [
+      "permission",
+      "shellPolicy",
+      "toolRules",
+      "promptTimeoutMs",
+      "permissionDialogKeys",
+      "debugLog",
+      "permissionReviewLog",
+      "doublePressToConfirm",
+      "forwardingTimeoutMs",
+      "promptMaxRows",
+      "promptFieldMaxWidth",
+      "reviewLogFieldMaxWidth",
+      "promptNotifications",
+      "toolInputPreviewMaxLength",
+      "toolTextSummaryMaxLength",
+    ]) {
+      expect(parseApprovalChainConfig({ [key]: {} }).ok, key).toBe(false);
+    }
+    expect(parseApprovalChainConfig({ policy: { skill: "deny" } }).ok).toBe(false);
+  });
+
+  it("accepts hidden sandbox tool declarations without publishing the key", () => {
+    const declaration = { name: "fixture_tool", path: "./tools/fixture.mjs", description: "fixture" };
+    const parsed = parseApprovalChainConfig({ sandboxTools: [declaration] });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.config.sandboxTools).toEqual([declaration]);
+    expect(keyOf(keyOf(buildApprovalChainJsonSchema(), "properties"), "sandboxTools")).toBeUndefined();
   });
 });
 
@@ -226,36 +265,12 @@ describe("approval-chain sections", () => {
   it("keeps the runtime fields the formal model retains", () => {
     const config = {
       $schema: "./config.schema.json",
-      debugLog: true,
-      permissionReviewLog: true,
-      doublePressToConfirm: false,
-      forwardingTimeoutMs: 1000,
-      promptTimeoutMs: 2000,
-      promptMaxRows: 8,
-      promptFieldMaxWidth: 40,
-      reviewLogFieldMaxWidth: 160,
-      promptNotifications: ["bell"],
       piInfrastructureReadPaths: ["~/.pi/cache"],
-      permission: { bash: "ask" },
+      policy: { bash: "ask", shell: { rules: [] } },
       shellTools: { shell: { commandArgument: "command" } },
       commandEffects: { tool: { effects: ["read", "write"], unlessOption: ["--dry-run"] } },
     };
     expect(parseApprovalChainConfig(config).ok).toBe(true);
-  });
-
-  it("treats dialog keys as a display preference, never as a permission failure", () => {
-    for (const permissionDialogKeys of [
-      { approve: "A" },
-      { approve: "j" },
-      { approve: "+" },
-      { approve: "yy" },
-      { unknownAction: "x" },
-    ]) {
-      expect(parseApprovalChainConfig({ permissionDialogKeys }).ok).toBe(true);
-    }
-    // A wrongly typed value is a schema violation, not an unbindable character.
-    expect(parseApprovalChainConfig({ permissionDialogKeys: { approve: 1 } }).ok).toBe(false);
-    expect(parseApprovalChainConfig({ permissionDialogKeys: [] }).ok).toBe(false);
   });
 
   it("rejects malformed command effects and shell tools in the formal model", () => {
@@ -268,12 +283,8 @@ describe("approval-chain sections", () => {
     const config = {
       mode: "auto-review",
       approver: { provider: "anthropic", model: "claude", surfaces: ["bash"], instructions: "be careful" },
-      toolBindings: [{
-        tool: "read_file",
-        profile: "file-reader",
-        locations: [{ pointer: "/path", access: "read" }],
-        origin: "builtin",
-      }],
+      policy: { tool: "allow", mcp: "ask", shell: { rules: [] } },
+      sandboxTools: [{ name: "read_file", path: "./read-file.mjs" }],
       learning: { enabled: true },
       execution: { network: { mode: "none" } },
       experimental: { sandboxEnabled: false },
@@ -286,38 +297,21 @@ describe("approval-chain sections", () => {
   it("rejects invalid sections instead of repairing them", () => {
     const invalid = [
       { approver: { provider: "only-provider" } },
-      { toolBindings: [{ tool: "x" }] },
+      { toolRules: [] },
+      { sandboxTools: [{ name: "wild*", path: "./tool.mjs" }] },
       { learning: { enabled: "true" } },
       { learning: { enabled: true, extra: 1 } },
       { learning: [] },
       { execution: { sources: [] } },
       { execution: { network: { mode: "allowlist", allow: [] } } },
       { execution: { unknown: true } },
-      { experimental: { mcpSandbox: "yes" } },
+      { experimental: { sandboxEnabled: "yes" } },
       { experimental: { unknown: true } },
       { approval: { nodes: [] } },
       { approval: { nodes: {}, extra: 1 } },
       { approval: [] },
     ];
     for (const value of invalid) expect(rejects(value)).toBe(true);
-  });
-
-  it("validates migration markers against version 1 and the legacy source categories", () => {
-    expect(LEGACY_CONFIG_SOURCES).toEqual([
-      "legacy-global-policy", "legacy-project-policy", "legacy-extension-config",
-    ]);
-    for (const from of LEGACY_CONFIG_SOURCES) {
-      expect(parseApprovalChainConfig({ migration: { version: 1, from } }).ok).toBe(true);
-    }
-    for (const migration of [
-      { version: 2, from: "legacy-global-policy" },
-      { version: 1, from: "npm-script" },
-      { version: 1 },
-      { from: "legacy-global-policy" },
-      { version: 1, from: "legacy-global-policy", extra: true },
-    ]) {
-      expect(parseApprovalChainConfig({ migration }).ok).toBe(false);
-    }
   });
 
   it("does not treat frontmatter-shaped permission text as authorization", () => {
@@ -339,41 +333,25 @@ describe("approval-chain JSON schema", () => {
   it("declares exactly the spec's fields in declaration order", () => {
     expect(Object.keys(keyOf(schema, "properties"))).toEqual([
       "$schema",
-      "debugLog",
-      "permissionReviewLog",
-      "doublePressToConfirm",
-      "forwardingTimeoutMs",
-      "promptTimeoutMs",
-      "promptMaxRows",
-      "promptFieldMaxWidth",
-      "reviewLogFieldMaxWidth",
-      "toolInputPreviewMaxLength",
-      "toolTextSummaryMaxLength",
-      "promptNotifications",
       "piInfrastructureReadPaths",
-      "permission",
+      "policy",
       "shellTools",
       "commandEffects",
-      "permissionDialogKeys",
       "mode",
       "approver",
-      "toolBindings",
-      "toolRules",
       "learning",
       "execution",
       "experimental",
       "approval",
-      "shellPolicy",
-      "migration",
     ]);
+    expect(JSON.stringify(schema)).not.toContain("sandboxTools");
+    expect(JSON.stringify(schema)).not.toContain("toolRules");
     expect(schema.required).toBeUndefined();
   });
 
   it("matches the runtime defaults", () => {
     const properties = keyOf(schema, "properties");
     expect(keyOf(properties, "mode").default).toBe("default");
-    expect(keyOf(properties, "toolBindings").default).toEqual([]);
-    expect(keyOf(properties, "toolRules").default).toEqual([]);
     expect(keyOf(properties, "learning").default).toEqual({});
     expect(keyOf(properties, "execution").default).toEqual({});
     expect(keyOf(properties, "approval").default).toEqual({});
@@ -402,28 +380,27 @@ describe("approval-chain JSON schema", () => {
   });
 
   it("leaves the permission surface rule to the runtime direction check", () => {
-    const permission = keyOf(keyOf(schema, "properties"), "permission");
-    expect(permission.propertyNames).toEqual({ type: "string", minLength: 1 });
-    expect(keyOf(permission, "propertyNames").enum).toBeUndefined();
-    expect(keyOf(permission, "propertyNames").pattern).toBeUndefined();
+    const policy = keyOf(keyOf(schema, "properties"), "policy");
+    expect(policy.type).toBe("object");
     expect(approvalChainConfigSchema.safeParse({
-      permission: {
+      policy: {
         "*": "ask",
         path: "ask",
         path_read: "allow",
         path_write: "deny",
+        read: "allow",
+        write: "deny",
         external_directory: "ask",
         external_directory_read: "allow",
         external_directory_write: "deny",
         bash: "ask",
+        tool: "ask",
         mcp: "allow",
-        skill: "deny",
-        read: "allow",
         custom_tool: { "*": "ask" },
       },
     }).success).toBe(true);
-    expect(approvalChainConfigSchema.safeParse({ permission: { path_reed: "allow" } }).success).toBe(false);
-    expect(approvalChainConfigSchema.safeParse({ permission: { external_directory_reed: "allow" } }).success).toBe(false);
+    expect(approvalChainConfigSchema.safeParse({ policy: { path_reed: "allow" } }).success).toBe(false);
+    expect(approvalChainConfigSchema.safeParse({ policy: { external_directory_reed: "allow" } }).success).toBe(false);
   });
 
   it("is deterministic and matches the committed artifact", () => {

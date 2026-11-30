@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mergeShellPolicies } from "#approve-core/policy/shell-policy/merge";
 import { shellPolicySchema } from "#config/shell-policy-schema";
 
-const policy = (value: Record<string, unknown>) => shellPolicySchema.parse({ version: 1, ...value });
+const policy = (value: Record<string, unknown>) => shellPolicySchema.parse(value);
 
 describe("mergeShellPolicies", () => {
   it("retains global rules and appends unique project rules", () => {

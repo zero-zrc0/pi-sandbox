@@ -13,6 +13,7 @@
 import type { ApprovalContext } from "../facts";
 import type { Handler } from "../run";
 import type { AskTarget, Decision, HandlerResult } from "../verdict";
+import type { Reason } from "../../contracts";
 
 export const SHELL_POLICY_RESTRICTION_PRIORITY = 25;
 export const SHELL_POLICY_GRANT_PRIORITY = 26;
@@ -22,8 +23,9 @@ export const MODE_OVERRIDE_PRIORITY = 5;
 
 export interface UnitOpinion {
   readonly decision: Decision;
-  readonly reason: string;
+  readonly reason?: Reason;
   readonly askFor?: AskTarget;
+  readonly unmatched?: boolean;
 }
 
 const EVERY_UNIT = "*";
@@ -36,11 +38,11 @@ function opinionFor(
 }
 
 function resultOf(opinion: UnitOpinion, action: Decision): HandlerResult {
-  return {
-    action,
-    reason: opinion.reason,
-    ...(action === "ask" && opinion.askFor !== undefined ? { askFor: opinion.askFor } : {}),
-  };
+  if (action === "allow") return { action };
+  const reason = opinion.reason ?? { code: "UNKNOWN_DENIED" as const };
+  return action === "ask"
+    ? { action, reason, ...(opinion.askFor === undefined ? {} : { askFor: opinion.askFor }) }
+    : { action, reason };
 }
 
 interface OpinionHandlerOptions {
@@ -97,12 +99,11 @@ export function createModeOverrideHandler(options: {
     evaluate: (context: ApprovalContext): HandlerResult => {
       const override = opinionFor(options.overrides, context);
       if (override === undefined) return { action: "pass" };
+      if (override.decision === "allow") return { action: "allow" };
       return {
         action: override.decision,
-        reason: override.reason,
-        ...(override.decision === "ask" && override.askFor !== undefined
-          ? { askFor: override.askFor }
-          : {}),
+        reason: override.reason ?? { code: "UNKNOWN_DENIED" },
+        ...(override.decision === "ask" && override.askFor !== undefined ? { askFor: override.askFor } : {}),
       };
     },
   });

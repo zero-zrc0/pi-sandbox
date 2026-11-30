@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ExecutionController, type EgressProvider } from "#sandbox/lifecycle";
-import type { ExecutionRequest, NetworkScope } from "#sandbox/types";
+import type { SandboxExecutionRequest, NetworkScope } from "#sandbox/types";
 import type { DirectBackendDriver } from "#sandbox/backend/direct";
 import {
   compileTestRequest,
@@ -45,7 +45,7 @@ function shellRequest(
     readonly sessionId?: string;
     readonly network?: NetworkScope;
   } = {},
-): ExecutionRequest {
+): SandboxExecutionRequest {
   const invocation = makeInvocation({
     cwd: workspace,
     toolName: "bash",
@@ -142,7 +142,7 @@ describe("direct backend lifecycle", () => {
       workspace: testLayout.workspace,
       environment: runtimeEnvironment(),
     });
-    const forge = JSON.parse(JSON.stringify(request)) as ExecutionRequest;
+    const forge = JSON.parse(JSON.stringify(request)) as SandboxExecutionRequest;
     const running = controller.execute({ request: forge });
     await entered;
     (forge.start.operation as { path: string; content: string }).path = tampered;
@@ -158,7 +158,7 @@ describe("direct backend lifecycle", () => {
   it("rejects accessors without invoking them", async () => {
     const testLayout = layout();
     const controller = controllerFor(testLayout);
-    const request = JSON.parse(JSON.stringify(shellRequest(testLayout.workspace))) as ExecutionRequest;
+    const request = JSON.parse(JSON.stringify(shellRequest(testLayout.workspace))) as SandboxExecutionRequest;
     let touched = 0;
     Object.defineProperty(request.start.operation, "command", {
       get() { touched += 1; return "echo forbidden"; },

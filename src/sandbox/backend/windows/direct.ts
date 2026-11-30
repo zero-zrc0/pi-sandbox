@@ -8,7 +8,7 @@ import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable,
 import { isPathWithin } from "../../path";
 import type { ResolvedRuntimeFiles } from "../../runtime-store";
 
-import { MAX_NATIVE_REQUEST_BYTES, type ExecutionFilesystemRule, type ExecutionRequest } from "../../types";
+import { MAX_NATIVE_REQUEST_BYTES, type ExecutionFilesystemRule, type SandboxExecutionRequest } from "../../types";
 
 const BACKEND_ID = "windows-mxc";
 const BACKEND_VERSION = "1.0.0";
@@ -115,7 +115,7 @@ function validatePathIdentity(path: string): string {
   }
 }
 
-function preparePlanRules(request: ExecutionRequest): ExecutionRequest["plan"] | DirectBackendUnavailable {
+function preparePlanRules(request: SandboxExecutionRequest): SandboxExecutionRequest["plan"] | DirectBackendUnavailable {
   const plan = request.plan;
   if (plan.version !== 3 || plan.metadataRead !== "none" || plan.filesystem.some(rule =>
     !["read", "write", "deny-write", "deny-access"].includes(rule.access) ||
@@ -126,7 +126,7 @@ function preparePlanRules(request: ExecutionRequest): ExecutionRequest["plan"] |
 }
 
 function prepareRequest(
-  request: ExecutionRequest,
+  request: SandboxExecutionRequest,
   egress: EgressGrantRef | undefined,
   options: WindowsBackendOptions,
   runtime: { readonly executable: string; readonly mxcManifest: string },
@@ -134,7 +134,7 @@ function prepareRequest(
   const start = request.start;
   const checkedPlan = preparePlanRules(request);
   if ("ok" in checkedPlan) return checkedPlan;
-  let plan: ExecutionRequest["plan"] = checkedPlan;
+  let plan: SandboxExecutionRequest["plan"] = checkedPlan;
   const proxyPort = plan.network.kind === "destinations" && egress?.proxyHost === "127.0.0.1" &&
     Number.isInteger(egress.proxyPort) && egress.proxyPort > 0 && egress.proxyPort <= 65_535
     ? egress.proxyPort

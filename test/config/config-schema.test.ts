@@ -259,7 +259,7 @@ describe("permission configuration", () => {
   it("accepts every named surface and rejects misspelled directions", () => {
     expect(NAMED_PERMISSION_SURFACES).toEqual([
       "*", "path", "path_read", "path_write", "external_directory",
-      "external_directory_read", "external_directory_write", "bash", "mcp", "skill",
+      "external_directory_read", "external_directory_write", "read", "write", "tool", "bash", "mcp",
     ]);
     expect(DIRECTIONAL_PERMISSION_SURFACE_NAMES).toEqual([
       "path_read", "path_write", "external_directory_read", "external_directory_write",
@@ -268,6 +268,7 @@ describe("permission configuration", () => {
       expect(accept(permissionConfigSchema, { [surface]: "ask" })).toBe(true);
     }
     expect(accept(permissionConfigSchema, { read: "allow", write: "deny" })).toBe(true);
+    expect(accept(permissionConfigSchema, { skill: "deny" })).toBe(false);
     for (const surface of ["path_reed", "path_writee", "external_directory_reed", "path_", "external_directory_x"]) {
       expect(accept(permissionConfigSchema, { [surface]: "allow" })).toBe(false);
     }

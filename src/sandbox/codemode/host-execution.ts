@@ -14,7 +14,6 @@ import { parseCodemodeSource } from "@earendil-works/pi-codemode";
 import { renderToolSample, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
 import { CODEMODE_RUNTIME_LIMITS } from "./limits";
 import { createCodemodeModelGlobals, type CodemodeModelCallOptions } from "./model-bridge";
-import { runWithApprovedCodemode } from "./approval-scope";
 import { Bm25Ranker, createToolSearchDocument } from "./tool-search";
 import type { SensitivePath } from "../sensitive-paths";
 import {
@@ -473,8 +472,7 @@ export function createCodemodeHostToolExecutor(
       concurrentNestedCalls += 1;
       const callStartedAt = performance.now();
       try {
-        const outcome = await runWithApprovedCodemode(sessionId, isCurrent, () =>
-          context.executeTool(toolName, args, { signal: callSignal }));
+        const outcome = await context.executeTool(toolName, args, { signal: callSignal });
         record.id = outcome.toolCall.id;
         record.durationMs = performance.now() - callStartedAt;
         if (outcome.result.usage) record.cost = outcome.result.usage.cost.total;

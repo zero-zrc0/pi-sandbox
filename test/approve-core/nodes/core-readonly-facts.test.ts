@@ -116,7 +116,7 @@ describe("core read-only Bash facts", () => {
   it("denies a host-control command instead of asking", async () => {
     const summary = await runChain("sudo ls");
     expect(summary.decision).toBe("deny");
-    expect(summary.reasons[0].reason).toContain("risk:host-control");
+    expect(summary.reasons[0].reason).toMatchObject({ code: "DANGER_DENIED" });
   });
 
   it("escalates a redirect outside the workspace", async () => {

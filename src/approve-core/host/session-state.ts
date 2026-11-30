@@ -1,0 +1,117 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { StepCapture } from "#approve-core/contracts";
+import type {
+  ReviewerContextStore,
+  ReviewerLearningLifecycle,
+  ReviewerMode,
+  ReviewerSessionFacts,
+  ReviewerSessionMemory,
+  ReviewCaptureResult,
+} from "#approve-core/context";
+import type { NodeBinding, SessionReviewPort } from "#approve-core/runtime";
+import type { AskSessionMemory } from "#approve-core/policy/ask-session-memory";
+import type { SessionCommandGrants } from "#approve-core/policy/session-command-grants";
+import type { HumanPromptTarget } from "./human-approval";
+import type { ModeReminder } from "./mode-reminder";
+import type { StepHandle, StepRunner, StepRunnerLearningPort } from "./step-runner";
+
+export type PermissionMode = ReviewerMode;
+
+export interface PermissionPublication {
+  readonly generation: number;
+  readonly nodes: readonly NodeBinding[];
+  readonly mode: PermissionMode;
+  readonly rulesRevision: number;
+  readonly intentRevision: number;
+  readonly learningEnabled: boolean;
+  commit?(): boolean;
+  dispose(): void | Promise<void>;
+}
+
+export interface HostSessionState {
+  readonly sessionId: string;
+  readonly generation: number;
+  readonly publication: "ready" | "unavailable";
+  readonly activeSteps: number;
+  readonly pendingCalls: number;
+  readonly settledCalls: number;
+  readonly mode: PermissionMode | undefined;
+}
+
+export interface HostState {
+  readonly sessions: readonly HostSessionState[];
+}
+
+export interface PreparedStep {
+  readonly stepKey: string;
+  readonly captureDigest: string;
+  readonly capture: StepCapture;
+  readonly generation: number;
+  readonly publication: PermissionPublication;
+  readonly handle: StepHandle;
+  readonly calls: readonly string[];
+}
+
+export type PreparationResult =
+  | { readonly kind: "prepared"; readonly value: PreparedStep }
+  | { readonly kind: "settled" }
+  | { readonly kind: "failed"; readonly reason: string };
+
+export interface PreparingStep {
+  readonly stepKey: string;
+  readonly captureDigest: string;
+  readonly capture: StepCapture;
+  readonly generation: number;
+  readonly invalidationRevision: number;
+  readonly owner: string;
+  readonly mode: PermissionMode;
+  readonly publication: PermissionPublication;
+  readonly captured: Extract<ReviewCaptureResult, { readonly ok: true }>;
+  readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
+  readonly sessionReviews?: SessionReviewPort;
+  readonly controller: AbortController;
+  readonly promise: Promise<PreparationResult>;
+  cancel(reason: string): void;
+}
+
+export interface PinnedPublication {
+  readonly publication: PermissionPublication;
+  readonly generation: number;
+  readonly owner: string;
+  readonly mode: PermissionMode;
+  readonly sessionFacts: ReviewerSessionFacts;
+}
+
+export interface HostSession {
+  readonly id: string;
+  readonly memory: ReviewerSessionMemory;
+  readonly askDecisions: AskSessionMemory;
+  readonly commandGrants: SessionCommandGrants;
+  readonly context: ReviewerContextStore;
+  readonly learning: {
+    readonly model?: ReviewerLearningLifecycle;
+    readonly stepRunner?: StepRunnerLearningPort;
+    dispose(): void;
+  };
+  readonly runner: StepRunner;
+  readonly reminder: ModeReminder;
+  publication: PermissionPublication | undefined;
+  modeOverride: PermissionMode | undefined;
+  generation: number;
+  invalidationRevision: number;
+  currentRefs: number;
+  reload: Promise<unknown>;
+  readonly retired: Map<number, { publication: PermissionPublication; refs: number }>;
+  readonly prepared: Map<string, PreparedStep>;
+  readonly preparing: Map<string, PreparingStep>;
+  readonly preparedByCall: Map<string, PreparedStep>;
+  readonly reviewPaths: Map<string, HumanPromptTarget>;
+  readonly handledToolCallIds: Set<string>;
+  readonly pinned: Map<string, PinnedPublication>;
+  ctx: ExtensionContext | undefined;
+  disposed: boolean;
+}
+
+export function effectiveMode(session: HostSession): PermissionMode | undefined {
+  return session.modeOverride ?? session.publication?.mode;
+}

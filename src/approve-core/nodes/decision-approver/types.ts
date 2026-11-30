@@ -37,7 +37,19 @@ export interface DecisionClassifierEvent {
   readonly outcome: "sent" | "failed";
 }
 
-export type DecisionNodeEvent = DecisionClassifierEvent;
+export interface DecisionVerdictEvent {
+  readonly kind: "decision-verdict";
+  readonly nodeId: "builtin/decision-approver";
+  readonly owner: string;
+  readonly stepKey: string;
+  readonly toolCallId: string;
+  readonly modelVerdict: "approve" | "deny" | "defer";
+  readonly confidence: number;
+  readonly verdict: "approve" | "deny" | "defer";
+  readonly deferReason?: "model-verdict" | "low-confidence";
+}
+
+export type DecisionNodeEvent = DecisionClassifierEvent | DecisionVerdictEvent;
 
 /**
  * How the node acquires reviewer context. Experimental and subject to change.

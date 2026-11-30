@@ -81,11 +81,11 @@ describe("pattern merging", () => {
 
   it("keeps surfaces that a higher scope does not mention", () => {
     const result = mergeScopePermissions({
-      global: { permission: { bash: "allow", skill: { deploy: "deny" } } },
+      global: { permission: { bash: "allow", tool: { deploy: "deny" } } },
       project: { permission: { bash: "ask" } },
     });
-    expect(entries(result, "skill")).toEqual([["deploy", "deny"]]);
-    expect(originOf(result, "skill", "deploy")).toBe("global");
+    expect(entries(result, "tool")).toEqual([["deploy", "deny"]]);
+    expect(originOf(result, "tool", "deploy")).toBe("global");
   });
 });
 

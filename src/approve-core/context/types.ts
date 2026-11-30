@@ -1,4 +1,5 @@
-import type { ExecutionRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../../elevation";
+import type { Reason } from "../reasons";
 /**
  * Reviewer context domain vocabulary (specs/reviewer-context.md).
  *
@@ -237,13 +238,13 @@ export interface ChainCallHistoryRecord {
   readonly priority: number | null;
   readonly decision: ChainCallDecision;
   readonly askFor?: ChainAskTarget;
-  readonly reason: string;
+  readonly reason?: string | Reason;
 }
 
 export interface ChainCallUnit {
   readonly unitId: string;
   readonly decision: ChainCallDecision;
-  readonly reason: string;
+  readonly reason?: string | Reason;
   readonly source: string;
   readonly history: readonly ChainCallHistoryRecord[];
 }
@@ -258,11 +259,21 @@ export interface ChainCallMaterial {
   readonly toolName: string;
   readonly arguments: Readonly<Record<string, unknown>>;
   readonly argumentsDigest: string;
-  readonly hostExecutionRequest?: ExecutionRequest;
+  readonly hostExecutionRequest?: ToolElevationRequest;
+  readonly shellTargetReview?: ShellTargetReview;
   readonly askFor: ChainAskTarget;
   readonly digest: string;
   readonly units: readonly ChainCallUnit[];
   readonly pendingUnitIds: readonly string[];
+}
+
+export interface ShellTargetReview {
+  readonly targets: readonly {
+    readonly requestedPath: string;
+    readonly actualPath?: string;
+    readonly effect: "read" | "write" | "delete" | "unknown";
+  }[];
+  readonly unknown: boolean;
 }
 
 // ---------------------------------------------------------------------------

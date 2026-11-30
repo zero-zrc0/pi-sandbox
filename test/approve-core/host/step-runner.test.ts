@@ -201,7 +201,7 @@ function chainOk(
   state: StepState,
   results: readonly FinalCallResult[],
   pendingToolCallIds: readonly string[] = [],
-  status: "completed" | "needs-human" | "cancelled" | "deadline" = "completed",
+  status: "completed" | "pending" | "cancelled" | "deadline" = "completed",
 ): RunStepChainResult {
   return {
     ok: true,
@@ -436,7 +436,7 @@ describe("createStepRunner: limits and first chain run", () => {
 
   it("forwards an explicit deadline and the human approver to the chain run", () => {
     const { runner, chain } = makeRunner();
-    const human: HumanApprover = () => ({ decision: "approve", reason: "ok" });
+    const human: HumanApprover = () => ({ decision: "approve" });
 
     beginOk(runner, { deadlineAt: CLOCK_START + 1_234, human });
 
@@ -656,7 +656,7 @@ describe("createStepRunner: published chain results", () => {
         makeState(["call-1", "call-2"]),
         [first],
         ["call-2"],
-        "needs-human",
+        "pending",
       );
     });
     const { runner } = makeRunner({ chain });
@@ -685,7 +685,7 @@ describe("createStepRunner: published chain results", () => {
     const [secondOutcome] = await Promise.all([handle.join("call-2"), handle.done]);
     expect(secondOutcome).toEqual({
       decision: "blocked",
-      reason: "needs-human",
+      reason: "approval-unavailable",
     });
   });
 
@@ -758,11 +758,11 @@ describe("createStepRunner: blocked endings", () => {
     expect(await handle.done).toEqual([{ decision: "blocked", reason: "chain-failed" }]);
   });
 
-  it("keeps published results and blocks the rest for cancelled, deadline and needs-human endings", async () => {
+  it("keeps published results and blocks the rest for cancelled, deadline and pending endings", async () => {
     for (const [status, expectedReason] of [
       ["cancelled", "chain-cancelled"],
       ["deadline", "chain-deadline"],
-      ["needs-human", "needs-human"],
+      ["pending", "approval-unavailable"],
     ] as const) {
       const { runner, chain } = makeRunner();
       const toolCallIds = ["call-1", "call-2"];
@@ -944,7 +944,7 @@ describe("createStepRunner: audit envelope", () => {
     revisionBefore: 1,
     revisionAfter: 2,
     outcome: "fault",
-    reason: "rules:bash:deny command: rm -rf /tmp/x",
+    reason: { code: "RULE_DENIED", detail: "rules:bash:deny command: rm -rf /tmp/x" },
   };
   const startEntry: ChainNodeStartEntry = {
     kind: "node-start",
@@ -960,7 +960,7 @@ describe("createStepRunner: audit envelope", () => {
       nodeId: "builtin/rules",
       revision: 2,
       decision: "deny",
-      reason: "rules:bash:deny `git push --force`",
+      reason: { code: "RULE_DENIED", detail: "rules:bash:deny `git push --force`" },
     },
   ];
 
@@ -982,7 +982,7 @@ describe("createStepRunner: audit envelope", () => {
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
         captureDigest: "capture-digest-1",
-        entry: { ...nodeEntry, reason: "rules:bash:deny command: …" },
+        entry: { ...nodeEntry, reason: { code: "RULE_DENIED", detail: "rules:bash:deny command: …" } },
       },
       {
         kind: "node-start",
@@ -996,7 +996,7 @@ describe("createStepRunner: audit envelope", () => {
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
         captureDigest: "capture-digest-1",
-        changes: [{ ...unitChanges[0], reason: "rules:bash:deny …" }],
+        changes: [{ ...unitChanges[0], reason: { code: "RULE_DENIED", detail: "rules:bash:deny …" } }],
       },
     ]);
   });
@@ -1011,7 +1011,7 @@ describe("createStepRunner: audit envelope", () => {
         revisionBefore: 2,
         revisionAfter: 3,
         outcome: "noop",
-        reason: "mode:default:network-needs-approval",
+        reason: { code: "MODE_ELEVATION_DENIED", detail: "network-needs-approval" },
       });
       return new Promise<RunStepChainResult>(() => undefined);
     });
@@ -1022,7 +1022,7 @@ describe("createStepRunner: audit envelope", () => {
     expect(audit).toEqual([
       expect.objectContaining({
         kind: "node",
-        entry: expect.objectContaining({ reason: "mode:default:network-needs-approval" }),
+        entry: expect.objectContaining({ reason: { code: "MODE_ELEVATION_DENIED", detail: "network-needs-approval" } }),
       }),
     ]);
   });
@@ -1037,7 +1037,7 @@ describe("createStepRunner: audit envelope", () => {
         revisionBefore: 1,
         revisionAfter: 1,
         outcome: "fault",
-        reason: "structure:bash:2:rm -rf /tmp/secret",
+        reason: { code: "APPROVAL_ERROR", detail: "structure:bash:2:rm -rf /tmp/secret" },
       });
       return new Promise<RunStepChainResult>(() => undefined);
     });
@@ -1048,7 +1048,7 @@ describe("createStepRunner: audit envelope", () => {
     expect(audit).toEqual([
       expect.objectContaining({
         kind: "node",
-        entry: expect.objectContaining({ reason: "structure:bash:2:…" }),
+        entry: expect.objectContaining({ reason: { code: "APPROVAL_ERROR", detail: "structure:bash:2:…" } }),
       }),
     ]);
   });

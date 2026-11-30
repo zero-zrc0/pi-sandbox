@@ -3,8 +3,8 @@ import type { DecisionClassifierProfile } from "./model";
 
 /**
  * Issue a classifier request directly to a user-owned backend. The request
- * body mirrors the Pi classifier shape (`state` + `questions`); the response
- * is expected to carry `answers` in the same shape Pi's classifier returns.
+ * body contains the Pi classifier shape (`state` + `questions`) and, for
+ * newly added models, the model id. The response carries Pi-shaped `answers`.
  */
 export async function classifyCustomJudge(
   profile: Extract<DecisionClassifierProfile, { readonly kind: "custom" }>,
@@ -31,13 +31,13 @@ export async function classifyCustomJudge(
       options.signal && timeoutSignal
         ? AbortSignal.any([options.signal, timeoutSignal])
         : (options.signal ?? timeoutSignal);
-    const response = await fetchImpl(profile.baseUrl, {
+    const response = await fetchImpl(profile.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         ...(profile.apiKey === undefined ? {} : { authorization: `Bearer ${profile.apiKey}` }),
       },
-      body: JSON.stringify({ state: context.state, questions: context.questions }),
+      body: JSON.stringify({ ...(profile.sendModel ? { model: profile.modelId } : {}), state: context.state, questions: context.questions }),
       signal,
     });
     if (!response.ok) {

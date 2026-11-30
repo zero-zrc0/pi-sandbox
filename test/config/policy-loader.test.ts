@@ -62,7 +62,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
   temporaryRoots.push(root);
   const agentDir = join(root, "agent");
   const cwd = options.cwd ?? join(root, "project");
-  const basePaths = resolveConfigPaths({ agentDir, cwd, extensionRoot: join(root, "extension") });
+  const basePaths = resolveConfigPaths({ agentDir, cwd });
   const paths: ConfigPaths =
     options.projectAgentsDir === undefined
       ? basePaths
@@ -131,8 +131,8 @@ function createHarness(options: HarnessOptions = {}): Harness {
   };
 }
 
-function approvalConfig(permission: unknown, extra: Readonly<Record<string, unknown>> = {}): string {
-  return JSON.stringify({ permission, ...extra });
+function approvalConfig(policy: unknown, extra: Readonly<Record<string, unknown>> = {}): string {
+  return JSON.stringify({ policy, ...extra });
 }
 
 function mcpContent(names: readonly string[], key: "mcpServers" | "mcp-servers" = "mcpServers"): string {
@@ -296,7 +296,7 @@ describe("global scope", () => {
     const harness = createHarness();
     harness.write(
       harness.paths.globalConfigFile,
-      '// a comment\n{\n /* block */ "permission": {\n    "bash": "allow" // trailing\n  }\n}\n',
+      '// a comment\n{\n /* block */ "policy": {\n    "bash": "allow" // trailing\n  }\n}\n',
       100,
     );
 
@@ -330,7 +330,7 @@ describe("global scope", () => {
     const harness = createHarness();
     harness.write(
       harness.paths.globalConfigFile,
-      JSON.stringify({ permission: { bash: "maybe" }, unexpectedField: true }),
+      JSON.stringify({ policy: { bash: "maybe" }, unexpectedField: true }),
       100,
     );
 
@@ -412,7 +412,7 @@ describe("project scope", () => {
 
   it("marks a schema-invalid project file invalid", () => {
     const harness = createHarness();
-    harness.write(harness.paths.projectConfigFile, JSON.stringify({ permission: { bash: "sometimes" } }), 200);
+    harness.write(harness.paths.projectConfigFile, JSON.stringify({ policy: { bash: "sometimes" } }), 200);
 
     const view = harness.loader.load();
 
@@ -513,7 +513,6 @@ describe("agent scopes", () => {
 
     expect(harness.loader.load("planner").scopes.agent?.permission).toEqual({
       path_read: { "/tmp/**": "allow" },
-      skill: "ask",
     });
   });
 

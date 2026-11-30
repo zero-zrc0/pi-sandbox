@@ -32,17 +32,18 @@ import type { ChainNode, SessionReviewPort, StepContext } from "#approve-core/ru
 import type { PermissionMode } from "../../../contracts";
 import type { ShellPolicy } from "#config/shell-policy-schema";
 import type { ShellPolicyPathVariables } from "#approve-core/policy/shell-policy/evaluate";
-import type { ShellExecutionPermissions } from "#config/execution-source-schema";
+import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
 import type { Rule, RuleEvaluator } from "#approve-core/policy/rule";
 import type { PathFlavor } from "#approve-core/utils/path/path-flavor";
 import type { BashProgramProvider } from "#approve-core/nodes/analysis";
 import type { AssessmentResolver } from "#approve-core/nodes/assessment";
 import { deriveAccessFacts } from "#approve-core/nodes/mode";
-import { shellPolicyUnitDecisions, type BashProgramAnalysis } from "#approve-core/nodes/shell-policy";
+import { shellPolicyUnitDecisions, type BashProgramAnalysis, type ShellPolicyUnitOpinion } from "#approve-core/nodes/shell-policy";
 import { decideCall } from "#approve-core/chain/decide";
 import { createDefaultChainHandlers } from "#approve-core/chain/defaults";
 import { createFallbackHandler } from "#approve-core/chain/handlers/fallback";
 import { createModeBaseHandler } from "#approve-core/chain/handlers/mode-base";
+import { createEffectiveBaselineHandler } from "#approve-core/chain/handlers/effective-baseline";
 import {
   createModeOverrideHandler,
   createOpinionGrantHandler,
@@ -60,6 +61,7 @@ import type { Handler } from "#approve-core/chain/run";
 import { projectRuleFacts } from "#approve-core/chain/facts/rules";
 import { projectSensitiveFacts } from "#approve-core/chain/facts/sensitive";
 import { projectShellFacts } from "#approve-core/chain/facts/shell";
+import { isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
 
 export const DECISION_NODE_ID = "builtin/decision";
 
@@ -71,12 +73,13 @@ export interface DecisionNodeOptions {
   readonly evaluator?: RuleEvaluator;
   readonly flavor?: PathFlavor;
   readonly mcpTargets?: (call: CallState) => readonly string[];
+  readonly mcpDiscovery?: boolean;
   readonly resolveAssessment?: AssessmentResolver;
   readonly shellPolicy?: ShellPolicy;
   readonly shellPathVariables?: ShellPolicyPathVariables;
   readonly additionalLocalPaths?: readonly string[];
   readonly enabledShellNodes?: readonly string[];
-  readonly shellGrants?: ShellExecutionPermissions;
+  readonly executionFilesystem?: ExecutionFilesystemPermissions;
   readonly getBashProgram?: BashProgramProvider;
   readonly workspaceRoot?: string;
   readonly workspaceBulkDeleteAction?: "deny" | "ask";
@@ -108,10 +111,6 @@ export interface SandboxRunCapability {
   readonly planRevision: string;
   readonly sessionId: string;
   readonly workspaceRoot: string;
-}
-
-function clip(text: string, limit: number): string {
-  return text.length <= limit ? text : `${text.slice(0, limit - 3)}...`;
 }
 
 /**
@@ -195,19 +194,19 @@ async function evaluateUserNodes(
         if (previous === undefined || rank(decision.decision) > rank(previous.decision)) {
           byUnit.set(decision.unitId, {
             decision: decision.decision,
-            reason: decision.reason,
+            ...(decision.reason === undefined ? {} : { reason: decision.reason }),
             ...(decision.askFor === undefined ? {} : { askFor: decision.askFor }),
           });
         }
       }
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "threw";
+      const detail = error instanceof Error ? error.message : String(error);
       for (const call of context.state.calls) {
         const byUnit = new Map<string, UnitOpinion>();
         for (const unit of call.units) {
           byUnit.set(unit.unitId, {
             decision: "ask",
-            reason: `user-handler-fault:${link.node.id}:${reason}`,
+            reason: { code: "APPROVAL_ERROR", detail: `${link.node.id}: ${detail}` },
           });
         }
         byCall.set(call.toolCallId, byUnit);
@@ -244,6 +243,17 @@ async function decideOneCall(
   derived: DerivedContext,
   userOpinions: UserOpinions,
 ): Promise<{ readonly decisions: readonly UnitDecision[]; readonly reviews: readonly UnitReview[] }> {
+  if (options.mcpDiscovery === true && call.hostExecutionRequest === undefined &&
+    isMcpDiscoveryCall(call.toolName, call.arguments)) {
+    return {
+      decisions: call.units.map(({ unitId }) => ({
+        toolCallId: call.toolCallId,
+        unitId,
+        decision: "allow",
+      })),
+      reviews: [],
+    };
+  }
   const shell = await projectShellFacts({
     call,
     ...(context.bashPrograms?.[call.toolCallId] === undefined
@@ -266,7 +276,7 @@ async function decideOneCall(
       ...(options.enabledShellNodes === undefined
         ? {}
         : { enabledShellNodes: options.enabledShellNodes }),
-      ...(options.shellGrants === undefined ? {} : { shellGrants: options.shellGrants }),
+      ...(options.executionFilesystem === undefined ? {} : { executionFilesystem: options.executionFilesystem }),
       ...(options.workspaceBulkDeleteAction === undefined
         ? {}
         : { workspaceBulkDeleteAction: options.workspaceBulkDeleteAction }),
@@ -278,6 +288,7 @@ async function decideOneCall(
   const ruleFacts = await projectRuleFacts({
     call,
     context,
+    access: accessByUnit,
     options: {
       rules: options.rules,
       ...(options.evaluator === undefined ? {} : { evaluator: options.evaluator }),
@@ -309,10 +320,15 @@ async function decideOneCall(
     };
   });
 
+  const sessionReview = await sessionReviewForCall(call, options);
   const callFacts: ChainCallFacts = {
     toolCallId: call.toolCallId,
     toolName: call.toolName,
+    ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
     units,
+    ...(sessionReview?.effectiveBaseline === undefined
+      ? {}
+      : { effectiveBaseline: sessionReview.effectiveBaseline }),
     ...(call.hostExecutionRequest === undefined
       ? {}
       : { hostExecutionRequest: call.hostExecutionRequest }),
@@ -322,7 +338,6 @@ async function decideOneCall(
   const modeOverrides = modeOverrideOpinions(options.mode, units, policyOpinions, options);
   const channel: ChainChannel = call.hostExecutionRequest === undefined ? "normal" : "elevation";
   const assessment = await assessmentOpinions(call, context, options);
-  const sessionReview = await sessionReviewForCall(call, options);
   const sandboxHandler = await sandboxDefaultRunHandler(callFacts, call, context, options);
 
   const result = await decideCall(callFacts, {
@@ -343,31 +358,37 @@ async function decideOneCall(
   if (result.fault !== undefined) {
     // The runtime turns this into its step-level fault fallback, which is the
     // existing fail-closed behavior for a broken node.
-    throw new Error(`chain-fault:${result.fault.handlerId}:${result.fault.reason}`);
+    throw new Error(`${result.fault.handlerId}: ${result.fault.reason}`);
   }
 
   const decisions = result.units.map((unit) => {
     const verdict = unit.verdict;
     const decision = verdict.state === "none" || verdict.state === "unknown" ? "ask" : verdict.state;
-    return {
+    const identity = {
       toolCallId: call.toolCallId,
       unitId: unit.unitId,
-      decision,
       ...(decision === "ask" && verdict.askFor !== undefined
         ? { askFor: verdict.askFor }
         : {}),
-      reason: clip(verdict.reason.length > 0 ? verdict.reason : "chain:no-opinion", 2_000),
     };
+    return decision === "allow"
+      ? { ...identity, decision }
+      : {
+          ...identity,
+          decision,
+          reason: verdict.reason ?? { code: "UNKNOWN_DENIED", detail: "no handler supplied a denial reason" },
+        };
   });
-  const reviews = sessionReview === undefined || result.units.some((unit) => unit.verdict.state === "deny")
+  const reviewDecision = sessionReview?.decision;
+  const reviews = reviewDecision === undefined || result.units.some((unit) => unit.verdict.state === "deny")
     ? []
     : result.units.flatMap((unit): UnitReview[] => {
-        if (sessionReview.decision === "deny") {
+        if (reviewDecision === "deny") {
           return [{
             toolCallId: call.toolCallId,
             unitId: unit.unitId,
             decision: "deny",
-            reason: sessionReview.reason,
+            reason: sessionReview?.reason ?? { code: "HUMAN_DENIED" },
           }];
         }
         if (unit.verdict.state !== "ask" || unit.verdict.askFor === "escalate") return [];
@@ -375,7 +396,6 @@ async function decideOneCall(
           toolCallId: call.toolCallId,
           unitId: unit.unitId,
           decision: "approve",
-          reason: sessionReview.reason,
         }];
       });
   return { decisions, reviews };
@@ -393,7 +413,7 @@ async function legacyAccessByUnit(
     cwd: derived.cwd,
     platform: derived.platform,
     ...(options.getBashProgram === undefined ? {} : { getBashProgram: options.getBashProgram }),
-    ...(options.shellGrants === undefined ? {} : { shellGrants: options.shellGrants }),
+    ...(options.executionFilesystem === undefined ? {} : { executionFilesystem: options.executionFilesystem }),
     ...(options.additionalLocalPaths === undefined ? {} : { additionalLocalPaths: options.additionalLocalPaths }),
   });
   return new Map(call.units.map((unit) => [unit.unitId, facts]));
@@ -417,12 +437,16 @@ function shellPolicyOpinions(
       : { pathVariables: options.shellPathVariables }),
     platform,
   };
-  const merge = (decisions: readonly UnitDecision[]): void => {
+  const merge = (decisions: readonly ShellPolicyUnitOpinion[]): void => {
     for (const decision of decisions) {
       if (decision.decision === "escalate") continue;
       const previous = opinions.get(decision.unitId);
       if (previous === undefined || rank(decision.decision) > rank(previous.decision)) {
-        opinions.set(decision.unitId, { decision: decision.decision, reason: decision.reason });
+        opinions.set(decision.unitId, {
+          decision: decision.decision,
+          ...(decision.reason === undefined ? {} : { reason: decision.reason }),
+          ...(decision.unmatched ? { unmatched: true } : {}),
+        });
       }
     }
   };
@@ -471,12 +495,17 @@ function modeOverrideOpinions(
   for (const unit of units) {
     const uncertain = unit.access.some((fact) => fact.kind === "unknown");
     const policy = policyOpinions.get(unit.unitId);
-    const unmatched = policy === undefined || policy.reason.endsWith(":unmatched");
+    const unmatched = policy === undefined || policy.unmatched === true;
     const configured = uncertain ? modePolicy.uncertain : unmatched ? modePolicy.unmatched : undefined;
     if (configured === undefined) continue;
     overrides.set(unit.unitId, {
       decision: configured,
-      reason: `shell-policy:mode:${mode}:${uncertain ? "uncertain" : "unmatched"}`,
+      reason: {
+        code: uncertain ? "UNKNOWN_DENIED" : "MODE_ELEVATION_DENIED",
+        detail: uncertain
+          ? `the shell effect is uncertain in ${mode} mode`
+          : `the shell policy has no matching rule in ${mode} mode`,
+      },
     });
   }
   return overrides;
@@ -496,16 +525,28 @@ async function assessmentOpinions(
   let assessment;
   try {
     assessment = await options.resolveAssessment(call, context);
-  } catch {
+  } catch (error) {
     // An assessment that cannot answer is not evidence of safety.
-    opinions.set("*", { decision: "ask", reason: "assessment:fault" });
+    const detail = error instanceof Error ? error.message : String(error);
+    opinions.set("*", { decision: "ask", reason: { code: "APPROVAL_ERROR", detail } });
     return opinions;
   }
   if (assessment === null) return opinions;
-  const reason = clip(`assessment:${assessment.route}:${assessment.cause}:${assessment.reason}`, 2_000);
-  if (assessment.route === "block") opinions.set("*", { decision: "deny", reason });
+  if (assessment.route === "block") {
+    const code = assessment.cause === "explicit-rule"
+      ? "RULE_DENIED"
+      : assessment.cause === "shell-risk"
+        ? "DANGER_DENIED"
+        : assessment.cause === "shell-default-policy" || assessment.cause === "synthetic-floor"
+          ? "MODE_ELEVATION_DENIED"
+          : "UNKNOWN_DENIED";
+    opinions.set("*", {
+      decision: "deny",
+      reason: { code, detail: `${assessment.cause}: ${assessment.reason}` },
+    });
+  }
   if (assessment.route === "run" && !isStrictApproval(options)) {
-    opinions.set("*", { decision: "allow", reason });
+    opinions.set("*", { decision: "allow" });
   }
   return opinions;
 }
@@ -528,6 +569,10 @@ function buildHandlers(
   return [
     createModeBaseHandler({ strictApproval }),
     createModeOverrideHandler({ overrides: modeOverrides }),
+    createEffectiveBaselineHandler({
+      cwd: options.cwd ?? process.cwd(),
+      platform: options.platform ?? process.platform,
+    }),
     ...createDefaultChainHandlers().filter((handler) =>
       handler.id !== "builtin/mode-base" && handler.id !== "builtin/fallback"),
     createOpinionRestrictionHandler({
@@ -574,6 +619,7 @@ async function sessionReviewForCall(
     decision = await port({
       toolCallId: call.toolCallId,
       toolName: call.toolName,
+      ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
       arguments: call.arguments,
     });
   } catch {

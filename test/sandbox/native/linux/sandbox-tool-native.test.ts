@@ -12,7 +12,7 @@ import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
 import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
 import { parseRuntimeManifest } from "#sandbox/runtime-manifest";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import type { ExecutionRequest } from "#sandbox/types";
+import type { SandboxExecutionRequest } from "#sandbox/types";
 import { compileTestRequest as compileBaseTestPlan, makeInvocation } from "../../fixtures/harness";
 import { installLinuxTestRuntime } from "../../fixtures/runtime";
 import {
@@ -126,7 +126,7 @@ describe.skipIf(process.platform !== "linux")("native Linux sandbox tool", () =>
     readonly arguments?: Record<string, string>;
     readonly config?: Record<string, string>;
     readonly deadlineMs?: number;
-  }): ExecutionRequest {
+  }): SandboxExecutionRequest {
     const invocation = makeInvocation({
       cwd: layout.workspace,
       toolName: TOOL_NAME,

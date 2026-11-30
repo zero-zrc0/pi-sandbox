@@ -6,8 +6,13 @@ import {
   BUILTIN_MODEL_NODES,
   BUILTIN_OBSERVER_NODES,
   BUILTIN_OPTIONAL_FRONT_NODES,
-  BUILTIN_TAIL_NODES,
 } from "./node-ids";
+
+/**
+ * Ids the configuration may name but the composition never publishes.
+ * uiltin/human is the runtime's human stage, so it has no EffectiveNode.
+ */
+const BUILTIN_CONFIG_ONLY_IDS = ["builtin/human"] as const;
 
 const MAX_OPTIONS_BYTES = 64 * 1024;
 export const MAX_NODE_ID_LENGTH = 200;
@@ -17,7 +22,10 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
   ...BUILTIN_OPTIONAL_FRONT_NODES,
   ...BUILTIN_MODEL_NODES,
   ...BUILTIN_OBSERVER_NODES,
-  ...BUILTIN_TAIL_NODES,
+  // builtin/human stays a legal configuration id, but it is the runtime's
+  // human stage: the composition publishes no node for it, so its whitelist
+  // identity is deliberately independent of the node-id lists above.
+  ...BUILTIN_CONFIG_ONLY_IDS,
 ]);
 const MODEL_IDS: ReadonlySet<string> = new Set(BUILTIN_MODEL_NODES);
 const OPTIONAL_FRONT_IDS: ReadonlySet<string> = new Set(BUILTIN_OPTIONAL_FRONT_NODES);
@@ -39,7 +47,6 @@ export interface EffectiveNode {
   readonly id: string;
   readonly source: "builtin" | "global" | "project";
   readonly position: "front" | "user" | "post" | "observer";
-  readonly order: number;
   readonly enabled: boolean;
   readonly path?: string;
   readonly priority: number | null;
@@ -253,7 +260,6 @@ function composeEffectiveNodes(
     id,
     source: "builtin" as const,
     position,
-    order: 0,
     enabled,
     priority: null,
     handlerKind: null,
@@ -268,7 +274,6 @@ function composeEffectiveNodes(
       id: node.id,
       source,
       position: "user" as const,
-      order: 0,
       enabled: node.enabled,
       path: node.path,
       priority: node.priority,
@@ -283,12 +288,11 @@ function composeEffectiveNodes(
         id === "builtin/llm-approver" && globalBuiltins.get("builtin/decision-approver") !== true
       ),
     )),
-    ...BUILTIN_TAIL_NODES.map((id) => builtinNode(id, "post", true)),
     ...BUILTIN_OBSERVER_NODES
       .filter((id) => globalBuiltins.has(id))
       .map((id) => builtinNode(id, "observer", globalBuiltins.get(id) === true)),
   ];
-  const nodes = ordered.map((node, order) => freezeTree({ ...node, order }));
+  const nodes = ordered.map((node) => freezeTree(node));
   const facts = { nodes, warnings: freezeTree(warnings) };
   const configuration = freezeTree({
     ...facts,

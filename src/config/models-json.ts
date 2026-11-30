@@ -190,6 +190,14 @@ export function applyChatEndpoint(
   return applyModelsJson(filePath, (doc) => mergeChatEndpoint(doc, patch));
 }
 
+export function applyClassifierEndpoint(
+  filePath: string,
+  providerId: string,
+  patch: EndpointPatch,
+): ApplyEndpointResult {
+  return applyModelsJson(filePath, (doc) => mergeModelsJsonEndpoint(doc, providerId, patch));
+}
+
 function applyModelsJson(
   filePath: string,
   merge: (doc: unknown) => MergeModelsJsonResult,

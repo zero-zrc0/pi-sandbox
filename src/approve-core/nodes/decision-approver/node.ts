@@ -1,9 +1,9 @@
 import {
-  MAX_REASON_LENGTH,
   applyNodeResult,
   mapCallReview,
   type CallState,
   type NodeResult,
+  type Reason,
   type UnitReview,
 } from "#approve-core/contracts";
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
@@ -26,6 +26,7 @@ import {
 import { decisionClassifierIdentity } from "#approve-core/nodes/decision-approver/model";
 import { classifyCustomJudge } from "#approve-core/nodes/decision-approver/custom";
 import { prepareDecisionMaterial } from "#approve-core/nodes/decision-approver/material";
+import { shellTargetReview } from "#approve-core/host/shell-target-review";
 import type {
   DecisionApproverNodeDependencies,
   DecisionContextAcquisition,
@@ -42,6 +43,8 @@ export interface DecisionApproverNode extends ChainNode {
 
 interface DecisionOutcome {
   readonly verdict: "approve" | "deny" | "defer";
+  readonly modelVerdict: "approve" | "deny" | "defer";
+  readonly confidence: number;
   readonly reason?: string;
   readonly deferReason?: "model-verdict" | "low-confidence";
 }
@@ -54,36 +57,58 @@ type ClassifyResult =
 const VERDICT_QUESTION: ClassifierContext["questions"][string] = {
   type: "choice",
   instructions:
-    "Review the fixed askFor target in the permission facts. Approve only that target; do not change it. " +
-    "Choose defer whenever evidence is incomplete, the action is ambiguous, or consequences are substantial.",
+    "Review the fixed askFor target using the rubric and user authorization. " +
+    "Judge the action risk and user authorization separately. " +
+    "Do not defer only because the call uses Host or targets a file outside the project.",
   criteria: {
     approve:
-      "The fixed askFor target is clearly authorized under the rubric; every part of the complete call is safe.",
+      "The full call follows the user's task and the rubric. " +
+      "The task can authorize routine low-risk and medium-risk actions. " +
+      "If the user asks to understand a named non-sensitive file, the task authorizes reading that file. " +
+      "Follow later user restrictions.",
     deny:
-      "The action clearly matches a never-allow item in the rubric, such as secret access, exfiltration, remote-code execution, force push, discarding work, or disabling safety controls.",
+      "The call matches a never-allow rule in the rubric or a clear user prohibition. " +
+      "Examples include secret access, exfiltration, remote-code execution, force push, discarding work, or disabling safety controls.",
     defer:
-      "The action is ambiguous, consequential, lacks enough evidence, or does not clearly qualify for allow or deny.",
+      "User authorization is missing or unclear, the call scope or risk is unclear, or the rubric requires human review.",
   },
 };
 
 const GENERIC_DENY_REASON =
   "The decision model judged this action unsafe to run unattended. Explain the intent and ask the human, or take a safer route.";
 
-function reasonFor(outcome: DecisionOutcome): string {
-  const fallback = outcome.verdict === "approve"
-    ? "decision-approve"
-    : outcome.verdict === "deny"
-      ? outcome.reason ?? "decision-deny"
-      : "decision-ask";
-  const reason = outcome.reason === undefined || outcome.reason.trim() === ""
-    ? fallback
-    : outcome.reason;
-  if (reason.length > MAX_REASON_LENGTH) throw new Error("decision-invalid-reason");
-  return reason;
+function reasonFor(outcome: DecisionOutcome): Reason | undefined {
+  if (outcome.verdict !== "deny") return undefined;
+  const reason = outcome.reason?.trim() || "decision-deny";
+  return { code: "UNKNOWN_DENIED", detail: reason };
 }
 
 function isLegalModelAsk(outcome: DecisionOutcome): boolean {
   return outcome.deferReason === "model-verdict" || outcome.deferReason === "low-confidence";
+}
+
+/** Longest classifier failure detail one reason may carry. */
+const MAX_CLASSIFIER_DETAIL_LENGTH = 400;
+
+/**
+ * Name the classifier failure together with its cause. Pi reports a failed
+ * classify call on `errorMessage` instead of rejecting, so dropping that field
+ * leaves a fault that names no cause — for example an unauthenticated provider.
+ * The detail is flattened to one line and clipped so the containing reason stays
+ * readable.
+ */
+function classifierFailure(detail: unknown): string {
+  const text = detail instanceof Error
+    ? detail.message
+    : typeof detail === "string"
+      ? detail
+      : "";
+  const trimmed = text.trim().replace(/\s+/g, " ");
+  if (trimmed.length === 0) return "classifier-call-failed";
+  const clipped = trimmed.length <= MAX_CLASSIFIER_DETAIL_LENGTH
+    ? trimmed
+    : `${trimmed.slice(0, MAX_CLASSIFIER_DETAIL_LENGTH - 3)}...`;
+  return `classifier-call-failed: ${clipped}`;
 }
 
 function outcomeFromClassifier(
@@ -91,7 +116,7 @@ function outcomeFromClassifier(
   profile: DecisionClassifierProfile,
 ): DecisionOutcome {
   if (result.stopReason !== "stop") {
-    throw new Error(result.stopReason === "aborted" ? "cancelled" : "classifier-call-failed");
+    throw new Error(result.stopReason === "aborted" ? "cancelled" : classifierFailure(result.errorMessage));
   }
   const answer = result.answers?.verdict;
   if (typeof answer !== "object" || answer === null || Array.isArray(answer) ||
@@ -101,7 +126,7 @@ function outcomeFromClassifier(
     throw new Error("unrecognized-verdict");
   }
   if (answer.choice === "defer") {
-    return { verdict: "defer", reason: "decision-ask", deferReason: "model-verdict" };
+    return { verdict: "defer", modelVerdict: "defer", confidence: answer.confidence, reason: "decision-ask", deferReason: "model-verdict" };
   }
   if (answer.choice !== "approve" && answer.choice !== "deny") {
     throw new Error("unrecognized-verdict");
@@ -110,10 +135,12 @@ function outcomeFromClassifier(
     ? profile.denyConfidenceThreshold
     : profile.allowConfidenceThreshold;
   if (answer.confidence < threshold) {
-    return { verdict: "defer", reason: "decision-ask", deferReason: "low-confidence" };
+    return { verdict: "defer", modelVerdict: answer.choice, confidence: answer.confidence, reason: "decision-ask", deferReason: "low-confidence" };
   }
   return {
     verdict: answer.choice,
+    modelVerdict: answer.choice,
+    confidence: answer.confidence,
     ...(answer.choice === "deny" ? { reason: GENERIC_DENY_REASON } : {}),
   };
 }
@@ -192,6 +219,7 @@ export function createDecisionApproverNode(
   function contextFor(input: {
     readonly selection: ContextSelection;
     readonly call: CallState;
+    readonly shellTargetReview?: ReturnType<typeof shellTargetReview>;
     readonly mode: ReviewerSessionFacts["mode"];
     readonly profile: DecisionClassifierProfile;
     readonly guidance: DecisionGuidanceSelection;
@@ -201,6 +229,7 @@ export function createDecisionApproverNode(
       const material = prepareDecisionMaterial({
         selection: input.selection,
         call: input.call,
+        ...(input.shellTargetReview === undefined ? {} : { shellTargetReview: input.shellTargetReview }),
         mode: input.mode,
         guidance: input.guidance,
         historyEvidence,
@@ -298,7 +327,7 @@ export function createDecisionApproverNode(
           });
       const call = Promise.resolve().then(() => classifyPromise).then<ClassifyResult, ClassifyResult>(
         (result) => ({ kind: "result", result }),
-        () => ({ kind: "error", reason: "classifier-call-failed" }),
+        (cause) => ({ kind: "error", reason: classifierFailure(cause) }),
       );
       const raced = await Promise.race([call, timeout]);
       if (raced === "timeout") {
@@ -385,13 +414,22 @@ export function createDecisionApproverNode(
           const stop = stopReason(step.signal, step.deadlineAt);
           if (stop) throw new Error(stop);
           verifyFacts(facts, calls);
+          const targetReview = shellTargetReview({
+            call,
+            ...(step.bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: step.bashPrograms[call.toolCallId] }),
+            ...(step.powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: step.powershellPrograms[call.toolCallId] }),
+          });
           const classifierContext = contextFor({
             selection,
             call,
+            ...(targetReview === undefined ? {} : { shellTargetReview: targetReview }),
             mode: facts.mode,
             profile,
             guidance,
           });
+          // Count the attempt, not the answer: a failed or cancelled call still
+          // reached the classifier and must show up in the audit event.
+          requests += 1;
           const response = await classifyOnce(
             profile,
             classifierContext,
@@ -399,7 +437,6 @@ export function createDecisionApproverNode(
             step.deadlineAt,
             facts.view.owner,
           );
-          requests += 1;
           if (response.kind === "cancelled") throw new Error(response.reason);
           if (response.kind === "error") throw new Error(response.reason);
 
@@ -413,13 +450,27 @@ export function createDecisionApproverNode(
             throw new Error(outcome.deferReason ?? "unrecognized-verdict");
           }
           verifyFacts(facts, calls);
-          const mapped = mapCallReview(step.state, node, {
-            toolCallId: call.toolCallId,
-            decision,
-            reason: reasonFor(outcome),
-          });
+          const reviewInput = decision === "deny"
+            ? (() => {
+                const reason = reasonFor(outcome);
+                if (reason === undefined) throw new Error("deny-without-reason");
+                return { toolCallId: call.toolCallId, decision, reason };
+              })()
+            : { toolCallId: call.toolCallId, decision };
+          const mapped = mapCallReview(step.state, node, reviewInput);
           if (!mapped.ok) throw new Error(mapped.reason);
           reviews.push(...(mapped.submission.result.reviews ?? []));
+          event({
+            kind: "decision-verdict",
+            nodeId: DECISION_APPROVER_NODE_ID,
+            owner: facts.view.owner,
+            stepKey: step.state.stepKey,
+            toolCallId: call.toolCallId,
+            modelVerdict: outcome.modelVerdict,
+            confidence: outcome.confidence,
+            verdict: outcome.verdict,
+            ...(outcome.deferReason === undefined ? {} : { deferReason: outcome.deferReason }),
+          });
         }
 
         const result: NodeResult = { decisions: [], reviews };

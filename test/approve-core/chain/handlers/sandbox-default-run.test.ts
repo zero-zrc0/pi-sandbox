@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ExecutionRequest } from "../../../../src/elevation";
+import type { ReasonCode } from "#approve-core/reasons";
+import type { ToolElevationRequest } from "../../../../src/elevation";
 import type {
   ApprovalContext,
   ChainCallFacts,
@@ -14,7 +15,6 @@ import {
 import {
   chainCallDigest,
   createSandboxReceipt,
-  readSandboxReceipt,
   receiptAllows,
   type ReceiptCheckInput,
   type SandboxReceipt,
@@ -31,6 +31,8 @@ import {
   type Verdict,
 } from "#approve-core/chain/verdict";
 import type { DangerHit } from "#approve-core/risk/danger";
+
+const reason = (detail: string, code: ReasonCode = "UNKNOWN_DENIED") => ({ code, detail });
 
 const NOW = 1_700_000_000_000;
 const SESSION = "session-c2";
@@ -64,7 +66,7 @@ function makeContext(
     readonly mode?: ApprovalContext["mode"];
     readonly channel?: ApprovalContext["channel"];
     readonly accumulated?: Verdict;
-    readonly hostExecutionRequest?: ExecutionRequest;
+    readonly hostExecutionRequest?: ToolElevationRequest;
   } = {},
 ): ApprovalContext {
   const unit = makeUnit(options.unit);
@@ -80,7 +82,7 @@ function makeContext(
     mode: options.mode ?? "default",
     channel: options.channel ?? "normal",
     accumulated:
-      options.accumulated ?? unknownVerdict("mode:default:effect-unproven", "builtin/mode-base"),
+      options.accumulated ?? unknownVerdict(reason("effect is unproven", "MODE_ELEVATION_DENIED"), "builtin/mode-base"),
   };
 }
 
@@ -134,10 +136,6 @@ function checkInput(
   };
 }
 
-function allowReason(backend = LINUX_BACKEND): string {
-  return `sandbox:default-run:${backend}`;
-}
-
 const DANGER: DangerHit = {
   kind: "workspace-bulk-delete",
   action: "deny",
@@ -151,7 +149,6 @@ describe("sandbox receipt shape", () => {
     expect(receipt.digest).toMatch(/^[0-9a-f]{64}$/u);
     expect(receipt.digest).not.toBe(receipt.callDigest);
     expect(Object.isFrozen(receipt)).toBe(true);
-    expect(readSandboxReceipt(receipt)).toEqual(receipt);
   });
 
   it("produces the same digest regardless of declaration order", () => {
@@ -175,62 +172,7 @@ describe("sandbox receipt shape", () => {
       note: "not sealed",
     };
     const sealed = createSandboxReceipt(widened);
-    expect(readSandboxReceipt(sealed)).toEqual(sealed);
     expect(Object.keys(sealed)).not.toContain("note");
-  });
-
-  it.each([null, undefined, 42, "receipt", [], true])(
-    "rejects the non-object receipt %s",
-    (value) => {
-      expect(readSandboxReceipt(value)).toBeUndefined();
-    },
-  );
-
-  it("rejects a receipt missing its digest", () => {
-    const receipt = createSandboxReceipt(RECEIPT_FIELDS);
-    const { digest: _digest, ...unsealed } = receipt;
-    expect(readSandboxReceipt(unsealed)).toBeUndefined();
-  });
-
-  it("rejects an extra field even when the digest matches", () => {
-    const receipt = createSandboxReceipt(RECEIPT_FIELDS);
-    expect(readSandboxReceipt({ ...receipt, note: "widened" })).toBeUndefined();
-  });
-
-  it("rejects empty identity fields", () => {
-    expect(readSandboxReceipt(createSandboxReceipt({ ...RECEIPT_FIELDS, sessionId: "" })))
-      .toBeUndefined();
-    expect(readSandboxReceipt(createSandboxReceipt({ ...RECEIPT_FIELDS, backend: "" })))
-      .toBeUndefined();
-    expect(readSandboxReceipt(createSandboxReceipt({ ...RECEIPT_FIELDS, callDigest: "" })))
-      .toBeUndefined();
-    expect(readSandboxReceipt(createSandboxReceipt({ ...RECEIPT_FIELDS, workspaceRoot: "" })))
-      .toBeUndefined();
-  });
-
-  it("rejects an unknown network policy", () => {
-    const receipt = createSandboxReceipt(RECEIPT_FIELDS);
-    expect(readSandboxReceipt({ ...receipt, networkPolicy: "unrestricted" })).toBeUndefined();
-  });
-
-  it("rejects a non-positive or inverted validity window", () => {
-    const receipt = createSandboxReceipt(RECEIPT_FIELDS);
-    expect(readSandboxReceipt({ ...receipt, expiresAtMs: receipt.issuedAtMs })).toBeUndefined();
-    expect(readSandboxReceipt({ ...receipt, expiresAtMs: receipt.issuedAtMs - 1 })).toBeUndefined();
-    expect(readSandboxReceipt({ ...receipt, issuedAtMs: -1 })).toBeUndefined();
-    expect(readSandboxReceipt({ ...receipt, issuedAtMs: 1.5 })).toBeUndefined();
-  });
-
-  it("rejects a malformed self-digest", () => {
-    const receipt = createSandboxReceipt(RECEIPT_FIELDS);
-    expect(readSandboxReceipt({ ...receipt, digest: "not-a-digest" })).toBeUndefined();
-    expect(readSandboxReceipt({ ...receipt, digest: "A".repeat(64) })).toBeUndefined();
-  });
-
-  it("rejects a mutated field that kept the old digest", () => {
-    const receipt = createSandboxReceipt(RECEIPT_FIELDS);
-    expect(readSandboxReceipt({ ...receipt, planRevision: "plan-rev-8" })).toBeUndefined();
-    expect(readSandboxReceipt({ ...receipt, networkPolicy: "host" })).toBeUndefined();
   });
 });
 
@@ -433,22 +375,22 @@ describe("sandbox-default-run metadata", () => {
 describe("sandbox-default-run allows", () => {
   it("resolves an unknown verdict with a valid receipt in default", async () => {
     const context = makeContext({ unit: { access: [{ kind: "write" }] } });
-    expect(await opinion(context)).toEqual({ action: "allow", reason: allowReason() });
+    expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
   it("allows in auto-review", async () => {
     const context = makeContext({ mode: "auto-review" });
-    expect(await opinion(context)).toEqual({ action: "allow", reason: allowReason() });
+    expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
   it("allows an opaque unit whose access is all unknown", async () => {
     const context = makeContext({ unit: { access: [{ kind: "unknown" }, { kind: "unknown" }] } });
-    expect(await opinion(context)).toEqual({ action: "allow", reason: allowReason() });
+    expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
   it("allows a unit with no proven access", async () => {
     const context = makeContext({ unit: { access: [] } });
-    expect(await opinion(context)).toEqual({ action: "allow", reason: allowReason() });
+    expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
   it("allows proven local read and write facts", async () => {
@@ -460,24 +402,24 @@ describe("sandbox-default-run allows", () => {
         ],
       },
     });
-    expect(await opinion(context)).toEqual({ action: "allow", reason: allowReason() });
+    expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
   it("allows network access through a proxied receipt", async () => {
     const context = makeContext({ unit: { access: [{ kind: "network" }] } });
-    expect(await opinion(context)).toEqual({ action: "allow", reason: allowReason() });
+    expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
   it("allows network plus a proven local write through a proxied receipt", async () => {
     const context = makeContext({
       unit: { access: [{ kind: "network" }, { kind: "write", path: "C:\\workspace\\c" }] },
     });
-    expect(await opinion(context)).toEqual({ action: "allow", reason: allowReason() });
+    expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
   it("preserves an explicit ask instead of default-running it", async () => {
     const context = makeContext({
-      accumulated: askVerdict("rules:ask", "builtin/explicit-rules-restrict", { askFor: "allow" }),
+      accumulated: askVerdict(reason("rule asks for review", "RULE_DENIED"), "builtin/explicit-rules-restrict", { askFor: "allow" }),
     });
     expect(await opinion(context)).toEqual({ action: "pass" });
   });
@@ -487,7 +429,6 @@ describe("sandbox-default-run allows", () => {
     const receipt = makeReceipt(context.call);
     expect(await opinion(context, { nowMs: () => receipt.expiresAtMs - 1 })).toEqual({
       action: "allow",
-      reason: allowReason(),
     });
   });
 
@@ -499,7 +440,7 @@ describe("sandbox-default-run allows", () => {
       await opinion(context, {
         receipt: makeReceipt(context.call, { backend: WINDOWS_BACKEND }),
       }),
-    ).toEqual({ action: "allow", reason: allowReason(WINDOWS_BACKEND) });
+    ).toEqual({ action: "allow" });
   });
 
   it("allows a non-network unit under a host-policy receipt", async () => {
@@ -508,7 +449,7 @@ describe("sandbox-default-run allows", () => {
       await opinion(context, {
         receipt: makeReceipt(context.call, { networkPolicy: "host" }),
       }),
-    ).toEqual({ action: "allow", reason: allowReason() });
+    ).toEqual({ action: "allow" });
   });
 });
 
@@ -532,24 +473,24 @@ describe("sandbox-default-run stays silent", () => {
   });
 
   it("passes when the ask was already lifted", async () => {
-    const context = makeContext({ accumulated: allowVerdict("mode:allow", "builtin/mode-base") });
+    const context = makeContext({ accumulated: allowVerdict("builtin/mode-base") });
     expect(await opinion(context)).toEqual({ action: "pass" });
   });
 
   it("passes when the call was already denied", async () => {
-    const context = makeContext({ accumulated: denyVerdict("rule:deny", "builtin/rules") });
+    const context = makeContext({ accumulated: denyVerdict(reason("rule denial", "RULE_DENIED"), "builtin/rules") });
     expect(await opinion(context)).toEqual({ action: "pass" });
   });
 
   it("passes on an escalation ask", async () => {
     const context = makeContext({
-      accumulated: askVerdict("mode:host", "builtin/mode-base", { askFor: "escalate" }),
+      accumulated: askVerdict(reason("host elevation", "MODE_ELEVATION_DENIED"), "builtin/mode-base", { askFor: "escalate" }),
     });
     expect(await opinion(context)).toEqual({ action: "pass" });
   });
 
   it("passes on a locked ask", async () => {
-    const locked: Verdict = { state: "ask", locked: true, reason: "human", source: "user" };
+    const locked: Verdict = { state: "ask", locked: true, reason: reason("human denial", "HUMAN_DENIED"), source: "user" };
     expect(await opinion(makeContext({ accumulated: locked }))).toEqual({ action: "pass" });
   });
 
@@ -691,7 +632,7 @@ describe("sandbox-default-run stays silent", () => {
   it("passes on a host execution request", async () => {
     const context = makeContext({ hostExecutionRequest: {
       reason: "bypass",
-      elevation: { tier: "host", scope: [{ path: "/outside/target", access: "write" }] },
+      elevation: { tier: "host" },
     } });
     expect(await opinion(context)).toEqual({ action: "pass" });
   });

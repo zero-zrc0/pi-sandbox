@@ -8,6 +8,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { freezeJson, jsonDigest, type JsonObject } from "../json";
 import { formatPiSandboxError } from "../error-format";
+import type { ReasonCode } from "#approve-core/reasons";
 import type { PermissionMode } from "../contracts";
 import type { ToolElevation } from "../elevation";
 import type { SandboxBypassReviewInput } from "#approve-core/host";
@@ -23,7 +24,10 @@ interface PreparedRequest {
   readonly targetToolCallId: string;
   readonly sessionId: string;
   readonly targetToolName: string;
+  readonly toolDescription: string;
+  readonly originalArguments: JsonObject;
   readonly arguments: JsonObject;
+  readonly selectedFileTarget?: { readonly requestedPath: string; readonly resolvedPath: string };
   readonly reason: string;
   readonly schema: TSchema;
   readonly sourcePath: string;
@@ -36,7 +40,14 @@ interface PreparedRequest {
   readonly elevation: ToolElevation;
 }
 
+export interface PreparedToolElevation {
+  readonly elevation: ToolElevation;
+  readonly arguments: JsonObject;
+  readonly selectedFileTarget?: { readonly requestedPath: string; readonly resolvedPath: string };
+}
+
 export interface SandboxBypassOptions {
+  readonly renderReason: (code: ReasonCode) => string;
   readonly mode: (ctx: ExtensionContext) => PermissionMode;
   readonly policyRevision: (ctx: ExtensionContext) => string;
   readonly resolveHostTool: (
@@ -44,8 +55,8 @@ export interface SandboxBypassOptions {
     schema: TSchema,
   ) => HostToolDefinition | undefined;
   readonly prepareElevation: (name: string, args: JsonObject, tier: ToolElevation["tier"], ctx: ExtensionToolContext) =>
-    ToolElevation | Block | undefined;
-  readonly validateElevation: (name: string, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext) => boolean;
+    PreparedToolElevation | Block | undefined;
+  readonly validateElevation: (name: string, originalArgs: JsonObject, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext) => boolean;
   readonly executeDefault: (input: SandboxBypassReviewInput, signal: AbortSignal | undefined,
     onUpdate: Parameters<HostToolDefinition["execute"]>[3], ctx: ExtensionToolContext) => ReturnType<HostToolDefinition["execute"]>;
   readonly recordExecution: (input: {
@@ -57,6 +68,13 @@ export interface SandboxBypassOptions {
     readonly state: "completed" | "failed";
     readonly impact: "known" | "unknown";
     readonly code?: string;
+  }) => void;
+  readonly recordHostCheckFailure?: (input: {
+    readonly sessionId: string;
+    readonly toolCallId: string;
+    readonly targetToolName: string;
+    readonly stage: string;
+    readonly reason: string;
   }) => void;
 }
 
@@ -98,60 +116,112 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     }
   }
 
+  function recordHostCheckFailure(input: Parameters<NonNullable<SandboxBypassOptions["recordHostCheckFailure"]>>[0]): void {
+    try {
+      options.recordHostCheckFailure?.(input);
+    } catch {
+      return;
+    }
+  }
+
+  function hostCheckFailure(request: PreparedRequest, stage: string, reason: string): Error {
+    recordHostCheckFailure({
+      sessionId: request.sessionId,
+      toolCallId: request.targetToolCallId,
+      targetToolName: request.targetToolName,
+      stage,
+      reason,
+    });
+    return new Error(options.renderReason("HOST_CHECK_FAILED"));
+  }
+
   function prepareRequest(
     toolCallId: string,
     inputValue: unknown,
     ctx: ExtensionToolContext,
   ): PreparedRequest | Block {
-    if (api === undefined) return { block: true, reason: "sandbox-bypass:tool-registry-unavailable" };
+    if (api === undefined) return { block: true, reason: options.renderReason("HOST_EXECUTION_UNAVAILABLE") };
     const mode = options.mode(ctx);
     const policyRevision = options.policyRevision(ctx);
-    if (mode === "full-access") return { block: true, reason: "sandbox-bypass:elevation-not-needed" };
+    if (mode === "full-access") return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
     const input = isRecord(inputValue) ? inputValue : undefined;
     if (
       input === undefined || typeof input.reason !== "string" || input.reason.trim().length === 0 ||
       typeof input.toolName !== "string" || input.toolName.trim().length === 0 ||
       (input.tier !== "default" && input.tier !== "host")
     ) {
-      return { block: true, reason: "sandbox-bypass:invalid-request: supply reason, toolName, the target's exact complete arguments, and tier (default or host)" };
+      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
     }
     if (input.toolName === SANDBOX_BYPASS_TOOL_NAME) {
-      return { block: true, reason: "sandbox-bypass:self-target-forbidden" };
+      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
     }
     const sessionId = ctx.sessionManager.getSessionId();
     if (usedCalls.get(sessionId)?.has(toolCallId)) {
-      return { block: true, reason: "sandbox-bypass:duplicate-request: this call already used its one elevation request" };
+      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
     }
     const target = findUniqueTool(api, input.toolName);
     if (target === undefined) {
-      return { block: true, reason: `sandbox-bypass:unknown-tool:${input.toolName}` };
+      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
     }
     const args = copyJsonObject(input.arguments);
     if (args === undefined || typeof target.sourceInfo.path !== "string") {
-      return { block: true, reason: "sandbox-bypass:invalid-arguments" };
+      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
     }
     try {
       if (!Value.Check(target.parameters, args)) {
-        return { block: true, reason: `sandbox-bypass:arguments-do-not-match:${input.toolName}: pass the target tool's exact complete arguments unchanged` };
+        return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
       }
     } catch {
-      return { block: true, reason: `sandbox-bypass:invalid-tool-schema:${input.toolName}` };
+      recordHostCheckFailure({
+        sessionId,
+        toolCallId,
+        targetToolName: input.toolName,
+        stage: "request-validation",
+        reason: "registered tool schema could not validate the request",
+      });
+      return { block: true, reason: options.renderReason("HOST_CHECK_FAILED") };
     }
 
     const hostTool = options.resolveHostTool(input.toolName, target.parameters);
     if (hostTool === undefined) {
-      return { block: true, reason: `sandbox-bypass:target-executor-unavailable:${input.toolName}` };
+      return { block: true, reason: options.renderReason("HOST_EXECUTION_UNAVAILABLE") };
     }
     const preparedElevation = options.prepareElevation(input.toolName, args, input.tier, ctx);
     if (preparedElevation === undefined) {
-      return { block: true, reason: `sandbox-bypass:elevation-unavailable:${input.tier}:${input.toolName}: the elevation could not be prepared for this tool and tier` };
+      return { block: true, reason: options.renderReason("SANDBOX_DENIED") };
     }
-    if ("block" in preparedElevation) return preparedElevation;
+    if ("block" in preparedElevation) {
+      if (preparedElevation.reason === options.renderReason("HOST_CHECK_FAILED")) {
+        recordHostCheckFailure({
+          sessionId,
+          toolCallId,
+          targetToolName: input.toolName,
+          stage: "elevation-preflight",
+          reason: "the target path or its policy scope could not be verified",
+        });
+      }
+      return preparedElevation;
+    }
+    if (!Value.Check(target.parameters, preparedElevation.arguments)) {
+      recordHostCheckFailure({
+        sessionId,
+        toolCallId,
+        targetToolName: input.toolName,
+        stage: "elevation-preflight",
+        reason: "resolved target arguments failed the registered schema",
+      });
+      return { block: true, reason: options.renderReason("HOST_CHECK_FAILED") };
+    }
     const request: PreparedRequest = {
       sessionId,
       targetToolCallId: `${toolCallId}:sandbox-bypass-target`,
       targetToolName: input.toolName,
-      arguments: args,
+      toolDescription: target.description,
+      originalArguments: args,
+      arguments: freezeJson(preparedElevation.arguments) as JsonObject,
+      ...(preparedElevation.selectedFileTarget === undefined ? {} : {
+        selectedFileTarget: freezeJson(preparedElevation.selectedFileTarget) as unknown as PreparedRequest["selectedFileTarget"],
+      }),
       reason: input.reason,
       schema: target.parameters,
       sourcePath: target.sourceInfo.path,
@@ -161,7 +231,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       mode,
       policyRevision,
       cwd: ctx.cwd,
-      elevation: freezeJson(preparedElevation) as unknown as ToolElevation,
+      elevation: freezeJson(preparedElevation.elevation) as unknown as ToolElevation,
     };
     const sessionCalls = usedCalls.get(sessionId) ?? new Set<string>();
     sessionCalls.add(toolCallId);
@@ -182,33 +252,36 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       throw new Error(formatPiSandboxError(prepared.reason));
     }
     const request = prepared;
-    if (api === undefined) throw new Error(formatPiSandboxError("sandbox-bypass:tool-registry-unavailable"));
+    if (api === undefined) throw new Error(options.renderReason("HOST_EXECUTION_UNAVAILABLE"));
     if (request.sessionId !== sessionId) {
-      throw new Error(formatPiSandboxError("sandbox-bypass:session-changed"));
+      throw hostCheckFailure(request, "request-validation", "session changed before approval");
     }
     const targetInfo = findUniqueTool(api, request.targetToolName);
     if (
       targetInfo === undefined || targetInfo.parameters !== request.schema ||
       targetInfo.sourceInfo.path !== request.sourcePath || targetInfo.exposure !== request.exposure ||
-      !Value.Check(targetInfo.parameters, request.arguments)
+      targetInfo.description !== request.toolDescription || !Value.Check(targetInfo.parameters, request.arguments)
     ) {
-      throw new Error(formatPiSandboxError("sandbox-bypass:target-registration-changed"));
+      throw hostCheckFailure(request, "request-validation", "registered tool or frozen parameters changed");
     }
 
     const hostTool = options.resolveHostTool(request.targetToolName, request.schema);
     if (hostTool !== request.hostTool || hostTool?.execute !== request.hostExecute) {
-      throw new Error(formatPiSandboxError(`sandbox-bypass:target-executor-unavailable:${request.targetToolName}`));
+      throw new Error(options.renderReason("HOST_EXECUTION_UNAVAILABLE"));
     }
     if (signal?.aborted) {
-      throw new Error(formatPiSandboxError("sandbox-bypass:cancelled-before-review"));
+      throw new Error("Operation aborted");
     }
 
     const reviewInput: SandboxBypassReviewInput = {
       toolCallId: request.targetToolCallId,
       targetToolName: request.targetToolName,
+      toolDescription: request.toolDescription,
       arguments: request.arguments,
       reason: request.reason,
       elevation: request.elevation,
+      originalArguments: request.originalArguments,
+      ...(request.selectedFileTarget === undefined ? {} : { selectedFileTarget: request.selectedFileTarget }),
     };
     const invoke = () => request.elevation.tier === "default"
       ? options.executeDefault(reviewInput, signal, onUpdate, ctx)
@@ -221,28 +294,40 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       ctx,
     );
 
-    if (reviewer === undefined) throw new Error(formatPiSandboxError("sandbox-bypass:reviewer-unavailable"));
-    const review = await reviewer(reviewInput, ctx);
+    if (reviewer === undefined) throw new Error(options.renderReason("APPROVAL_CHANNEL_UNAVAILABLE"));
+    let review: Block | undefined;
+    try {
+      review = await reviewer(reviewInput, ctx);
+    } catch {
+      if (signal?.aborted || ctx.signal?.aborted) throw new Error("Operation aborted");
+      throw new Error(options.renderReason("APPROVAL_ERROR"));
+    }
     if (review !== undefined) throw new Error(formatPiSandboxError(review.reason));
-    if (
-      ctx.cwd !== request.cwd || options.mode(ctx) !== request.mode ||
-      options.policyRevision(ctx) !== request.policyRevision ||
-      ctx.sessionManager.getSessionId() !== request.sessionId
-    ) {
-      throw new Error(formatPiSandboxError("sandbox-bypass:approval-invalidated-by-policy-change: the permission configuration changed after approval; request elevation again"));
+    if (ctx.cwd !== request.cwd) {
+      throw hostCheckFailure(request, "post-approval-validation", "working directory changed");
+    }
+    if (options.mode(ctx) !== request.mode) {
+      throw hostCheckFailure(request, "post-approval-validation", "permission mode changed");
+    }
+    if (options.policyRevision(ctx) !== request.policyRevision) {
+      throw hostCheckFailure(request, "post-approval-validation", "policy revision changed");
+    }
+    if (ctx.sessionManager.getSessionId() !== request.sessionId) {
+      throw hostCheckFailure(request, "post-approval-validation", "session changed");
     }
     const currentTarget = findUniqueTool(api, request.targetToolName);
     const currentHostTool = options.resolveHostTool(request.targetToolName, request.schema);
     if (
       currentTarget === undefined || currentTarget.parameters !== request.schema ||
       currentTarget.sourceInfo.path !== request.sourcePath || currentTarget.exposure !== request.exposure ||
+      currentTarget.description !== request.toolDescription ||
       currentHostTool !== request.hostTool || currentHostTool?.execute !== request.hostExecute
     ) {
-      throw new Error(formatPiSandboxError("sandbox-bypass:target-registration-changed"));
+      throw hostCheckFailure(request, "tool-revalidation", "registered tool definition changed");
     }
-    if (signal?.aborted || ctx.signal?.aborted) throw new Error(formatPiSandboxError("sandbox-bypass:cancelled-before-execution"));
-    if (!options.validateElevation(request.targetToolName, request.arguments, request.elevation, ctx)) {
-      throw new Error(formatPiSandboxError("sandbox-bypass:target-scope-changed: the approved target's access needs changed after approval; request elevation again"));
+    if (signal?.aborted || ctx.signal?.aborted) throw new Error("Operation aborted");
+    if (!options.validateElevation(request.targetToolName, request.originalArguments, request.arguments, request.elevation, ctx)) {
+      throw hostCheckFailure(request, "target-revalidation", "target path, arguments, or policy changed");
     }
 
     const actionDigest = jsonDigest({
@@ -251,6 +336,8 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       toolCallId: request.targetToolCallId,
       toolName: request.targetToolName,
       arguments: request.arguments,
+      originalArguments: request.originalArguments,
+      toolDescription: request.toolDescription,
       sourcePath: request.sourcePath,
       policyRevision: request.policyRevision,
       elevation: request.elevation,

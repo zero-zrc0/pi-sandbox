@@ -1,10 +1,10 @@
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import {
-  MAX_REASON_LENGTH,
   applyNodeResult,
   mapCallReview,
   type CallState,
   type NodeResult,
+  type Reason,
   type UnitReview,
 } from "#approve-core/contracts";
 import type { ChainNode, NodeHost, StepContext } from "#approve-core/runtime";
@@ -56,6 +56,7 @@ import type {
   LlmReviewerProfile,
 } from "#approve-core/nodes/llm-approver/types";
 import { freezeJson } from "../../../json";
+import { shellTargetReview } from "#approve-core/host/shell-target-review";
 
 export const LLM_APPROVER_NODE_ID = "builtin/llm-approver";
 
@@ -70,10 +71,15 @@ export interface LlmApproverNode extends ChainNode {
   dispose(): void;
 }
 
-function callMaterial(call: CallState): ChainCallMaterial {
+function callMaterial(call: CallState, step: StepContext): ChainCallMaterial {
   const pendingUnitIds = call.units
     .filter((unit) => unit.decision === "ask")
     .map((unit) => unit.unitId);
+  const targetReview = shellTargetReview({
+    call,
+    ...(step.bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: step.bashPrograms[call.toolCallId] }),
+    ...(step.powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: step.powershellPrograms[call.toolCallId] }),
+  });
   return {
     toolCallId: call.toolCallId,
     ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
@@ -82,6 +88,7 @@ function callMaterial(call: CallState): ChainCallMaterial {
     ...(call.hostExecutionRequest === undefined
       ? {}
       : { hostExecutionRequest: call.hostExecutionRequest }),
+    ...(targetReview === undefined ? {} : { shellTargetReview: targetReview }),
     askFor: call.askFor ?? "allow",
     argumentsDigest: call.argumentsDigest,
     digest: call.digest,
@@ -102,15 +109,10 @@ function callMaterial(call: CallState): ChainCallMaterial {
   };
 }
 
-function reasonFor(item: LlmVerdictItem): string {
-  const fallback = item.verdict === "approve"
-    ? "llm-approve"
-    : item.verdict === "deny"
-      ? "llm-deny"
-      : "llm-ask";
-  const reason = item.reason === undefined || item.reason.trim() === "" ? fallback : item.reason;
-  if (reason.length > MAX_REASON_LENGTH) throw new Error("llm-invalid-reason");
-  return reason;
+function reasonFor(item: LlmVerdictItem): Reason | undefined {
+  if (item.verdict !== "deny") return undefined;
+  const detail = item.reason?.trim() || "the reviewer denied this call";
+  return { code: "UNKNOWN_DENIED", detail };
 }
 
 /**
@@ -443,7 +445,7 @@ export function createLlmApproverNode(
       }
 
       const timestamp = now();
-      const callMaterials = scope.calls.map(callMaterial);
+      const callMaterials = scope.calls.map(call => callMaterial(call, scope.step));
       const buildRequest = (
         historyEvidence: ContextSelection["evidence"],
         historyOmitted: boolean,
@@ -651,11 +653,14 @@ export function createLlmApproverNode(
       for (const item of parsed.items) {
         const call = scope.calls.find((candidate) => candidate.toolCallId === item.toolCallId);
         if (call === undefined) throw new Error("llm-unknown-item");
-        const mapped = mapCallReview(scope.step.state, node, {
-          toolCallId: item.toolCallId,
-          decision: item.verdict,
-          reason: reasonFor(item),
-        });
+        const reviewInput = item.verdict === "deny"
+          ? (() => {
+              const reason = reasonFor(item);
+              if (reason === undefined) throw new Error("deny-without-reason");
+              return { toolCallId: item.toolCallId, decision: item.verdict, reason };
+            })()
+          : { toolCallId: item.toolCallId, decision: item.verdict };
+        const mapped = mapCallReview(scope.step.state, node, reviewInput);
         if (!mapped.ok) throw new Error(mapped.reason);
         reviews.push(...(mapped.submission.result.reviews ?? []));
       }

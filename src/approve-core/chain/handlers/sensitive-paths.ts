@@ -36,12 +36,12 @@ function sensitiveOpinion(
   if (mutating !== undefined) {
     return {
       action: "deny",
-      reason: `sensitive:${mutating.category}:${mutating.surface}:${mutating.path}`,
+      reason: { code: "SENSITIVE_PATH_DENIED", detail: `${mutating.category} ${mutating.surface} ${mutating.path}` },
     };
   }
   const first = refs[0];
   return {
     action: "ask",
-    reason: `sensitive:${first.category}:read:${first.path}`,
+    reason: { code: "SENSITIVE_PATH_DENIED", detail: `${first.category} read ${first.path}` },
   };
 }

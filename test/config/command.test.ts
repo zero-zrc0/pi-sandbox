@@ -29,9 +29,6 @@ const PATHS: ConfigPaths = {
   debugLogFile: "/home/dev/.pi/agent/logs/debug.jsonl",
   reviewLogFile: "/home/dev/.pi/agent/logs/review.jsonl",
   projectAgentsDir: "/work/project/.pi/agents",
-  legacyGlobalPolicyFile: "/home/dev/.pi/agent/policy.json",
-  legacyProjectPolicyFile: "/work/project/.pi/policy.json",
-  legacyExtensionConfigFile: "/opt/pi-sandbox/config.json",
 };
 
 function buildConfig(overrides: Record<string, unknown> = {}): ApprovalChainConfig {
@@ -52,7 +49,6 @@ function effectiveNode(
   return {
     source: "builtin",
     position: "front",
-    order: 0,
     enabled: true,
     priority: null,
     ...overrides,
@@ -62,15 +58,14 @@ function effectiveNode(
 /** The standard fixture: five nodes, both model nodes present, no problems. */
 function standardNodes(): readonly EffectiveNode[] {
   return [
-    effectiveNode({ id: "builtin/structure-analysis", order: 0 }),
-    effectiveNode({ id: "builtin/llm-approver", position: "post", order: 1 }),
-    effectiveNode({ id: "builtin/decision-approver", position: "post", order: 2, enabled: false }),
-    effectiveNode({ id: "builtin/human", position: "post", order: 3 }),
+    effectiveNode({ id: "builtin/structure-analysis" }),
+    effectiveNode({ id: "builtin/llm-approver", position: "post" }),
+    effectiveNode({ id: "builtin/decision-approver", position: "post", enabled: false }),
+    effectiveNode({ id: "builtin/human", position: "post" }),
     effectiveNode({
       id: "custom/reviewer",
       source: "global",
       position: "user",
-      order: 4,
       priority: 5,
       path: "/plugins/reviewer.js",
     }),
@@ -212,14 +207,29 @@ describe("permission command status", () => {
           }),
           nodeConfig: {
             nodes: [
-              effectiveNode({ id: "builtin/llm-approver", position: "post", order: 0, enabled: false }),
-              effectiveNode({ id: "builtin/decision-approver", position: "post", order: 1 }),
+              effectiveNode({ id: "builtin/llm-approver", position: "post", enabled: false }),
+              effectiveNode({ id: "builtin/decision-approver", position: "post" }),
             ],
           },
         }),
     });
     handlePermissionCommand("", harness.dependencies);
     expect(harness.notifications[0]).toContain("Model: judge-provider/judge-model");
+  });
+
+  it("shows the selected custom Decision model without exposing its credentials", () => {
+    const harness = createHarness({
+      snapshot: () => buildSnapshot({
+        config: buildConfig({
+          mode: "auto-review",
+          approver: { judge: { type: "custom", model: "jev-1.14", url: "https://example.test/decisions", apiKey: "secret" } },
+        }),
+        nodeConfig: { nodes: [effectiveNode({ id: "builtin/decision-approver", position: "post" })] },
+      }),
+    });
+    handlePermissionCommand("", harness.dependencies);
+    expect(harness.notifications[0]).toContain("Model: custom/jev-1.14");
+    expect(harness.notifications[0]).not.toContain("secret");
   });
 
   it("falls back to the session model when no approver model is configured", () => {

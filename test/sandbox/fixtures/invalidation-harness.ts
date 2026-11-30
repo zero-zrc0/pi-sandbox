@@ -2,16 +2,16 @@ import { join } from "node:path";
 
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach } from "vitest";
+import { sentenceFor } from "../../../src/approve-core/reasons";
 
 import {
   createPiExecutionAdapter,
   type AnyToolDefinition,
   type ControlledToolName,
   type PiExecutionAdapter,
-  type PiExecutionPlanOptions,
 } from "#sandbox/pi";
 import type { ExecutionController } from "#sandbox/lifecycle";
-import type { ExecutionRecord } from "#sandbox/types";
+import type { ExecutionRecord, FilesystemGrantInput } from "#sandbox/types";
 import { ToolInvocationBindingStore } from "#sandbox/execution-binding";
 import {
   captureToolInvocationSeed,
@@ -53,7 +53,16 @@ export interface InvalidationHarnessOptions {
   readonly maxConcurrent?: number;
   readonly configRevision?: string;
   readonly readConfigRevision?: () => string;
-  readonly approvedScope?: PiExecutionPlanOptions["approvedScope"];
+  /**
+   * @deprecated Approved extensions no longer exist; the source derives every
+   * grant from the baseline. Kept so a legacy test can still use its callback
+   * as the mid-call host hook it was written around: the function is invoked
+   * (without applying its returned grants) where the derivation used to run.
+   */
+  readonly approvedScope?: (invocation: unknown) => {
+    readonly filesystem?: readonly FilesystemGrantInput[];
+    readonly network?: readonly { readonly host: string; readonly port?: number }[];
+  };
   readonly maxOutstandingCalls?: number;
   /** Approval budget for the whole tool call, in milliseconds. */
   readonly deadlineMs?: number;
@@ -134,6 +143,7 @@ export async function createInvalidationHarness(
     bindings,
     owner: OWNER,
     bindingId: BINDING_ID,
+    renderReason: sentenceFor,
     cwd: layout.workspace,
     ...(options.maxOutstandingCalls === undefined
       ? {}
@@ -167,7 +177,17 @@ export async function createInvalidationHarness(
       ...(options.readConfigRevision === undefined
         ? {}
         : { readConfigRevision: options.readConfigRevision }),
-      ...(options.approvedScope === undefined ? {} : { approvedScope: options.approvedScope }),
+      // The removed approved-scope derivation used to be the host callback a
+      // test could use to re-enter and invalidate the call. Keep the option
+      // working as such a hook until every caller migrates to a surviving one.
+      ...(options.approvedScope === undefined
+        ? {}
+        : {
+            oneCallDefault: (invocation: unknown) => {
+              options.approvedScope?.(invocation);
+              return undefined;
+            },
+          }),
     },
   });
   definitions = adapter.definitions;
@@ -206,7 +226,6 @@ export async function createInvalidationHarness(
     if (!seed.ok) throw new Error(`seed failed: ${seed.reason}`);
     const finalized = finalizeToolInvocation(seed.seed, {
       requestId: `request-${toolCallId}`,
-      scopes: [],
       executionBinding: {
         status: "bound",
         owner: OWNER,

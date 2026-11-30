@@ -68,10 +68,9 @@ function writeJsonFile(file: string, value: unknown): void {
 function createHarness(): Harness {
   const root = mkdtempSync(join(tmpdir(), "pi-owner-test-"));
   const agentDir = join(root, "agent");
-  const extensionRoot = join(root, "extension-root");
   const projectCwd = join(root, "project");
   mkdirSync(projectCwd, { recursive: true, mode: 0o700 });
-  const paths = resolveConfigPaths({ agentDir, cwd: projectCwd, extensionRoot });
+  const paths = resolveConfigPaths({ agentDir, cwd: projectCwd });
   const readFile = createConfigFileReader();
   const harness: Harness = {
     root,
@@ -307,38 +306,14 @@ describe("global configuration scope", () => {
 
   it("loads a valid global file and marks the source as global", () => {
     const harness = createHarness();
-    harness.writeGlobal({ mode: "auto-review", debugLog: true, promptMaxRows: 7 });
+    harness.writeGlobal({ mode: "auto-review", piInfrastructureReadPaths: ["/cache"] });
     const snapshot = ownerFor(harness).snapshot();
     expect(snapshot.source).toBe("global");
     expect(snapshot.modeSource).toBe("global");
     expect(snapshot.config.mode).toBe("auto-review");
-    expect(snapshot.config.debugLog).toBe(true);
-    expect(snapshot.config.promptMaxRows).toBe(7);
+    expect(snapshot.config.piInfrastructureReadPaths).toEqual(["/cache"]);
     expect(snapshot.issues).toEqual([]);
     expect(snapshot.canWrite).toBe(true);
-  });
-
-  it.each([true, false])("loads and drops the retired MCP sandbox setting (%s)", mcpSandbox => {
-    const harness = createHarness();
-    harness.writeGlobal({ experimental: { mcpSandbox }, execution: { network: { mode: "none" } } });
-    const owner = ownerFor(harness);
-    const snapshot = owner.snapshot();
-    expect(snapshot.source).toBe("global");
-    expect(snapshot.canWrite).toBe(true);
-    expect(snapshot.issues).toEqual([]);
-    expect(snapshot.config.experimental).toEqual({ sandboxEnabled: false });
-
-    expectSaveSuccess(owner.save({ mode: "default", experimental: { mcpSandbox } }));
-    expect(JSON.parse(harness.globalFileContent())).not.toHaveProperty("experimental");
-  });
-
-  it("preserves the OS sandbox switch while dropping the retired MCP switch", () => {
-    const harness = createHarness();
-    harness.writeGlobal({ experimental: { sandboxEnabled: true, mcpSandbox: true } });
-    const owner = ownerFor(harness);
-    expect(owner.snapshot().config.experimental).toEqual({ sandboxEnabled: true });
-    expectSaveSuccess(owner.save({ experimental: { sandboxEnabled: true, mcpSandbox: false } }));
-    expect(JSON.parse(harness.globalFileContent()).experimental).toEqual({ sandboxEnabled: true });
   });
 
   it("reports a JSON syntax error as an invalid scope", () => {
@@ -392,25 +367,6 @@ describe("global configuration scope", () => {
     }
   });
 
-  it("ignores legacy classifier keys once and keeps the rest strictly validated", () => {
-    const harness = createHarness();
-    harness.writeGlobal({ classifier: { model: "x" }, classifierModel: "y", mode: "read-only" });
-    const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.source).toBe("global");
-    expect(snapshot.config.mode).toBe("read-only");
-    expect(codes(snapshot)).toEqual(["migration"]);
-    expect((snapshot.config as unknown as Record<string, unknown>).classifier).toBeUndefined();
-    expect((snapshot.config as unknown as Record<string, unknown>).classifierModel).toBeUndefined();
-  });
-
-  it("still reports schema problems after stripping the legacy classifier keys", () => {
-    const harness = createHarness();
-    harness.writeGlobal({ classifier: {}, unknownField: true });
-    const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.source).toBe("invalid");
-    expect(codes(snapshot)).toEqual(["migration", "unknown-key"]);
-  });
-
   it("refuses to write an invalid global configuration", () => {
     const harness = createHarness();
     harness.writeGlobalText("{ not json");
@@ -428,25 +384,23 @@ describe("global configuration scope", () => {
       // A line comment before the field.
       "mode": "read-only",
       /* A block comment with an URL: https://example.com */
-      "debugLog": true
+      "piInfrastructureReadPaths": ["/cache"]
     }`);
     const snapshot = ownerFor(harness).snapshot();
     expect(snapshot.source).toBe("global");
     expect(snapshot.config.mode).toBe("read-only");
-    expect(snapshot.config.debugLog).toBe(true);
+    expect(snapshot.config.piInfrastructureReadPaths).toEqual(["/cache"]);
     expect(snapshot.issues).toEqual([]);
   });
 
-  it("keeps the global schema marker and migration metadata", () => {
+  it("keeps the global schema marker", () => {
     const harness = createHarness();
     harness.writeGlobal({
       $schema: "urn:example:global",
-      migration: { version: 1, from: "legacy-global-policy" },
       mode: "read-only",
     });
     const snapshot = ownerFor(harness).snapshot();
     expect(snapshot.config.$schema).toBe("urn:example:global");
-    expect(snapshot.config.migration).toEqual({ version: 1, from: "legacy-global-policy" });
     expect(snapshot.source).toBe("global");
   });
 });
@@ -541,50 +495,38 @@ describe("project configuration scope", () => {
     harness.writeProject({
       approver: { provider: "provider-a", model: "model-a" },
       learning: { enabled: true },
-      toolBindings: [],
-      experimental: { sandboxEnabled: true, mcpSandbox: true },
+      experimental: { sandboxEnabled: true },
     });
     const snapshot = ownerFor(harness).snapshot();
-    expect(codes(snapshot)).toEqual(["user-scope-only", "user-scope-only", "user-scope-only", "user-scope-only"]);
-    expect(pathsFor(snapshot, "user-scope-only").sort()).toEqual(["approver", "experimental", "learning", "toolBindings"]);
+    expect(codes(snapshot)).toEqual(["user-scope-only", "user-scope-only", "user-scope-only"]);
+    expect(pathsFor(snapshot, "user-scope-only").sort()).toEqual(["approver", "experimental", "learning"]);
     expect(snapshot.config.approver.provider).toBeUndefined();
     expect(snapshot.config.learning.enabled).toBe(false);
-    expect(snapshot.config.toolBindings).toEqual([]);
     expect(snapshot.config.experimental).toEqual({ sandboxEnabled: false });
     expect(snapshot.source).toBe("global");
   });
 
-  it("merges declared engine fields with scalar and array replacement", () => {
+  it("replaces runtime path arrays at the project scope", () => {
     const harness = createHarness();
-    harness.writeGlobal({
-      debugLog: true,
-      forwardingTimeoutMs: 100,
-      promptNotifications: ["bell"],
-      promptMaxRows: 3,
-    });
-    harness.writeProject({ debugLog: false, forwardingTimeoutMs: 200, promptNotifications: [], promptMaxRows: 9 });
+    harness.writeGlobal({ piInfrastructureReadPaths: ["/global"] });
+    harness.writeProject({ piInfrastructureReadPaths: ["/project"] });
     const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.config.debugLog).toBe(false);
-    expect(snapshot.config.forwardingTimeoutMs).toBe(200);
-    expect(snapshot.config.promptNotifications).toEqual([]);
-    expect(snapshot.config.promptMaxRows).toBe(9);
+    expect(snapshot.config.piInfrastructureReadPaths).toEqual(["/project"]);
     expect(snapshot.source).toBe("project");
   });
 
-  it("merges permission maps per surface and shell tools per name, and replaces dialog keys", () => {
+  it("merges policy maps per surface and shell tools per name", () => {
     const harness = createHarness();
     harness.writeGlobal({
-      permission: { bash: { "git *": "allow" }, path_read: "ask" },
+      policy: { bash: { "git *": "allow" }, path_read: "ask" },
       shellTools: { bash: { commandArgument: "command" } },
-      permissionDialogKeys: { approve: "a" },
     });
     harness.writeProject({
-      permission: { bash: { "npm *": "ask" }, mcp: "deny" },
+      policy: { bash: { "npm *": "ask" }, mcp: "deny" },
       shellTools: { bash: { commandArgument: "command", workdirArgument: "cwd" }, zsh: { commandArgument: "cmd" } },
-      permissionDialogKeys: { approve: "x", deny: "d" },
     });
     const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.config.permission).toEqual({
+    expect(snapshot.config.policy).toEqual({
       bash: { "git *": "allow", "npm *": "ask" },
       path_read: "ask",
       mcp: "deny",
@@ -593,7 +535,6 @@ describe("project configuration scope", () => {
       bash: { commandArgument: "command", workdirArgument: "cwd" },
       zsh: { commandArgument: "cmd" },
     });
-    expect(snapshot.config.permissionDialogKeys).toEqual({ approve: "x", deny: "d" });
     expect(snapshot.source).toBe("project");
   });
 
@@ -714,24 +655,24 @@ describe("effective approval nodes", () => {
   it("merges unique project shell rules without replacing global rules", () => {
     const harness = createHarness();
     harness.writeGlobal({
-      shellPolicy: { version: 1, rules: [
+      policy: { shell: { rules: [
         { id: "shared-rule", node: "builtin/external-command", when: { program: "git" }, then: { decision: "ask" } },
-      ] },
+      ] } },
     });
     harness.writeProject({
-      shellPolicy: { version: 1, rules: [
+      policy: { shell: { rules: [
         { id: "shared-rule", node: "builtin/external-command", when: { program: "git" }, then: { decision: "allow" } },
         { id: "project-rule", node: "builtin/external-command", when: { program: "rg" }, then: { decision: "deny" } },
-      ] },
+      ] } },
     });
 
     const snapshot = ownerFor(harness).snapshot();
 
-    expect(snapshot.config.shellPolicy?.rules.map((rule) => [rule.id, rule.then.decision])).toEqual([
+    expect(snapshot.config.policy?.shell?.rules.map((rule) => [rule.id, rule.then.decision])).toEqual([
       ["shared-rule", "ask"],
       ["project-rule", "deny"],
     ]);
-    expect(pathsFor(snapshot, "shell-policy")).toEqual(["shellPolicy"]);
+    expect(pathsFor(snapshot, "shell-policy")).toEqual(["policy.shell"]);
     expect(snapshot.source).toBe("project");
   });
 
@@ -786,75 +727,81 @@ describe("effective approval nodes", () => {
 /* Project execution ceiling                                                  */
 /* ------------------------------------------------------------------------- */
 
-describe("project execution ceiling", () => {
+describe("project execution filesystem ceiling", () => {
   const sharedDir = (harness: Harness) => join(harness.root, "shared");
-  const shellPermissions = (read: readonly unknown[], write: readonly unknown[], network: unknown) => ({
-    filesystem: { read, write },
-    network,
+  const filesystemPermissions = (read: readonly unknown[], write: readonly unknown[]) => ({
+    read,
+    write,
   });
 
-  it("accepts project shell grants that narrow the global filesystem and network ceiling", () => {
+  it("accepts project filesystem grants that narrow the global filesystem ceiling", () => {
     const harness = createHarness();
     const projectDirectory = harness.projectCwd;
     harness.writeGlobal({
-      execution: { shell: shellPermissions(
+      execution: { filesystem: filesystemPermissions(
         [{ path: harness.root, granularity: "directory" }],
         [],
-        { mode: "all" },
       ) },
     });
     harness.writeProject({
-      execution: { shell: shellPermissions(
+      execution: { filesystem: filesystemPermissions(
         [{ path: projectDirectory, granularity: "directory" }],
         [],
-        { mode: "allowlist", allow: [{ host: "api.example.com", port: 443 }] },
       ) },
     });
 
     const snapshot = ownerFor(harness).snapshot();
 
     expect(codes(snapshot)).toEqual([]);
-    expect(snapshot.config.execution.shell?.filesystem.read[0]?.path).toBe(projectDirectory);
-    expect(snapshot.config.execution.shell?.network).toEqual({
-      mode: "allowlist",
-      allow: [{ host: "api.example.com", port: 443 }],
-    });
+    expect(snapshot.config.execution.filesystem?.read[0]?.path).toBe(projectDirectory);
+    expect(snapshot.source).toBe("project");
   });
 
-  it("disables project shell grants outside the global ceiling", () => {
+  it("disables project filesystem grants outside the global ceiling", () => {
     const harness = createHarness();
     harness.writeGlobal({
-      execution: { shell: shellPermissions(
+      execution: { filesystem: filesystemPermissions(
         [{ path: sharedDir(harness), granularity: "directory" }],
         [],
-        { mode: "none" },
       ) },
     });
     harness.writeProject({
-      execution: { shell: shellPermissions(
+      execution: { filesystem: filesystemPermissions(
         [{ path: join(harness.root, "outside"), granularity: "directory" }],
         [],
-        { mode: "none" },
       ) },
     });
 
     const snapshot = ownerFor(harness).snapshot();
 
     expect(codes(snapshot)).toContain("execution");
-    expect(snapshot.config.execution.shell).toEqual({
-      filesystem: { read: [], write: [] },
-      network: { mode: "none" },
+    expect(pathsFor(snapshot, "execution")).toEqual(["execution.filesystem"]);
+    expect(snapshot.config.execution.filesystem).toEqual({ read: [], write: [] });
+  });
+
+  it("disables a project filesystem grant without a global filesystem ceiling", () => {
+    const harness = createHarness();
+    harness.writeProject({
+      execution: { filesystem: filesystemPermissions(
+        [{ path: harness.projectCwd, granularity: "directory" }],
+        [],
+      ) },
     });
+
+    const snapshot = ownerFor(harness).snapshot();
+
+    expect(codes(snapshot)).toContain("execution");
+    expect(pathsFor(snapshot, "execution")).toEqual(["execution.filesystem"]);
+    expect(snapshot.config.execution.filesystem).toEqual({ read: [], write: [] });
   });
 
   it("expands only the host-provided shell path variables", () => {
     const harness = createHarness();
     const temporaryRoot = join(harness.root, "temp");
     harness.writeGlobal({
-      execution: { shell: shellPermissions(
+      execution: { filesystem: filesystemPermissions(
         [{ path: "${tempDir}/agent", granularity: "directory" }],
         [{ path: "${workspace}/output", granularity: "directory" }],
-        { mode: "none" },
       ) },
     });
 
@@ -862,24 +809,24 @@ describe("project execution ceiling", () => {
       shellPathVariables: { workspace: harness.projectCwd, tempDir: temporaryRoot },
     }).snapshot();
 
-    expect(snapshot.globalConfig.execution.shell?.filesystem.read[0]?.path).toBe(join(temporaryRoot, "agent"));
-    expect(snapshot.globalConfig.execution.shell?.filesystem.write[0]?.path).toBe(join(harness.projectCwd, "output"));
+    expect(snapshot.globalConfig.execution.filesystem?.read[0]?.path).toBe(join(temporaryRoot, "agent"));
+    expect(snapshot.globalConfig.execution.filesystem?.write[0]?.path).toBe(join(harness.projectCwd, "output"));
   });
 
-  it("disables shell grants with unresolved path variables", () => {
+  it("disables filesystem grants with unresolved path variables", () => {
     const harness = createHarness();
     harness.writeGlobal({
-      execution: { shell: shellPermissions(
+      execution: { filesystem: filesystemPermissions(
         [{ path: "${unknown}/agent", granularity: "directory" }],
         [],
-        { mode: "none" },
       ) },
     });
 
     const snapshot = ownerFor(harness).snapshot();
 
     expect(codes(snapshot)).toContain("execution");
-    expect(snapshot.globalConfig.execution.shell?.filesystem.read).toEqual([]);
+    expect(pathsFor(snapshot, "execution")).toEqual(["execution.filesystem"]);
+    expect(snapshot.globalConfig.execution.filesystem?.read).toEqual([]);
   });
 });
 
@@ -1098,12 +1045,12 @@ describe("global writes", () => {
 
   it("replaces the previous file content as a whole", () => {
     const harness = createHarness();
-    harness.writeGlobal({ mode: "full-access", debugLog: true });
+    harness.writeGlobal({ mode: "full-access", piInfrastructureReadPaths: ["/cache"] });
     expect(harness.globalFileContent()).toContain("full-access");
     expectSaveSuccess(ownerFor(harness).save({ mode: "read-only" }));
     const content = harness.globalFileContent();
     expect(content).not.toContain("full-access");
-    expect(content).not.toContain("debugLog");
+    expect(content).not.toContain("piInfrastructureReadPaths");
     expect(JSON.parse(content)).toEqual({ mode: "read-only" });
   });
 
@@ -1196,16 +1143,16 @@ describe("global writes", () => {
     harness.writeGlobal({ mode: "default" });
     const owner = ownerFor(harness);
     const active = owner.snapshot();
-    harness.writeGlobal({ mode: "default", debugLog: true });
+    harness.writeGlobal({ mode: "default", piInfrastructureReadPaths: ["/cache"] });
 
     const result = expectSaveSuccess(owner.setMode("read-only"));
 
     const savedConfig = JSON.parse(harness.globalFileContent()) as Record<string, unknown>;
     expect(savedConfig.mode).toBe("read-only");
-    expect(savedConfig.debugLog).toBe(true);
+    expect(savedConfig.piInfrastructureReadPaths).toEqual(["/cache"]);
     expect(result.snapshot).toBe(active);
     expect(owner.snapshot()).toBe(active);
-    expect(owner.reload().globalConfig.debugLog).toBe(true);
+    expect(owner.reload().globalConfig.piInfrastructureReadPaths).toEqual(["/cache"]);
   });
 
   it("refuses an update when the current disk configuration is invalid", () => {
@@ -1224,7 +1171,7 @@ describe("global writes", () => {
 
   it("bases consecutive updates on the latest disk configuration", () => {
     const harness = createHarness();
-    harness.writeGlobal({ mode: "default", debugLog: true });
+    harness.writeGlobal({ mode: "default", piInfrastructureReadPaths: ["/cache"] });
     const owner = ownerFor(harness);
     const active = owner.snapshot();
 
@@ -1233,7 +1180,7 @@ describe("global writes", () => {
 
     const savedConfig = JSON.parse(harness.globalFileContent()) as Record<string, unknown>;
     expect(savedConfig.mode).toBe("auto-review");
-    expect(savedConfig.debugLog).toBe(true);
+    expect(savedConfig.piInfrastructureReadPaths).toEqual(["/cache"]);
     expect(owner.snapshot()).toBe(active);
     expect(owner.reload().config.mode).toBe("auto-review");
   });
@@ -1337,60 +1284,60 @@ describe("project rule persistence", () => {
     );
     expect(JSON.parse(harness.projectFileContent())).toEqual({
       mode: "read-only",
-      permission: { bash: { "git status": "allow" } },
+      policy: { bash: { "git status": "allow" } },
     });
     expect(result.snapshot.projectConfig).toBeDefined();
-    expect(result.snapshot.config.permission).toBeUndefined();
+    expect(result.snapshot.config.policy).toBeUndefined();
     const reloaded = owner.reload();
     expect(reloaded.projectConfigInvalid).toBe(false);
-    expect(reloaded.config.permission).toEqual({ bash: { "git status": "allow" } });
+    expect(reloaded.config.policy).toEqual({ bash: { "git status": "allow" } });
     expect(reloaded.source).toBe("project");
   });
 
   it("converts a string catch-all surface into an equivalent pattern map", () => {
     const harness = createHarness();
-    harness.writeProject({ permission: { bash: "ask" } });
+    harness.writeProject({ policy: { bash: "ask" } });
     expectProjectRuleSuccess(ownerFor(harness).saveProjectRule({ surface: "bash", pattern: "git status" }));
     const written = JSON.parse(harness.projectFileContent()) as {
-      permission: { bash: Record<string, string> };
+      policy: { bash: Record<string, string> };
     };
-    expect(Object.keys(written.permission.bash)).toEqual(["*", "git status"]);
-    expect(written.permission.bash).toEqual({ "*": "ask", "git status": "allow" });
+    expect(Object.keys(written.policy.bash)).toEqual(["*", "git status"]);
+    expect(written.policy.bash).toEqual({ "*": "ask", "git status": "allow" });
   });
 
   it("overrides an existing pattern to allow without moving it", () => {
     const harness = createHarness();
-    harness.writeProject({ permission: { bash: { "git status": "ask", "npm *": "allow" } } });
+    harness.writeProject({ policy: { bash: { "git status": "ask", "npm *": "allow" } } });
     expectProjectRuleSuccess(ownerFor(harness).saveProjectRule({ surface: "bash", pattern: "git status" }));
     const written = JSON.parse(harness.projectFileContent()) as {
-      permission: { bash: Record<string, string> };
+      policy: { bash: Record<string, string> };
     };
-    expect(Object.keys(written.permission.bash)).toEqual(["git status", "npm *"]);
-    expect(written.permission.bash).toEqual({ "git status": "allow", "npm *": "allow" });
+    expect(Object.keys(written.policy.bash)).toEqual(["git status", "npm *"]);
+    expect(written.policy.bash).toEqual({ "git status": "allow", "npm *": "allow" });
   });
 
   it("appends a new pattern at the end of an existing surface map", () => {
     const harness = createHarness();
-    harness.writeProject({ permission: { bash: { "npm *": "allow" } } });
+    harness.writeProject({ policy: { bash: { "npm *": "allow" } } });
     expectProjectRuleSuccess(ownerFor(harness).saveProjectRule({ surface: "bash", pattern: "git status" }));
     const written = JSON.parse(harness.projectFileContent()) as {
-      permission: { bash: Record<string, string> };
+      policy: { bash: Record<string, string> };
     };
-    expect(Object.keys(written.permission.bash)).toEqual(["npm *", "git status"]);
+    expect(Object.keys(written.policy.bash)).toEqual(["npm *", "git status"]);
   });
 
   it("preserves other project fields and rules", () => {
     const harness = createHarness();
     harness.writeProject({
       mode: "auto-review",
-      debugLog: true,
-      permission: { bash: { "npm *": "allow" } },
+      piInfrastructureReadPaths: ["~/.pi/cache"],
+      policy: { bash: { "npm *": "allow" } },
     });
     expectProjectRuleSuccess(ownerFor(harness).saveProjectRule({ surface: "mcp", pattern: "server/tool" }));
     expect(JSON.parse(harness.projectFileContent())).toEqual({
       mode: "auto-review",
-      debugLog: true,
-      permission: {
+      piInfrastructureReadPaths: ["~/.pi/cache"],
+      policy: {
         bash: { "npm *": "allow" },
         mcp: { "server/tool": "allow" },
       },
@@ -1399,14 +1346,14 @@ describe("project rule persistence", () => {
 
   it("refuses a rule covered by a project deny wildcard", () => {
     const deniedByPrefix = createHarness();
-    deniedByPrefix.writeProject({ permission: { bash: { "rm *": "deny" } } });
+    deniedByPrefix.writeProject({ policy: { bash: { "rm *": "deny" } } });
     const prefixFailure = expectProjectRuleFailure(
       ownerFor(deniedByPrefix).saveProjectRule({ surface: "bash", pattern: "rm -rf /" }),
     );
     expect(prefixFailure.code).toBe("denied-by-policy");
 
     const deniedByCatchAll = createHarness();
-    deniedByCatchAll.writeProject({ permission: { bash: "deny" } });
+    deniedByCatchAll.writeProject({ policy: { bash: "deny" } });
     const catchAllFailure = expectProjectRuleFailure(
       ownerFor(deniedByCatchAll).saveProjectRule({ surface: "bash", pattern: "git status" }),
     );
@@ -1415,7 +1362,7 @@ describe("project rule persistence", () => {
 
   it("refuses a rule covered by a global deny wildcard", () => {
     const harness = createHarness();
-    harness.writeGlobal({ permission: { bash: { "git push*": "deny" } } });
+    harness.writeGlobal({ policy: { bash: { "git push*": "deny" } } });
     harness.writeProject({ mode: "default" });
     const failure = expectProjectRuleFailure(
       ownerFor(harness).saveProjectRule({ surface: "bash", pattern: "git push --force" }),
@@ -1435,14 +1382,14 @@ describe("project rule persistence", () => {
 
   it("adds a rule that existing deny patterns do not cover", () => {
     const harness = createHarness();
-    harness.writeGlobal({ permission: { bash: { "rm *": "deny" } } });
-    harness.writeProject({ permission: { bash: { "chmod 777 *": { action: "deny", reason: "unsafe" } } } });
+    harness.writeGlobal({ policy: { bash: { "rm *": "deny" } } });
+    harness.writeProject({ policy: { bash: { "chmod 777 *": { action: "deny", reason: "unsafe" } } } });
     const result = expectProjectRuleSuccess(
       ownerFor(harness).saveProjectRule({ surface: "bash", pattern: "ls -la" }),
     );
     expect(result.ok).toBe(true);
     expect(JSON.parse(harness.projectFileContent())).toEqual({
-      permission: {
+      policy: {
         bash: {
           "chmod 777 *": { action: "deny", reason: "unsafe" },
           "ls -la": "allow",
@@ -1457,92 +1404,52 @@ describe("project rule persistence", () => {
 /* Tool admission rules (design §5.4, §5.5)                                   */
 /* ------------------------------------------------------------------------- */
 
-describe("tool admission rules", () => {
-  const allowBash = { id: "allow-bash", match: { tool: "bash" }, decision: "allow" };
-  const denyMcp = { id: "deny-mcp", match: { tool: "mcp__*" }, decision: "deny" };
+describe("sandbox tool declarations", () => {
+  const globalTool = { name: "global_tool", path: "./global-tool.mjs" };
+  const projectTool = { name: "project_tool", path: "./project-tool.mjs" };
 
-  it("orders project rules before global rules for evaluation", () => {
+  it("retains the declaring scope and orders project tools before global tools", () => {
     const harness = createHarness();
-    harness.writeGlobal({ toolRules: [allowBash] });
-    harness.writeProject({ toolRules: [denyMcp] });
+    harness.writeGlobal({ sandboxTools: [globalTool] });
+    harness.writeProject({ sandboxTools: [projectTool] });
 
     const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.toolRules.map((entry) => [entry.scope, entry.rule.id])).toEqual([
-      ["project", "deny-mcp"],
-      ["global", "allow-bash"],
+    expect(snapshot.sandboxTools).toEqual([
+      { ...projectTool, scope: "project" },
+      { ...globalTool, scope: "global" },
     ]);
-    expect(snapshot.config.toolRules.map((rule) => rule.id)).toEqual(["deny-mcp", "allow-bash"]);
+    expect(snapshot.config.sandboxTools).toEqual([projectTool, globalTool]);
     expect(snapshot.source).toBe("project");
   });
 
-  it("keeps global rules when the project declares none", () => {
+  it("ignores project tools when the project is not trusted", () => {
     const harness = createHarness();
-    harness.writeGlobal({ toolRules: [allowBash] });
-    const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.toolRules).toEqual([{ scope: "global", rule: allowBash }]);
-  });
-
-  it("ignores project rules when the project is not trusted", () => {
-    const harness = createHarness();
-    harness.writeGlobal({ toolRules: [allowBash] });
-    harness.writeProject({ toolRules: [denyMcp] });
+    harness.writeGlobal({ sandboxTools: [globalTool] });
+    harness.writeProject({ sandboxTools: [projectTool] });
     const snapshot = ownerFor(harness, { projectTrusted: false }).snapshot();
-    expect(snapshot.toolRules.map((entry) => entry.rule.id)).toEqual(["allow-bash"]);
+    expect(snapshot.sandboxTools).toEqual([{ ...globalTool, scope: "global" }]);
   });
 
-  it("bumps the revision when a rule table changes", () => {
+  it("bumps the revision when a declaration changes", () => {
     const harness = createHarness();
-    harness.writeGlobal({ toolRules: [allowBash] });
+    harness.writeGlobal({ sandboxTools: [globalTool] });
     const owner = ownerFor(harness);
     const first = owner.snapshot();
-    harness.writeGlobal({ toolRules: [denyMcp] });
+    harness.writeGlobal({ sandboxTools: [{ ...globalTool, description: "updated" }] });
     const second = owner.reload();
     expect(second.revision).toBeGreaterThan(first.revision);
-    expect(second.toolRules.map((entry) => entry.rule.id)).toEqual(["deny-mcp"]);
+    expect(second.sandboxTools[0]?.description).toBe("updated");
   });
 
-  it("migrates toolBindings into allow rules with one deprecation message", () => {
-    const harness = createHarness();
-    harness.writeGlobal({
-      toolBindings: [{
-        tool: "watchdog_diff",
-        origin: "pi-subagents",
-        profile: "file-reader",
-        locations: [{ pointer: "/path", access: "read" }],
-      }],
-    });
-    const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.toolRules).toHaveLength(1);
-    expect(snapshot.toolRules[0]?.rule).toMatchObject({
-      match: { tool: "watchdog_diff" },
-      decision: "allow",
-      profile: "file-reader",
-      locations: [{ pointer: "/path", access: "read" }],
-    });
-    expect(snapshot.issues.filter((issue) => issue.code === "deprecated").length).toBe(1);
-  });
+  it("rejects old admission rules and invalid declarations", () => {
+    const oldConfig = createHarness();
+    oldConfig.writeGlobal({ toolRules: [] });
+    const rejected = ownerFor(oldConfig).snapshot();
+    expect(rejected.source).toBe("invalid");
+    expect(pathsFor(rejected, "unknown-key")).toEqual(["toolRules"]);
 
-  it("does not migrate when toolRules are already declared", () => {
-    const harness = createHarness();
-    harness.writeGlobal({
-      toolRules: [allowBash],
-      toolBindings: [{
-        tool: "watchdog_diff",
-        origin: "pi-subagents",
-        profile: "file-reader",
-        locations: [{ pointer: "/path", access: "read" }],
-      }],
-    });
-    const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.toolRules.map((entry) => entry.rule.id)).toEqual(["allow-bash"]);
-    expect(snapshot.issues.some((issue) => issue.code === "deprecated")).toBe(false);
-  });
-
-  it("rejects an invalid rule table with an addressed message", () => {
-    const harness = createHarness();
-    harness.writeGlobal({ toolRules: [{ id: "bad", match: { tool: "bash" }, decision: "ask" }] });
-    const snapshot = ownerFor(harness).snapshot();
-    expect(snapshot.source).toBe("invalid");
-    expect(snapshot.toolRules).toEqual([]);
+    const invalidTool = createHarness();
+    invalidTool.writeGlobal({ sandboxTools: [{ name: "wild*", path: "./tool.mjs" }] });
+    expect(ownerFor(invalidTool).snapshot().source).toBe("invalid");
   });
 });

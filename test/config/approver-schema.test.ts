@@ -63,7 +63,6 @@ describe("approver common fields", () => {
     expect(parsed).toEqual({ timeoutMs: 15000, decisionContextAcquisition: "llm" });
     expect("judge" in parsed).toBe(false);
     expect("provider" in parsed).toBe(false);
-    expect("queueTimeoutMs" in parsed).toBe(false);
   });
 
   it("keeps the values the user supplied and leaves unset optional keys absent", () => {
@@ -118,17 +117,14 @@ describe("approver common fields", () => {
   it("accepts positive integer timeouts", () => {
     for (const timeoutMs of [1, 5000, Number.MAX_SAFE_INTEGER]) {
       expect(accept(approverConfigSchema, { timeoutMs })).toBe(true);
-      expect(accept(approverConfigSchema, { queueTimeoutMs: timeoutMs })).toBe(true);
     }
   });
 
   it("rejects zero, negative, fractional, string and non-finite timeouts", () => {
     for (const timeoutMs of [0, -1, -5000, 1.5, "5000", null, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(accept(approverConfigSchema, { timeoutMs })).toBe(false);
-      expect(accept(approverConfigSchema, { queueTimeoutMs: timeoutMs })).toBe(false);
     }
     expect(issuePaths(approverConfigSchema, { timeoutMs: 0 })).toEqual(["timeoutMs"]);
-    expect(issuePaths(approverConfigSchema, { queueTimeoutMs: -1 })).toEqual(["queueTimeoutMs"]);
   });
 
   it("accepts the two decision context acquisition values", () => {
@@ -425,7 +421,6 @@ describe("JSON Schema export", () => {
       "judge",
       "model",
       "provider",
-      "queueTimeoutMs",
       "surfaces",
       "timeoutMs",
     ]);

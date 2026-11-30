@@ -64,13 +64,11 @@ describe("normalizeBashCommand", () => {
 });
 
 describe("normalizeToolTargets", () => {
-  it("normalizes skill to its name with a * fallback", () => {
+  it("treats a tool named skill as a regular extension", () => {
     expect(normalizeToolTargets("skill", { name: "deploy" })).toEqual({
       surface: "skill",
-      targets: ["deploy"],
+      targets: ["*"],
     });
-    expect(normalizeToolTargets("skill", {}).targets).toEqual(["*"]);
-    expect(normalizeToolTargets("skill", { name: 42 }).targets).toEqual(["*"]);
   });
 
   it("normalizes bash through the bash pipeline", () => {

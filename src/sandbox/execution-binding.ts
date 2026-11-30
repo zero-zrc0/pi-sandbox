@@ -198,7 +198,6 @@ export function bindOwnedToolExecution<
           if (!seed.ok) return { ok: false, reason: "unavailable" };
           const captured = finalizeToolInvocation(seed.seed, {
             requestId: approved.action.requestId,
-            scopes: approved.action.scopes,
             executionBinding: binding,
           });
           return captured.ok

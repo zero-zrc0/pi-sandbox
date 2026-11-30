@@ -3,7 +3,9 @@ import type {
   Api,
   AssistantMessage,
   ClassifierApi,
+  ClassifierContext,
   ClassifierModel,
+  ClassifierResult,
   Model,
 } from "@earendil-works/pi-ai";
 import {
@@ -23,7 +25,10 @@ import type {
 import { reviewDigest } from "#approve-core/context/types";
 import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver/node";
 import type { DecisionClassifierProfile } from "#approve-core/nodes/decision-approver/model";
+import type { DecisionNodeEvent } from "#approve-core/nodes/decision-approver/types";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver/node";
+import { assembleModelNodes } from "#approve-core/host/model-nodes";
+import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 import type { LlmReviewerProfile } from "#approve-core/nodes/llm-approver/types";
 import type { StepContext } from "#approve-core/runtime";
 
@@ -110,7 +115,7 @@ function pendingStep(nodeId: string): StepContext {
         toolCallId: CALL_ID,
         unitId: UNIT_ID,
         decision: "ask",
-        reason: "rules:global:ask:write:*",
+        reason: { code: "RULE_DENIED", detail: "global write rule" },
       }],
     },
   });
@@ -177,7 +182,204 @@ function nodeHost() {
   return { log: () => undefined };
 }
 
+describe("Decision reviewer classifier failures", () => {
+  function failureResult(overrides: Partial<ClassifierResult> = {}): ClassifierResult {
+    return {
+      api: classifier.api,
+      provider: classifier.provider,
+      model: classifier.id,
+      answers: {},
+      stopReason: "error",
+      timestamp: 1,
+      ...overrides,
+    };
+  }
+
+  function decisionNode(classify: () => Promise<ClassifierResult>) {
+    return createDecisionApproverNode({
+      context: contextStore(),
+      contextAcquisition: "decision",
+      resolveSession: () => facts,
+      resolveProfile: () => decisionProfile,
+      classify,
+      verifyFacts: () => true,
+    });
+  }
+
+  it("names the failure Pi reports on the classifier result", async () => {
+    const node = decisionNode(async () => failureResult({
+      errorMessage: "Provider is not configured: opencode",
+    }));
+    await expect(node.evaluate(pendingStep("builtin/decision-approver"), nodeHost()))
+      .rejects.toThrow("classifier-call-failed: Provider is not configured: opencode");
+    node.dispose();
+  });
+
+  it("names a classifier that throws instead of returning a result", async () => {
+    const node = decisionNode(async () => {
+      throw new Error("classifier transport closed");
+    });
+    await expect(node.evaluate(pendingStep("builtin/decision-approver"), nodeHost()))
+      .rejects.toThrow("classifier-call-failed: classifier transport closed");
+    node.dispose();
+  });
+
+  it("keeps the bare code when the result carries no message", async () => {
+    const node = decisionNode(async () => failureResult());
+    await expect(node.evaluate(pendingStep("builtin/decision-approver"), nodeHost()))
+      .rejects.toThrow("classifier-call-failed");
+    node.dispose();
+  });
+
+  it("clips a long or multi-line failure detail", async () => {
+    const node = decisionNode(async () => failureResult({
+      errorMessage: `first line\n${"x".repeat(600)}`,
+    }));
+    let failure: unknown;
+    try {
+      await node.evaluate(pendingStep("builtin/decision-approver"), nodeHost());
+    } catch (error) {
+      failure = error;
+    }
+    node.dispose();
+    expect(failure).toBeInstanceOf(Error);
+    const message = (failure as Error).message;
+    expect(message.startsWith("classifier-call-failed: first line xxx")).toBe(true);
+    expect(message).not.toContain("\n");
+    expect(message.endsWith("...")).toBe(true);
+  });
+});
+
 describe("actual model reviewer nodes", () => {
+  it.each([
+    { choice: "defer", confidence: 0.95, reason: "model-verdict" },
+    { choice: "approve", confidence: 0.7, reason: "low-confidence" },
+  ] as const)("records why the Decision model deferred: $reason", async ({ choice, confidence, reason }) => {
+    const events: DecisionNodeEvent[] = [];
+    const node = createDecisionApproverNode({
+      context: contextStore(),
+      contextAcquisition: "decision",
+      resolveSession: () => facts,
+      resolveProfile: () => decisionProfile,
+      classify: async () => ({
+        api: classifier.api, provider: classifier.provider, model: classifier.id,
+        answers: { verdict: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } },
+        stopReason: "stop", timestamp: 1,
+      }),
+      verifyFacts: () => true,
+      onEvent: event => events.push(event),
+    });
+    const result = await node.evaluate(pendingStep("builtin/decision-approver"), nodeHost());
+    expect(result.reviews).toEqual([]);
+    expect(events.filter(event => event.kind === "decision-verdict")).toEqual([{
+      kind: "decision-verdict", nodeId: "builtin/decision-approver", owner: OWNER,
+      stepKey: "review-step", toolCallId: CALL_ID, modelVerdict: choice, confidence,
+      verdict: "defer", deferReason: reason,
+    }]);
+    node.dispose();
+  });
+
+  it("provides the default approval rules to a Decision classifier assembled by the host", async () => {
+    let state: unknown;
+    let question: ClassifierContext["questions"][string] | undefined;
+    const assembly = assembleModelNodes({
+      generation: 1,
+      effectiveNodes: [{ id: "builtin/decision-approver", source: "builtin", position: "post", enabled: true, priority: null }],
+      approver: { judge: { kind: "pi-classifier", provider: classifier.provider, modelId: classifier.id } },
+      registry: { find: () => undefined, findClassifier: () => classifier },
+      context: contextStore(),
+      resolveSession: () => facts,
+      verifyFacts: () => true,
+      complete: async () => { throw new Error("not used"); },
+      classify: async (_model, context) => {
+        state = context.state;
+        question = context.questions.verdict;
+        return {
+          api: classifier.api, provider: classifier.provider, model: classifier.id,
+          answers: { verdict: { type: "choice", choice: "approve", confidence: 1, probabilities: { approve: 1 } } },
+          stopReason: "stop", timestamp: 1,
+        };
+      },
+      createLlmNode: createLlmApproverNode,
+      createDecisionNode: createDecisionApproverNode,
+    });
+    const result = await assembly.nodes[0]!.node.evaluate(pendingStep("builtin/decision-approver"), nodeHost());
+    expect(state).toEqual({ rubric: REVIEW_PROMPT, permissionReview: expect.any(String) });
+    expect(question).toMatchObject({
+      type: "choice",
+      instructions: expect.stringContaining("Do not defer only because"),
+      criteria: {
+        approve: expect.stringContaining("named non-sensitive file"),
+        deny: expect.stringContaining("never-allow"),
+        defer: expect.stringContaining("authorization"),
+      },
+    });
+    expect(result.reviews).toMatchObject([{ toolCallId: CALL_ID, decision: "approve" }]);
+    assembly.dispose();
+  });
+
+  it("sends the shared review prompt as the system rubric to an LLM reviewer assembled by the host", async () => {
+    let system: unknown;
+    let material: string | undefined;
+    const step = pendingStep("builtin/llm-approver");
+    const call = step.state.calls[0]!;
+    const assembly = assembleModelNodes({
+      generation: 1,
+      effectiveNodes: [{ id: "builtin/llm-approver", source: "builtin", position: "post", enabled: true, priority: null }],
+      approver: { provider: llmModel.provider, modelId: llmModel.id },
+      registry: { find: () => llmModel, findClassifier: () => classifier },
+      context: contextStore(),
+      resolveSession: () => facts,
+      verifyFacts: () => true,
+      complete: async (_model, context) => {
+        system = context.messages[0];
+        material = String(context.messages[1]?.content ?? "");
+        return {
+          role: "assistant",
+          content: [{
+            type: "text",
+            text: JSON.stringify({ results: [{
+              toolCallId: CALL_ID,
+              actionDigest: call.digest,
+              verdict: "approve",
+            }] }),
+          }],
+          api: llmModel.api,
+          provider: llmModel.provider,
+          model: llmModel.id,
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "stop",
+          timestamp: 1,
+        } as AssistantMessage;
+      },
+      classify: async () => { throw new Error("not used"); },
+      createLlmNode: createLlmApproverNode,
+      createDecisionNode: createDecisionApproverNode,
+    });
+    const result = await assembly.nodes[0]!.node.evaluate(step, nodeHost());
+
+    expect(system).toEqual({ role: "system", content: REVIEW_PROMPT, timestamp: expect.any(Number) });
+    const request = JSON.parse(material ?? "");
+    expect(request).toMatchObject({
+      representation: "full",
+      pendingOriginalCalls: [{ toolCallId: CALL_ID, actionDigest: call.digest, askFor: "allow" }],
+    });
+    expect(request.outputRequirement).toContain("results array");
+    expect(result.reviews).toMatchObject([{
+      toolCallId: CALL_ID,
+      unitId: UNIT_ID,
+      decision: "approve",
+    }]);
+    assembly.dispose();
+  });
+
   it.each(["approve", "deny"] as const)("Decision reviewer returns a separate %s review", async verdict => {
     const node = createDecisionApproverNode({
       context: contextStore(),
@@ -226,35 +428,39 @@ describe("actual model reviewer nodes", () => {
   it.each(["approve", "deny"] as const)("LLM reviewer returns a separate %s review", async verdict => {
     const step = pendingStep("builtin/llm-approver");
     const call = step.state.calls[0]!;
+    let system: unknown;
     const node = createLlmApproverNode({
       context: contextStore(),
       resolveSession: () => facts,
       resolveProfile: () => llmProfile,
       resolveModel: () => llmModel,
-      complete: async () => ({
-        role: "assistant",
-        content: [{
-          type: "text",
-          text: JSON.stringify({ results: [{
-            toolCallId: CALL_ID,
-            actionDigest: call.digest,
-            verdict,
-          }] }),
-        }],
-        api: llmModel.api,
-        provider: llmModel.provider,
-        model: llmModel.id,
-        usage: {
-          input: 1,
-          output: 1,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 2,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        stopReason: "stop",
-        timestamp: 1,
-      } as AssistantMessage),
+      complete: async (_model, context) => {
+        system = context.messages[0];
+        return {
+          role: "assistant",
+          content: [{
+            type: "text",
+            text: JSON.stringify({ results: [{
+              toolCallId: CALL_ID,
+              actionDigest: call.digest,
+              verdict,
+            }] }),
+          }],
+          api: llmModel.api,
+          provider: llmModel.provider,
+          model: llmModel.id,
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "stop",
+          timestamp: 1,
+        } as AssistantMessage;
+      },
       verifyFacts: () => true,
       now: () => 1,
       estimateTokens: () => 1,
@@ -262,6 +468,8 @@ describe("actual model reviewer nodes", () => {
 
     const result: NodeResult = await node.evaluate(step, nodeHost());
 
+    // The configured rubric override still replaces the shared default verbatim.
+    expect(system).toEqual({ role: "system", content: llmProfile.rubric, timestamp: 1 });
     expect(result.decisions).toEqual([]);
     expect(result.reviews).toMatchObject([{
       toolCallId: CALL_ID,

@@ -68,7 +68,7 @@ describe.skipIf(process.platform !== "darwin")("darwin production controller wir
       },
       source: "global",
       projectConfigInvalid: false,
-      toolRules: [],
+      sandboxTools: [],
       paths: { projectConfigDir: workspace, globalConfigDir: agentDir },
       cwd: workspace,
     } as unknown as ApprovalChainConfigSnapshot;

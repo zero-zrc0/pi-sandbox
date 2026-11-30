@@ -270,13 +270,6 @@ describe("projectRuleFacts — explicit rules as facts", () => {
     expect(pattern.endsWith("...")).toBe(true);
   });
 
-  it("never sets locked on an ask", async () => {
-    const facts = await project(callState("write", { path: `${CWD}/notes.md` }), {
-      rules: [rule("path_write", "*", "ask")],
-    });
-    expect(facts.get("call-1:u1")?.locked).toBeUndefined();
-  });
-
   it("uses the provided evaluator instead of building one from rules", async () => {
     const facts = await project(callState("write", { path: `${CWD}/notes.md` }), {
       rules: [],

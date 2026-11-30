@@ -105,9 +105,10 @@ export type PiClassifierJudge = z.infer<typeof piClassifierJudgeSchema>;
  */
 export const customJudgeSchema = z.strictObject({
   type: z.literal("custom"),
-  baseUrl: nonEmptyStringSchema,
+  url: nonEmptyStringSchema,
   model: nonEmptyStringSchema,
   apiKey: nonEmptyStringSchema.optional(),
+  sendModel: z.boolean().optional(),
   timeoutMs: positiveIntegerSchema.default(DEFAULT_APPROVER_TIMEOUT_MS),
   contextBudgetTokens: positiveIntegerSchema.default(DEFAULT_CLASSIFIER_CONTEXT_BUDGET_TOKENS),
   allowThreshold: ratioSchema.default(DEFAULT_CLASSIFIER_ALLOW_THRESHOLD),
@@ -136,7 +137,6 @@ export const approverConfigSchema = z
     surfaces: nonEmptyStringListSchema.optional(),
     judge: approverJudgeSchema.optional(),
     timeoutMs: positiveIntegerSchema.default(DEFAULT_APPROVER_TIMEOUT_MS),
-    queueTimeoutMs: positiveIntegerSchema.optional(),
     decisionContextAcquisition: z.enum(DECISION_CONTEXT_ACQUISITIONS).default("llm"),
   })
   .superRefine((value, ctx) => {

@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_CONTROLLED_TOOLS,
-  effectiveBaselineForOperation,
   operationMatchesApprovedAction,
   prepareExecutionOperation,
   UNCONTROLLED_BUILTIN_TOOLS,
@@ -61,14 +60,17 @@ describe("operation binding to the approved action", () => {
     try {
       const operation: ExecutionOperation = { kind: "read-file", path: controlFile };
       const baseline = { filesystem: [{ path: root, access: "read" as const, granularity: "directory" as const }], network: { kind: "none" as const } };
-      const denied = validateOperationPermissions({ operation, baseline, approved: { filesystem: [] }, runtime: [], resolvePath });
+      const denied = validateOperationPermissions({ operation, baseline, runtime: [], resolvePath });
       expect(denied).toMatchObject({ ok: false, code: "protected-path" });
-      const approved = validateOperationPermissions({ operation, baseline,
-        approved: { filesystem: [{ path: controlFile, access: "read", granularity: "file" }] }, runtime: [],
+      const approved = validateOperationPermissions({ operation,
+        baseline: { ...baseline, filesystem: [
+          ...baseline.filesystem,
+          { path: controlFile, access: "read" as const, granularity: "file" as const },
+        ] }, runtime: [],
         resolvePath });
       expect(approved).toEqual({ ok: true, additionalProtectedPaths: [] });
       const outside = validateOperationPermissions({ operation: { kind: "read-file", path: join(root, "..", "outside.txt") },
-        baseline, approved: { filesystem: [] }, runtime: [], resolvePath });
+        baseline, runtime: [], resolvePath });
       expect(outside).toMatchObject({ ok: false, code: "scope-expansion" });
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -86,10 +88,10 @@ describe("operation binding to the approved action", () => {
     ], network: { kind: "none" as const } };
     try {
       const read = validateOperationPermissions({ operation: { kind: "read-file", path: skill },
-        baseline, approved: { filesystem: [] }, runtime: [], resolvePath: resolveHostPathIdentity });
+        baseline, runtime: [], resolvePath: resolveHostPathIdentity });
       expect(read).toEqual({ ok: true, additionalProtectedPaths: [] });
       const write = validateOperationPermissions({ operation: { kind: "write-file", path: skill, content: "changed" },
-        baseline, approved: { filesystem: [] }, runtime: [], resolvePath: resolveHostPathIdentity });
+        baseline, runtime: [], resolvePath: resolveHostPathIdentity });
       expect(write).toMatchObject({ ok: false, code: "protected-path" });
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -101,14 +103,12 @@ describe("operation binding to the approved action", () => {
     const file = join(parent, "report.txt");
     const operation: ExecutionOperation = { kind: "access-dir", path: parent, forFile: file };
     const result = validateOperationPermissions({ operation,
-      baseline: { filesystem: [], network: { kind: "none" } },
-      approved: { filesystem: [{ path: file, access: "write", granularity: "file" }] },
+      baseline: { filesystem: [{ path: file, access: "write", granularity: "file" }], network: { kind: "none" } },
       runtime: [], resolvePath: path => path,
     });
     expect(result).toMatchObject({ ok: true });
     const denied = validateOperationPermissions({ operation,
-      baseline: { filesystem: [], network: { kind: "none" } },
-      approved: { filesystem: [{ path: file, access: "read", granularity: "file" }] },
+      baseline: { filesystem: [{ path: file, access: "read", granularity: "file" }], network: { kind: "none" } },
       runtime: [], resolvePath: path => path,
     });
     expect(denied).toMatchObject({ ok: false, code: "scope-expansion" });
@@ -225,37 +225,5 @@ describe("operation binding to the approved action", () => {
         content: "b",
       }),
     ).toBeNull();
-  });
-});
-
-describe("shell baseline grants", () => {
-  it("adds configured shell grants only to shell operations", () => {
-    const baseline = {
-      filesystem: [{ path: CWD, access: "read" as const, granularity: "directory" as const }],
-      network: { kind: "all" as const },
-    };
-    const shellBaseline = {
-      filesystem: [{ path: join(CWD, "external"), access: "write" as const, granularity: "directory" as const }],
-      network: { kind: "destinations" as const, destinations: [{ host: "api.example.com", port: 443 }] },
-    };
-    const shellOperation: ExecutionOperation = {
-      kind: "builtin-tool",
-      name: "powershell",
-      arguments: { command: "Get-Content input.txt" },
-    };
-    const readOperation: ExecutionOperation = {
-      kind: "builtin-tool",
-      name: "read",
-      arguments: { path: "input.txt" },
-    };
-
-    expect(effectiveBaselineForOperation(baseline, shellBaseline, shellOperation)).toEqual({
-      filesystem: [
-        { path: CWD, access: "read", granularity: "directory" },
-        { path: join(CWD, "external"), access: "write", granularity: "directory" },
-      ],
-      network: { kind: "destinations", destinations: [{ host: "api.example.com", port: 443 }] },
-    });
-    expect(effectiveBaselineForOperation(baseline, shellBaseline, readOperation)).toBe(baseline);
   });
 });

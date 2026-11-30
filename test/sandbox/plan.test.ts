@@ -20,12 +20,11 @@ import {
 
 const workspace = process.platform === "win32" ? "C:\\work\\project" : "/work/project";
 
-function invocation(scopes: Parameters<typeof makeInvocation>[0]["scopes"] = []) {
+function invocation() {
   return makeInvocation({
     cwd: workspace,
     toolName: "write",
     args: { path: "out.txt", content: "data" },
-    scopes,
   });
 }
 
@@ -38,7 +37,6 @@ describe("execution plan compilation", () => {
       const result = compileExecutionPlan({
         invocation: makeInvocation({ cwd: root, toolName: "bash", args: { command: "true" } }),
         baseline: { filesystem: [{ path: root, access: "write", granularity: "directory" }], network: { kind: "none" } },
-        approved: { filesystem: [] },
         protectedPaths: [systemBubblewrapPath],
       });
       expect(result.ok).toBe(true);
@@ -49,26 +47,30 @@ describe("execution plan compilation", () => {
     }
   });
 
-  it("does not let an approved destination cross the configured network ceiling", () => {
-    const facts = invocation([{ id: "network", surface: "network", target: "api.example.com:443", access: "network", state: "allow", source: "user" }]);
+  it("does not let the baseline network destination cross the configured network ceiling", () => {
+    const facts = invocation();
     const input = {
       invocation: facts,
 
-      baseline: { filesystem: [{ path: workspace, access: "write" as const, granularity: "directory" as const }], network: { kind: "none" as const } },
-      approved: { filesystem: [], network: [{ host: "api.example.com", port: 443 }] },
+      baseline: {
+        filesystem: [{ path: workspace, access: "write" as const, granularity: "directory" as const }],
+        network: {
+          kind: "destinations" as const,
+          destinations: [{ host: "api.example.com", port: 443 }],
+        },
+      },
 
     };
     const denied = compileExecutionPlan({ ...input, networkCeiling: { kind: "none" } });
     expect(denied.ok && denied.plan.network).toEqual({ kind: "none" });
     const allowed = compileExecutionPlan({ ...input, networkCeiling: { kind: "destinations", destinations: [{ host: "api.example.com", port: 443 }] } });
-    expect(allowed.ok && allowed.plan.network).toEqual({ kind: "destinations", destinations: [{ host: "api.example.com", port: 443, source: "approved-extension" }] });
+    expect(allowed.ok && allowed.plan.network).toEqual({ kind: "destinations", destinations: [{ host: "api.example.com", port: 443, source: "baseline" }] });
   });
   it("gives equal permissions the same digest across calls", () => {
     const baseline = { filesystem: [{ path: workspace, access: "write" as const, granularity: "directory" as const }], network: { kind: "none" as const } };
     const compile = (requestId: string, command: string) => compileExecutionPlan({
       invocation: makeInvocation({ cwd: workspace, toolName: "bash", requestId, toolCallId: requestId, args: { command } }),
       baseline,
-      approved: { filesystem: [] },
     });
     const first = compile("first", "echo one");
     const second = compile("second", "echo two");
@@ -78,29 +80,19 @@ describe("execution plan compilation", () => {
     expect(first.plan.digest).toBe(second.plan.digest);
   });
   it("preserves action, revisions, granularity, source, cwd, environment and deadline", () => {
-    const facts = invocation([
-      {
-        id: "scope-1",
-        surface: "write",
-        target: join(workspace, "out.txt"),
-        access: "write",
-        state: "allow",
-        source: "user",
-      },
-    ]);
+    const facts = invocation();
     const request = compileTestRequest({
       invocation: facts,
       operation: { kind: "write-file", path: join(workspace, "out.txt"), content: "data" },
       workspace,
-      approved: {
-        filesystem: [
-          {
-            path: join(workspace, "out.txt"),
-            access: "write",
-            granularity: "file",
-          },
-        ],
-      },
+      baselineFilesystem: [
+        { path: workspace, access: "write", granularity: "directory" },
+        {
+          path: join(workspace, "out.txt"),
+          access: "write",
+          granularity: "file",
+        },
+      ],
       environment: { PATH: "C:\\Windows\\System32" },
       deadlineMs: 60_000,
     });
@@ -130,7 +122,7 @@ describe("execution plan compilation", () => {
           path: join(workspace, "out.txt"),
           access: "write",
           granularity: "file",
-          source: "approved-extension",
+          source: "baseline",
         }),
       ]),
     );
@@ -145,7 +137,6 @@ describe("execution plan compilation", () => {
         { path: workspace, access: "read" as const, granularity: "directory" as const },
         { path: workspace, access: "write" as const, granularity: "directory" as const },
       ], network: { kind: "none" as const } },
-      approved: { filesystem: [] },
 
       sensitivePaths: [{ requestedPath: secret, path: secret, granularity: "directory" as const,
         identity: { device: "1", inode: "2" } }],
@@ -167,7 +158,6 @@ describe("execution plan compilation", () => {
 
       baseline: { filesystem: [{ path: workspace, access: "write", granularity: "directory" }], network: { kind: "none" } },
       runtimeFilesystem: [{ path: runtimePath, access: "read", granularity: "directory" }],
-      approved: { filesystem: [] },
 
     });
     expect(result.ok).toBe(true);
@@ -177,79 +167,11 @@ describe("execution plan compilation", () => {
       invocation: invocation(),
 
       baseline: { filesystem: [{ path: workspace, access: "write", granularity: "directory" }], network: { kind: "none" } },
-      approved: { filesystem: [] },
 
     });
     expect(withoutRuntime.ok).toBe(true);
     if (!withoutRuntime.ok) throw new Error(withoutRuntime.reason);
     expect(withoutRuntime.plan.digest).not.toBe(result.plan.digest);
-  });
-
-  it("rejects an approved grant without an exact allow scope", () => {
-    const facts = invocation([]);
-    const result = compileExecutionPlan({
-      invocation: facts,
-
-
-
-
-      baseline: { filesystem: [], network: { kind: "none" } },
-      approved: {
-        filesystem: [
-          {
-            path: join(workspace, "out.txt"),
-            access: "write",
-            granularity: "file",
-          },
-        ],
-      },
-
-
-
-
-
-    });
-    expect(result).toEqual(
-      expect.objectContaining({ ok: false, code: "scope-expansion" }),
-    );
-  });
-
-  it("does not widen a read approval into write", () => {
-    const facts = invocation([
-      {
-        id: "scope-1",
-        surface: "read",
-        target: join(workspace, "out.txt"),
-        access: "read",
-        state: "allow",
-        source: "user",
-      },
-    ]);
-    const result = compileExecutionPlan({
-      invocation: facts,
-
-
-
-
-      baseline: { filesystem: [], network: { kind: "none" } },
-      approved: {
-        filesystem: [
-          {
-            path: join(workspace, "out.txt"),
-            access: "write",
-            granularity: "file",
-          },
-        ],
-      },
-
-
-
-
-
-    });
-    expect(result).toEqual(
-      expect.objectContaining({ ok: false, code: "scope-expansion" }),
-    );
   });
 
   it("omits missing automatic control paths", () => {
@@ -268,14 +190,11 @@ describe("execution plan compilation", () => {
     mkdirSync(git);
     try {
       const target = join(git, "config");
-      const facts = makeInvocation({ cwd: root, toolName: "write", args: { path: target, content: "x" }, scopes: [
-        { id: "scope-1", surface: "write", target, access: "write", state: "allow", source: "user" },
-      ] });
+      const facts = makeInvocation({ cwd: root, toolName: "write", args: { path: target, content: "x" } });
       const plan = compileTestPlan({
         invocation: facts,
         operation: { kind: "write-file", path: target, content: "x" },
         workspace: root,
-        approved: { filesystem: [{ path: target, access: "write", granularity: "file" }] },
       });
       expect(plan.filesystem).toContainEqual(expect.objectContaining({ path: git, access: "deny-write" }));
     } finally {
@@ -283,38 +202,30 @@ describe("execution plan compilation", () => {
     }
   });
 
-  it("requires an exact approved read grant for a protected control read", () => {
+  it("records an exact read grant for a protected control read", () => {
     const target = join(workspace, ".aws", "credentials");
-    const facts = invocation([
-      {
-        id: "scope-1",
-        surface: "read",
-        target,
-        access: "read",
-        state: "allow",
-        source: "user",
-      },
-    ]);
-    const allowed = compileTestPlan({
+    const facts = makeInvocation({ cwd: workspace, toolName: "read", args: { path: target } });
+    const plan = compileTestPlan({
       invocation: facts,
       operation: { kind: "read-file", path: target },
       workspace,
-      approved: {
-        filesystem: [{ path: target, access: "read", granularity: "file" }],
-      },
+      baselineFilesystem: [
+        { path: workspace, access: "read", granularity: "directory" },
+        { path: target, access: "read", granularity: "file" },
+      ],
     });
-    expect(allowed.filesystem).toContainEqual(
+    expect(plan.filesystem).toContainEqual(
       expect.objectContaining({
         path: target,
         access: "read",
         granularity: "file",
-        source: "approved-extension",
+        source: "baseline",
       }),
     );
   });
 
   it("rejects a directory write grant inside a protected control path", () => {
-    const facts = invocation([]);
+    const facts = invocation();
     const result = compileExecutionPlan({
       invocation: facts,
 
@@ -331,7 +242,6 @@ describe("execution plan compilation", () => {
         ],
         network: { kind: "none" },
       },
-      approved: { filesystem: [] },
 
 
 
@@ -363,122 +273,9 @@ describe("execution plan compilation", () => {
     });
   });
 
-  it("rejects an approved grant whose canonical target differs from the approved path", () => {
-    const link = join(workspace, "link.txt");
-    const outside = process.platform === "win32" ? "C:\\outside\\secret.txt" : "/outside/secret.txt";
-    const facts = makeInvocation({
-      cwd: workspace,
-      toolName: "read",
-      args: { path: "link.txt" },
-      scopes: [
-        {
-          id: "scope-1",
-          surface: "read",
-          target: link,
-          access: "read",
-          state: "allow",
-          source: "user",
-        },
-      ],
-    });
-    const result = compileExecutionPlan({
-      invocation: facts,
 
-
-
-
-      baseline: {
-        filesystem: [{ path: workspace, access: "read", granularity: "directory" }],
-        network: { kind: "none" },
-      },
-      approved: {
-        filesystem: [{ path: link, access: "read", granularity: "file" }],
-      },
-
-
-
-
-
-      resolvePath: (path) => (path === link ? outside : path),
-    });
-    expect(result).toEqual(
-      expect.objectContaining({ ok: false, code: "scope-expansion" }),
-    );
-    if (!result.ok) {
-      expect(result.reason).toContain("resolves to a different target");
-    }
-  });
-
-  it("keeps the exact network destination and rejects an unapproved one", () => {
-    const facts = invocation([
-      {
-        id: "net-1",
-        surface: "network",
-        target: "api.example.com:443",
-        access: "network",
-        state: "allow",
-        source: "user",
-      },
-    ]);
-    const approved = compileTestPlan({
-      invocation: facts,
-      operation: { kind: "shell", command: "echo ok" },
-      workspace,
-      approved: {
-        network: [{ host: "api.example.com", port: 443 }],
-      },
-    });
-    expect(approved.network).toEqual({
-      kind: "destinations",
-      destinations: [
-        { host: "api.example.com", port: 443, source: "approved-extension" },
-      ],
-    });
-
-    const denied = compileExecutionPlan({
-      invocation: facts,
-
-
-
-
-      baseline: {
-        filesystem: [{ path: workspace, access: "read", granularity: "directory" }],
-        network: { kind: "none" },
-      },
-      approved: {
-        filesystem: [],
-        network: [{ host: "other.example.com", port: 443 }],
-      },
-
-
-
-
-
-    });
-    expect(denied).toEqual(
-      expect.objectContaining({ ok: false, code: "scope-expansion" }),
-    );
-  });
-
-  it("keeps baseline network destinations and adds an approved extension", () => {
-    const facts = invocation([
-      {
-        id: "net-1",
-        surface: "network",
-        target: "a.example.com:443",
-        access: "network",
-        state: "allow",
-        source: "user",
-      },
-      {
-        id: "net-2",
-        surface: "network",
-        target: "b.example.com:443",
-        access: "network",
-        state: "allow",
-        source: "user",
-      },
-    ]);
+  it("keeps baseline network destinations", () => {
+    const facts = invocation();
     const plan = compileTestPlan({
       invocation: facts,
       operation: { kind: "shell", command: "echo ok" },
@@ -487,13 +284,11 @@ describe("execution plan compilation", () => {
         kind: "destinations",
         destinations: [{ host: "a.example.com", port: 443 }],
       },
-      approved: { network: [{ host: "b.example.com", port: 443 }] },
     });
     expect(plan.network).toEqual({
       kind: "destinations",
       destinations: [
         { host: "a.example.com", port: 443, source: "baseline" },
-        { host: "b.example.com", port: 443, source: "approved-extension" },
       ],
     });
     const all = compileTestPlan({
@@ -501,30 +296,12 @@ describe("execution plan compilation", () => {
       operation: { kind: "shell", command: "echo ok" },
       workspace,
       network: { kind: "all" },
-      approved: { network: [{ host: "b.example.com", port: 443 }] },
     });
     expect(all.network).toEqual({ kind: "all" });
   });
 
-  it("combines baseline and approved destinations without duplicating or widening", () => {
-    const facts = invocation([
-      {
-        id: "net-1",
-        surface: "network",
-        target: "b.example.com:8443",
-        access: "network",
-        state: "allow",
-        source: "user",
-      },
-      {
-        id: "net-2",
-        surface: "network",
-        target: "a.example.com:443",
-        access: "network",
-        state: "allow",
-        source: "user",
-      },
-    ]);
+  it("normalizes baseline destinations without duplicating or widening", () => {
+    const facts = invocation();
     const base = {
       invocation: facts,
       operation: { kind: "shell" as const, command: "echo ok" },
@@ -540,7 +317,6 @@ describe("execution plan compilation", () => {
             { host: "b.example.com", port: 8443 },
           ],
         },
-        approved: { network: [{ host: "b.example.com", port: 8443 }] },
       }).network,
     ).toEqual({
       kind: "destinations",
@@ -557,7 +333,6 @@ describe("execution plan compilation", () => {
           kind: "destinations",
           destinations: [{ host: "a.example.com" }],
         },
-        approved: { network: [{ host: "a.example.com", port: 443 }] },
       }).network,
     ).toEqual({
       kind: "destinations",
@@ -568,26 +343,12 @@ describe("execution plan compilation", () => {
       compileTestPlan({
         ...base,
         network: { kind: "none" },
-        approved: { network: [{ host: "b.example.com", port: 8443 }] },
-      }).network,
-    ).toEqual({
-      kind: "destinations",
-      destinations: [
-        { host: "b.example.com", port: 8443, source: "approved-extension" },
-      ],
-    });
-
-    expect(
-      compileTestPlan({
-        ...base,
-        network: { kind: "none" },
-        approved: { network: [] },
       }).network,
     ).toEqual({ kind: "none" });
   });
 
-  it("refuses an invalid baseline destination and an extension without an allow scope", () => {
-    const facts = invocation([]);
+  it("refuses an invalid baseline destination", () => {
+    const facts = invocation();
     const base = {
       invocation: facts,
       operation: { kind: "shell" as const, command: "echo ok" },
@@ -596,9 +357,6 @@ describe("execution plan compilation", () => {
     expect(
       compileExecutionPlan({
         ...base,
-
-
-
         baseline: {
           filesystem: [{ path: workspace, access: "write", granularity: "directory" }],
           network: {
@@ -606,37 +364,21 @@ describe("execution plan compilation", () => {
             destinations: [{ host: "a.example.com", port: 0 }],
           },
         },
-        approved: { filesystem: [] },
-
-
-
-
-
       }),
     ).toEqual(expect.objectContaining({ ok: false, code: "scope-expansion" }));
 
-    const compiled = compileExecutionPlan({
-      ...base,
-
-
-
-      baseline: {
-        filesystem: [{ path: workspace, access: "write", granularity: "directory" }],
-        network: { kind: "none" },
-      },
-      approved: {
-        filesystem: [],
-        network: [{ host: "unapproved.example.com", port: 443 }],
-      },
-
-
-
-
-
-    });
-    expect(compiled).toEqual(
-      expect.objectContaining({ ok: false, code: "scope-expansion" }),
-    );
+    expect(
+      compileExecutionPlan({
+        ...base,
+        baseline: {
+          filesystem: [{ path: workspace, access: "write", granularity: "directory" }],
+          network: {
+            kind: "destinations",
+            destinations: [{ host: "", port: 443 }],
+          },
+        },
+      }),
+    ).toEqual(expect.objectContaining({ ok: false, code: "scope-expansion" }));
   });
 
   it.skipIf(process.platform !== "win32")("preserves Windows executable paths regardless of environment-name case", () => {
@@ -659,7 +401,7 @@ describe("execution plan compilation", () => {
   });
 
   it("keeps call, mode, deadline and environment outside the permission digest", () => {
-    const facts = invocation([]);
+    const facts = invocation();
     const request = compileTestRequest({ invocation: facts, operation: { kind: "shell", command: "echo ok" }, workspace });
     const changedStart = compileTestRequest({ invocation: facts, operation: { kind: "shell", command: "echo changed" },
       workspace, mode: "auto-review", environment: { PATH: "C:\\Windows\\System32" }, deadlineMs: 60_000 });
@@ -668,16 +410,7 @@ describe("execution plan compilation", () => {
   });
 
   it("freezes every nested object and array of a compiled plan", () => {
-    const facts = invocation([
-      {
-        id: "scope-1",
-        surface: "write",
-        target: join(workspace, "out.txt"),
-        access: "write",
-        state: "allow",
-        source: "user",
-      },
-    ]);
+    const facts = invocation();
     const request = compileTestRequest({ invocation: facts, operation: { kind: "shell", command: "echo ok" }, workspace,
       baselineFilesystem: [{ path: workspace, access: "write", granularity: "directory" }],
       network: { kind: "destinations", destinations: [{ host: "example.com", port: 443 }] } });

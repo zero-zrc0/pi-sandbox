@@ -38,7 +38,7 @@ import type {
   DecisionApproverNodeDependencies,
   DecisionNodeEvent,
 } from "#approve-core/nodes/decision-approver/types";
-import { DEFAULT_INSTRUCTIONS } from "#approve-core/nodes/llm-approver/instructions";
+import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 import { reviewDigest } from "#approve-core/context/types";
 
 const LLM_APPROVER_NODE_ID = "builtin/llm-approver";
@@ -104,9 +104,10 @@ export type ModelJudgeConfig =
     }
   | {
       readonly kind: "custom";
-      readonly baseUrl: string;
+      readonly url: string;
       readonly modelId: string;
       readonly apiKey?: string;
+      readonly sendModel?: boolean;
       readonly timeoutMs?: number;
       readonly contextBudgetTokens?: number;
       readonly allowConfidenceThreshold?: number;
@@ -119,7 +120,6 @@ export interface ApproverConfig {
   readonly instructions?: string;
   readonly judge?: ModelJudgeConfig;
   readonly timeoutMs?: number;
-  readonly queueTimeoutMs?: number;
   readonly decisionContextAcquisition?: "llm" | "decision";
 }
 
@@ -257,7 +257,7 @@ function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies
           contextWindow: model.contextWindow,
           maxTokens: model.maxTokens,
         }),
-        rubric: input.rubric ?? DEFAULT_INSTRUCTIONS,
+        rubric: input.rubric ?? REVIEW_PROMPT,
         guidance: input.guidance ?? [],
         framingMarginTokens: 0,
       };
@@ -287,9 +287,10 @@ function decisionDependencies(
       if (judge.kind === "custom") {
         return {
           kind: "custom",
-          baseUrl: judge.baseUrl,
+          url: judge.url,
           modelId: judge.modelId,
           apiKey: judge.apiKey,
+          ...(judge.sendModel === undefined ? {} : { sendModel: judge.sendModel }),
           timeoutMs: positiveSafeInteger(
             judge.timeoutMs ?? input.approver.timeoutMs,
             DEFAULT_CLASSIFIER_TIMEOUT_MS,
@@ -335,7 +336,7 @@ function decisionDependencies(
     },
     classify: input.classify,
     verifyFacts: input.verifyFacts,
-    ...(input.rubric === undefined ? {} : { rubric: input.rubric }),
+    rubric: input.rubric ?? REVIEW_PROMPT,
     ...(input.approver.decisionContextAcquisition === undefined
       ? {}
       : { contextAcquisition: input.approver.decisionContextAcquisition }),

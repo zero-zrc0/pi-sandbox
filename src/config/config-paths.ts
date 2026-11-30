@@ -9,8 +9,6 @@ export const COMPAT_PATH_NAMES = Object.freeze({
   debugLogFileName: "debug.jsonl",
   reviewLogFileName: "review.jsonl",
   agentsDirName: "agents",
-  legacyPolicyFileName: "policy.json",
-  legacyExtensionConfigFileName: "config.json",
 } as const);
 
 export function resolveGlobalExtensionConfigDir(agentDir: string): string {
@@ -25,7 +23,6 @@ export function resolveDebugLogFile(agentDir: string): string {
 export interface ConfigPathRoots {
   readonly agentDir: string;
   readonly cwd: string;
-  readonly extensionRoot: string;
 }
 
 export interface ConfigPaths {
@@ -37,9 +34,6 @@ export interface ConfigPaths {
   readonly debugLogFile: string;
   readonly reviewLogFile: string;
   readonly projectAgentsDir: string;
-  readonly legacyGlobalPolicyFile: string;
-  readonly legacyProjectPolicyFile: string;
-  readonly legacyExtensionConfigFile: string;
 }
 
 export function resolveConfigPaths(roots: ConfigPathRoots): ConfigPaths {
@@ -64,16 +58,6 @@ export function resolveConfigPaths(roots: ConfigPathRoots): ConfigPaths {
       COMPAT_PATH_NAMES.projectDirName,
       COMPAT_PATH_NAMES.agentsDirName,
     ),
-    legacyGlobalPolicyFile: joinPath(roots.agentDir, COMPAT_PATH_NAMES.legacyPolicyFileName),
-    legacyProjectPolicyFile: joinPath(
-      roots.cwd,
-      COMPAT_PATH_NAMES.projectDirName,
-      COMPAT_PATH_NAMES.legacyPolicyFileName,
-    ),
-    legacyExtensionConfigFile: joinPath(
-      roots.extensionRoot,
-      COMPAT_PATH_NAMES.legacyExtensionConfigFileName,
-    ),
   };
 }
 
@@ -97,23 +81,6 @@ export function joinPath(base: string, ...segments: readonly string[]): string {
     result += `${needsSeparator ? separator : ""}${part}`;
   }
   return result;
-}
-
-/**
- * Compares two config paths without touching the filesystem. Both values are
- * rewritten to the separator of `left`, trailing separators are dropped (a
- * bare root is kept), then the values are compared exactly — unless either
- * side looks Windows-like (drive letter or backslash), in which case the
- * comparison is ASCII-case-insensitive. Dot segments are not resolved.
- */
-export function samePath(left: string, right: string): boolean {
-  const separator = separatorFor(left);
-  const normalizedLeft = trimTrailingSeparators(normalizeSeparators(left, separator));
-  const normalizedRight = trimTrailingSeparators(normalizeSeparators(right, separator));
-  if (looksWindowsPath(left) || looksWindowsPath(right)) {
-    return asciiLower(normalizedLeft) === asciiLower(normalizedRight);
-  }
-  return normalizedLeft === normalizedRight;
 }
 
 function looksWindowsPath(value: string): boolean {
@@ -146,12 +113,4 @@ function trimTrailingSeparators(value: string): string {
     end -= 1;
   }
   return value.slice(0, end);
-}
-
-function normalizeSeparators(value: string, separator: string): string {
-  return value.replace(/[\\/]/g, separator);
-}
-
-function asciiLower(value: string): string {
-  return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
 }

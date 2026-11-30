@@ -1,11 +1,9 @@
 /**
- * Session-scoped memory for `ask` decisions (design §5.6).
+ * Session-scoped memory for explicit `ask` decisions.
  *
- * When the rule table yields `ask`, the human prompt may offer to remember the
- * choice for the rest of the session. Only an explicit human selection writes
- * here; reviewer-model decisions never do, so an automated approval cannot
- * widen its own authority. The memory lives in one host session, never touches
- * disk, and is dropped when the session ends.
+ * Only an explicit human selection writes here; reviewer-model decisions never
+ * do, so an automated approval cannot widen its own authority. The memory lives
+ * in one host session, never touches disk, and is dropped when the session ends.
  *
  * The key is the tool name plus the canonical JSON of the call arguments, so
  * any argument change asks again.
@@ -58,7 +56,6 @@ export function createAskSessionMemory(limit = ASK_SESSION_LIMIT): AskSessionMem
       if (decision !== "allow" && decision !== "deny") return;
       if (typeof requestId !== "string" || requestId.length === 0) return;
       const key = askSessionKey(toolName, args);
-      // Re-inserting moves the key to the newest position for FIFO eviction.
       entries.delete(key);
       entries.set(key, Object.freeze({ decision, requestId }));
       while (entries.size > cap) {

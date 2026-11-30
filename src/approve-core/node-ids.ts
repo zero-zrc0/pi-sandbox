@@ -26,7 +26,5 @@ export const BUILTIN_MODEL_NODES = [
   "builtin/decision-approver",
 ] as const;
 
-export const BUILTIN_TAIL_NODES = ["builtin/human"] as const;
-
 export const BUILTIN_REVIEW_DEBUG_NODE = "builtin/review-debug" as const;
 export const BUILTIN_OBSERVER_NODES = [BUILTIN_REVIEW_DEBUG_NODE] as const;

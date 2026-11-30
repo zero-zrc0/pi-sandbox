@@ -100,7 +100,7 @@ describe("tool invocation facts", () => {
       .toEqual({ ok: false, reason: "tool-definition-invalid" });
   });
 
-  it("freezes the captured call and binds its scopes into a verifiable digest", () => {
+  it("freezes the captured call and binds its execution into a verifiable digest", () => {
     const capture = captureToolInvocationSeed({
       event: {
         type: "tool_call",
@@ -135,16 +135,6 @@ describe("tool invocation facts", () => {
 
     const finalized = finalizeToolInvocation(capture.seed, {
       requestId: "session-1:call-1",
-      scopes: [
-        {
-          id: "read-file",
-          surface: "path_read",
-          target: "C:\\work\\notes.txt",
-          access: "read",
-          state: "allow",
-          source: "approval-chain",
-        },
-      ],
       executionBinding: {
         status: "bound",
         owner: "pi-sandbox",
@@ -159,13 +149,15 @@ describe("tool invocation facts", () => {
 
     const invocation = finalized.invocation;
     expect(invocation.action.effectiveArguments).toEqual({ path: "notes.txt" });
-    expect(invocation.action.scopes[0]).toMatchObject({
-      target: "C:\\work\\notes.txt",
-      state: "allow",
+    expect(invocation.executionBinding).toMatchObject({
+      status: "bound",
+      toolName: "read",
+      bindingId: "builtin:v1",
     });
+    expect(invocation.action).not.toHaveProperty("scopes");
     expect(invocation.requester).toMatchObject({ sessionId: "session-1", agentName: null });
     expect(Object.isFrozen(invocation.action.effectiveArguments)).toBe(true);
-    expect(Object.isFrozen(invocation.action.scopes[0])).toBe(true);
+    expect(Object.isFrozen(invocation.executionBinding)).toBe(true);
     expect(toolInvocationDigestMatches(invocation)).toBe(true);
 
     const changed = {

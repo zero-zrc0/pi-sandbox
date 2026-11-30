@@ -5,6 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sentenceFor } from "../../src/approve-core/reasons";
 import { createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "../../src/sandbox/bypass";
 
 const TARGET = "bypass_test_plugin";
@@ -58,6 +59,7 @@ function setup(options: {
   const defaultExecute = vi.fn(async () => result);
   const validateElevation = vi.fn(() => true);
   const bypass = createSandboxBypass({
+    renderReason: sentenceFor,
     mode: () => mode,
     policyRevision: () => policyRevision,
     resolveHostTool: (name, schema) =>
@@ -65,9 +67,9 @@ function setup(options: {
         ? targetDefinition
         : undefined,
     recordExecution: recorded,
-    prepareElevation: (_name, _args, tier) => ({
-      tier,
-      scope: [{ path: "C:/workspace/target.txt", access: "write" }],
+    prepareElevation: (_name, args, tier) => ({
+      elevation: { tier },
+      arguments: args,
     }),
     executeDefault: defaultExecute,
     validateElevation,
@@ -139,10 +141,13 @@ describe("one-time sandbox bypass tool", () => {
     expect(test.bypass.tool.name).toBe("request_tool_elevation");
     expect(test.bypass.tool.description).toContain("one-time elevation");
     expect(test.bypass.tool.parameters.properties).toHaveProperty("tier");
+    expect(test.bypass.tool.parameters.properties).not.toHaveProperty("scope");
     const original = test.requestInput();
     test.bypass.setReviewer(async (input) => {
       expect(input.targetToolName).toBe(TARGET);
+      expect(input.toolDescription).toBe(TARGET);
       expect(input.arguments).toEqual({ marker: "fixed" });
+      expect(input.originalArguments).toEqual({ marker: "fixed" });
       expect(input.reason).toContain("one call");
       original.arguments.marker = "mutated after preflight";
       return undefined;
@@ -170,7 +175,7 @@ describe("one-time sandbox bypass tool", () => {
     const untrusted = setup({ controlled: false });
     const reviewer = vi.fn(async () => undefined);
     untrusted.bypass.setReviewer(reviewer);
-    await expect(untrusted.execute()).rejects.toThrow("sandbox-bypass:target-executor-unavailable");
+    await expect(untrusted.execute()).rejects.toThrow("Host execution is not available for this call.");
     expect(reviewer).not.toHaveBeenCalled();
 
     const differentArguments = setup();
@@ -187,24 +192,24 @@ describe("one-time sandbox bypass tool", () => {
     await expect(test.execute("missing-tier-call", undefined, {
       ...test.requestInput(),
       tier: undefined,
-    } as never)).rejects.toThrow("sandbox-bypass:invalid-request");
+    } as never)).rejects.toThrow("Unknown reason denied.");
     await expect(test.execute("unknown-call", undefined, { ...test.requestInput(), toolName: "missing-tool" }))
-      .rejects.toThrow("sandbox-bypass:unknown-tool");
+      .rejects.toThrow("Unknown reason denied.");
     await expect(test.execute("self-call", undefined, {
       reason: "self",
       toolName: SANDBOX_BYPASS_TOOL_NAME,
       arguments: {},
       tier: "host",
-    })).rejects.toThrow("sandbox-bypass:self-target-forbidden");
+    })).rejects.toThrow("Unknown reason denied.");
     await expect(test.execute("schema-call", undefined, test.requestInput({ marker: 42 })))
-      .rejects.toThrow("sandbox-bypass:arguments-do-not-match");
+      .rejects.toThrow("Unknown reason denied.");
     expect(test.targetExecute).not.toHaveBeenCalled();
   });
 
   it("does not execute after a denied or invalidated approval", async () => {
     const denied = setup();
-    denied.bypass.setReviewer(async () => ({ block: true, reason: "approval-chain:denied" }));
-    await expect(denied.execute()).rejects.toThrow("approval-chain:denied");
+    denied.bypass.setReviewer(async () => ({ block: true, reason: "Human denied." }));
+    await expect(denied.execute()).rejects.toThrow("Human denied.");
     expect(denied.targetExecute).not.toHaveBeenCalled();
 
     const invalidated = setup();
@@ -212,12 +217,12 @@ describe("one-time sandbox bypass tool", () => {
       invalidated.setPolicyRevision("policy-2");
       return undefined;
     });
-    await expect(invalidated.execute()).rejects.toThrow("approval-invalidated-by-policy-change");
+    await expect(invalidated.execute()).rejects.toThrow("Host check failed.");
     expect(invalidated.targetExecute).not.toHaveBeenCalled();
 
     const failedReview = setup();
     failedReview.bypass.setReviewer(async () => { throw new Error("reviewer-timeout"); });
-    await expect(failedReview.execute()).rejects.toThrow("reviewer-timeout");
+    await expect(failedReview.execute()).rejects.toThrow("The approval check failed.");
     expect(failedReview.targetExecute).not.toHaveBeenCalled();
   });
 
@@ -227,7 +232,7 @@ describe("one-time sandbox bypass tool", () => {
       wrongSession.setSessionId("other-session");
       return undefined;
     });
-    await expect(wrongSession.execute()).rejects.toThrow("approval-invalidated-by-policy-change");
+    await expect(wrongSession.execute()).rejects.toThrow("Host check failed.");
     expect(wrongSession.targetExecute).not.toHaveBeenCalled();
     wrongSession.bypass.clearSession("bypass-session");
     expect(wrongSession.getActiveTools()).toEqual([SANDBOX_BYPASS_TOOL_NAME]);
@@ -236,7 +241,7 @@ describe("one-time sandbox bypass tool", () => {
     cancelled.bypass.setReviewer(async () => undefined);
     const abort = new AbortController();
     abort.abort();
-    await expect(cancelled.execute("bypass-call", abort.signal)).rejects.toThrow("cancelled-before-review");
+    await expect(cancelled.execute("bypass-call", abort.signal)).rejects.toThrow("Operation aborted");
     expect(cancelled.targetExecute).not.toHaveBeenCalled();
   });
 
@@ -260,7 +265,7 @@ describe("one-time sandbox bypass tool", () => {
       test.validateElevation.mockReturnValue(false);
       return undefined;
     });
-    await expect(test.execute()).rejects.toThrow("target-scope-changed");
+    await expect(test.execute()).rejects.toThrow("Host check failed.");
     expect(test.targetExecute).not.toHaveBeenCalled();
   });
 

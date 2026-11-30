@@ -6,7 +6,6 @@ import {
 import { SessionRuleStore } from "#approve-core/policy/session-rules";
 import {
   bashCommandIntent,
-  fixedValuesIntent,
   pathValuesIntent,
   rawToolIntent,
 } from "#approve-core/utils/access-intent/access-intent";
@@ -291,13 +290,5 @@ describe("tool-level queries", () => {
     const { manager } = harness({ permission: { mcp: "deny" } });
     expect(manager.toolState("mcp__gh__issues")).toBe("deny");
     expect(manager.isToolFullyDenied("mcp__gh__issues")).toBe(true);
-  });
-});
-
-describe("fixed-value intents", () => {
-  it("evaluates the given candidates in order", () => {
-    const { manager } = harness({ permission: { skill: { deploy: "deny" } } });
-    const result = manager.check(fixedValuesIntent("skill", ["deploy"]));
-    expect(result).toMatchObject({ toolName: "skill", state: "deny", source: "skill" });
   });
 });

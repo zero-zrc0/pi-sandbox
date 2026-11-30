@@ -5,7 +5,6 @@ import type { CodemodeResult, CodemodeToolContext } from "@earendil-works/pi-cod
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createCodemodeHostToolExecutor } from "#sandbox/codemode/host-execution";
-import { hasApprovedCodemodeScope } from "#sandbox/codemode/approval-scope";
 import type { CodemodeRuntimeRequest } from "#sandbox/codemode/supervisor";
 
 function deferred<T>() {
@@ -308,7 +307,6 @@ describe("Codemode host execution", () => {
   });
 
   it("keeps partial script output and prior tool calls when the script fails", async () => {
-    let nestedScope = false;
     const context = {
       tools: [{
         name: "echo",
@@ -319,7 +317,6 @@ describe("Codemode host execution", () => {
       }],
       sessionManager: { getSessionId: () => "host-execution-session", getBranch: () => [] },
       executeTool: async () => {
-        nestedScope = hasApprovedCodemodeScope("host-execution-session");
         return {
         isError: false,
         toolCall: { id: "codemode-parent/1" },
@@ -349,8 +346,6 @@ describe("Codemode host execution", () => {
     const output = result.content.filter(block => block.type === "text").map(block => block.text).join("\n");
 
     expect(result.isError).toBe(true);
-    expect(nestedScope).toBe(true);
-    expect(hasApprovedCodemodeScope("host-execution-session")).toBe(false);
     expect(output).toContain("partial result");
     expect(output).toContain("Error: later step failed");
     expect(output).toContain("Tool calls made before the failure (they are not undone): echo (ok)");

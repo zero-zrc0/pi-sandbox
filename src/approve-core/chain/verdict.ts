@@ -25,6 +25,8 @@
  * an escalation ask, so a broken plugin can never widen access.
  */
 import type { PermissionMode } from "../../contracts";
+import type { Reason } from "../contracts";
+import { isReasonCode } from "../reasons";
 
 export type Decision = "allow" | "ask" | "deny";
 
@@ -37,14 +39,12 @@ export type AskTarget = "allow" | "escalate";
  */
 export type HandlerKind = "base" | "restriction" | "grant";
 
-export interface HandlerResult {
-  readonly action: "pass" | "unknown" | Decision;
-  readonly reason?: string;
-  /**
-   * Only meaningful with `action: "ask"`. `escalate` marks an elevation ask.
-   */
-  readonly askFor?: AskTarget;
-}
+export type HandlerResult =
+  | { readonly action: "pass" }
+  | { readonly action: "unknown"; readonly reason?: Reason }
+  | { readonly action: "allow"; readonly reason?: Reason }
+  | { readonly action: "ask"; readonly reason: Reason; readonly askFor?: AskTarget }
+  | { readonly action: "deny"; readonly reason: Reason };
 
 /** `none` is "no link has stated an opinion yet", not an ask. */
 export type VerdictState = "none" | "unknown" | Decision;
@@ -55,8 +55,8 @@ export interface Verdict {
   readonly askFor?: AskTarget;
   /** Legacy marker for `askFor: "escalate"`; reviewers may authorize the exact call. */
   readonly locked: boolean;
-  /** Machine-readable reason; empty for `none`. */
-  readonly reason: string;
+  /** Machine-readable reason for unknown, ask and deny outcomes. */
+  readonly reason?: Reason;
   /** The id of the link that produced the current state. */
   readonly source: string;
 }
@@ -65,20 +65,19 @@ export interface Verdict {
 export const NO_VERDICT: Verdict = Object.freeze({
   state: "none",
   locked: false,
-  reason: "",
   source: "",
 });
 
-export function allowVerdict(reason: string, source: string): Verdict {
-  return Object.freeze({ state: "allow", locked: false, reason, source });
+export function allowVerdict(source: string): Verdict {
+  return Object.freeze({ state: "allow", locked: false, source });
 }
 
-export function unknownVerdict(reason: string, source: string): Verdict {
-  return Object.freeze({ state: "unknown", locked: false, reason, source });
+export function unknownVerdict(reason: Reason | undefined, source: string): Verdict {
+  return Object.freeze({ state: "unknown", locked: false, ...(reason === undefined ? {} : { reason }), source });
 }
 
 export function askVerdict(
-  reason: string,
+  reason: Reason,
   source: string,
   options: { readonly askFor?: AskTarget } = {},
 ): Verdict {
@@ -91,7 +90,7 @@ export function askVerdict(
   });
 }
 
-export function denyVerdict(reason: string, source: string): Verdict {
+export function denyVerdict(reason: Reason, source: string): Verdict {
   return Object.freeze({ state: "deny", locked: false, reason, source });
 }
 
@@ -133,7 +132,7 @@ export function composeVerdict(
   source: string,
 ): ComposeOutcome {
   const failClosed = (reason: string): ComposeOutcome => ({
-    verdict: askVerdict(`chain:invalid-handler-result:${reason}`, source, {
+    verdict: askVerdict({ code: "APPROVAL_ERROR", detail: `${source}: ${reason}` }, source, {
       askFor: "escalate",
     }),
     violation: reason,
@@ -153,15 +152,14 @@ export function composeVerdict(
   if (result.action === "deny") {
     // A grant exists to widen, never to narrow.
     if (kind === "grant") return failClosed("grant-cannot-deny");
-    return { verdict: denyVerdict(result.reason ?? current.reason, source) };
+    return { verdict: denyVerdict(result.reason, source) };
   }
 
   if (result.action === "allow") {
     // A restriction may only tighten, so an allow from one is a broken link.
     if (kind === "restriction") return failClosed("restriction-cannot-allow");
-    const reason = result.reason ?? current.reason;
     if (current.state === "none" || current.state === "unknown") {
-      return { verdict: allowVerdict(reason, source) };
+      return { verdict: allowVerdict(source) };
     }
     if (current.state === "allow") return { verdict: current };
     return { verdict: current };
@@ -197,7 +195,7 @@ export function strongestVerdict(verdicts: readonly Verdict[]): Verdict {
       (target, verdict) => strongerAskTarget(target, verdict.askFor),
       undefined,
     );
-    return askVerdict(winner.reason, winner.source, {
+    return askVerdict(winner.reason ?? { code: "UNKNOWN_DENIED" }, winner.source, {
       ...(askFor === undefined ? {} : { askFor }),
     });
   }
@@ -233,7 +231,8 @@ export function isHandlerResult(value: unknown): value is HandlerResult {
     // A pass carries no opinion; extra fields would be silently dropped.
     return candidate.reason === undefined && candidate.askFor === undefined;
   }
-  if (candidate.reason !== undefined && typeof candidate.reason !== "string") return false;
+  if (candidate.reason !== undefined && !isReason(candidate.reason)) return false;
+  if ((candidate.action === "ask" || candidate.action === "deny") && candidate.reason === undefined) return false;
   if (
     candidate.askFor !== undefined &&
     candidate.askFor !== "allow" &&
@@ -245,6 +244,16 @@ export function isHandlerResult(value: unknown): value is HandlerResult {
   // a contradiction the runner must not silently accept.
   if (candidate.action !== "ask" && candidate.askFor !== undefined) return false;
   return true;
+}
+
+function isReason(value: unknown): value is Reason {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const hasDetail = Object.hasOwn(record, "detail");
+  const keys = Object.keys(record);
+  return keys.length === (hasDetail ? 2 : 1) &&
+    isReasonCode(record.code) &&
+    (!hasDetail || typeof record.detail === "string");
 }
 
 /** Re-exported for handlers that only need the mode type. */

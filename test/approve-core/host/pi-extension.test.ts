@@ -41,6 +41,7 @@ import type {
   StepCapture,
   StepCaptureInput,
   UnitPreparation,
+  Reason,
 } from "#approve-core/contracts";
 import type { NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-core/runtime";
 import { createApprovalNodeHost } from "#approve-core/node-loader/manager";
@@ -294,9 +295,13 @@ function makeResult(
   toolCallId: string,
   decision: "allow" | "deny" | "escalate",
   generation: number,
-  reason = "worked-example reason",
+  reason?: Reason,
 ): FinalCallResult {
   const publishedAt = Date.now();
+  const deniedReason = reason ?? {
+    code: decision === "escalate" ? "MODE_ELEVATION_DENIED" as const : "UNKNOWN_DENIED" as const,
+    detail: "worked-example reason",
+  };
   return {
     stepKey: capture.stepKey,
     sessionId: capture.sessionId,
@@ -304,7 +309,7 @@ function makeResult(
     revision: 2,
     generation,
     decision,
-    reasons: decision === "allow" ? [] : [{ unitId: `${toolCallId}:whole`, decision, askFor: decision === "escalate" ? "escalate" : undefined, reason }],
+    reasons: decision === "allow" ? [] : [{ unitId: `${toolCallId}:whole`, decision, askFor: decision === "escalate" ? "escalate" : undefined, reason: deniedReason }],
     publishedAt,
     expiresAt: publishedAt + 300_000,
   } as unknown as FinalCallResult;
@@ -346,7 +351,7 @@ function chainResult(
   toolCallId: string,
   decision: "allow" | "deny" | "escalate",
   generation: number,
-  reason?: string,
+  reason?: Reason,
 ): RunStepChainResult {
   return {
     ok: true,
@@ -361,7 +366,7 @@ function chainResult(
 
 function chainResults(
   capture: StepCapture,
-  decisions: readonly { toolCallId: string; decision: "allow" | "deny" | "escalate"; reason?: string }[],
+  decisions: readonly { toolCallId: string; decision: "allow" | "deny" | "escalate"; reason?: Reason }[],
   generation: number,
 ): RunStepChainResult {
   return {
@@ -498,7 +503,10 @@ async function harness(options: {
   readonly runChain?: RunChainPort;
   readonly captureStep?: CaptureStepPort;
   readonly useRealMemory?: boolean;
-  readonly sessionPathApproval?: (request: SessionPathApprovalRequest) => { surface: "path_read" | "path_write"; scope: string; remember(decision: "allow" | "deny"): void } | undefined;
+  readonly sessionPathApproval?: (request: SessionPathApprovalRequest) => {
+    surfaces: readonly ("path_read" | "path_write")[]; scope: string;
+    remember(decision: "allow" | "deny"): void;
+  } | undefined;
 } = {}): Promise<Harness> {
   const session = makeSession();
   const ctx = makeContext(session);
@@ -843,7 +851,7 @@ describe("host publication lifecycle (§5)", () => {
 
     // The old step is fenced: its late allow is never published.
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-1", "allow", 1));
-    expect(await call).toEqual({ block: true, reason: expect.stringContaining("permission:generation-stale") });
+    expect(await call).toEqual({ block: true, reason: "Host check failed." });
 
     // A step started afterwards uses the current publication.
     const next = h.toolCall("call-2");
@@ -875,7 +883,7 @@ describe("host tool call processing (§6)", () => {
     extension.install(api.api);
     await api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
     const answer = await api.fire("tool_call", { type: "tool_call", toolCallId: "call-1", toolName: "bash", input: { command: "ls" } } as unknown as ToolCallEvent, ctx);
-    expect(answer).toEqual({ block: true, reason: expect.stringContaining("permission:config-unavailable") });
+    expect(answer).toEqual({ block: true, reason: "Approval channel unavailable." });
   });
 
   it("passes an allow result through and blocks a deny with the aggregated reasons", async () => {
@@ -891,7 +899,7 @@ describe("host tool call processing (§6)", () => {
     denied.chain.resolve(chainResult(denied.chain.calls[0]!.capture, "call-2", "deny", 1));
     const answer = await denyCall;
     expect(answer?.block).toBe(true);
-    expect(answer?.reason).toContain("worked-example reason");
+    expect(answer?.reason).toBe("Unknown reason denied.");
   });
 
   it("maps an escalation result to a block when no sandbox channel exists", async () => {
@@ -901,7 +909,7 @@ describe("host tool call processing (§6)", () => {
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-3", "escalate", 1));
     expect(await call).toMatchObject({
       block: true,
-      reason: expect.stringContaining("ordinary-host-execution-forbidden"),
+      reason: "This call cannot run with host permissions. Try to use request_tool_elevation.",
     });
   });
 
@@ -909,7 +917,7 @@ describe("host tool call processing (§6)", () => {
     let h!: Harness;
     h = await harness({ onAnalyze: () => h.memory.bumpAuthorization() });
     const answer = await h.toolCall("call-4");
-    expect(answer).toEqual({ block: true, reason: expect.stringContaining("permission:evidence-changed") });
+    expect(answer).toEqual({ block: true, reason: "Host check failed." });
     expect(h.chain.calls).toHaveLength(0);
   });
 
@@ -984,12 +992,12 @@ describe("host tool call processing (§6)", () => {
     await Promise.resolve();
     h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
       { toolCallId: "call-a", decision: "allow" },
-      { toolCallId: "call-b", decision: "deny", reason: "second call denied" },
+      { toolCallId: "call-b", decision: "deny", reason: { code: "UNKNOWN_DENIED", detail: "second call denied" } },
     ], 1));
     expect(await first).toBeUndefined();
     const secondAnswer = await second;
     expect(secondAnswer?.block).toBe(true);
-    expect(secondAnswer?.reason).toContain("second call denied");
+    expect(secondAnswer?.reason).toBe("Unknown reason denied.");
     expect(h.chain.calls).toHaveLength(1);
   });
 
@@ -1021,8 +1029,8 @@ describe("host tool call processing (§6)", () => {
     await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
     expect(h.publications.disposed).toEqual([]);
     release();
-    expect(await first).toEqual({ block: true, reason: expect.stringContaining("permission:generation-stale") });
-    expect(await second).toEqual({ block: true, reason: expect.stringContaining("permission:generation-stale") });
+    expect(await first).toEqual({ block: true, reason: "Host check failed." });
+    expect(await second).toEqual({ block: true, reason: "Host check failed." });
     await waitFor(() => h.publications.disposed.includes(1), "preparation reference release");
     expect(h.publications.disposed).toEqual([1]);
     expect(h.chain.calls).toHaveLength(0);
@@ -1053,7 +1061,7 @@ describe("host tool call processing (§6)", () => {
     await waitFor(() => releases.length === 1, "first retry preparation");
     await h.fire("input", { type: "input", text: "new task", source: "interactive" });
     expect(signals[0]?.aborted).toBe(true);
-    expect(await first).toEqual({ block: true, reason: expect.stringContaining("permission:evidence-changed") });
+    expect(await first).toEqual({ block: true, reason: "Host check failed." });
 
     const retry = h.toolCall("call-a", "bash", { command: "ls" });
     await waitFor(() => releases.length === 2, "replacement preparation");
@@ -1094,17 +1102,17 @@ describe("host tool call processing (§6)", () => {
     await waitFor(() => h.analysis.calls[0]?.directCalls.length === 2, "complete manifest analysis");
     h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
       { toolCallId: "call-first", decision: "allow" },
-      { toolCallId: "call-second", decision: "deny", reason: "outside write denied" },
+      { toolCallId: "call-second", decision: "deny", reason: { code: "MODE_ELEVATION_DENIED", detail: "outside write denied" } },
     ], 1));
     expect(await first).toBeUndefined();
 
     const second = await h.toolCall("call-second", "write", secondInput);
-    expect(second?.reason).toContain("outside write denied");
+    expect(second?.reason).toBe("Mode policy denied this elevation.");
     expect(h.chain.calls).toHaveLength(1);
 
     expect(await h.toolCall("call-first", "write", firstInput)).toEqual({
       block: true,
-      reason: expect.stringContaining("permission:duplicate-call"),
+      reason: "Host check failed.",
     });
     expect(h.chain.calls).toHaveLength(1);
   });
@@ -1130,9 +1138,9 @@ describe("host tool call processing (§6)", () => {
       { toolCallId: "call-a", decision: "allow" },
       { toolCallId: "call-b", decision: "allow" },
     ], 1));
-    expect(await changed).toEqual({ block: true, reason: expect.stringContaining("permission:capture-mismatch") });
-    expect(await renamed).toEqual({ block: true, reason: expect.stringContaining("permission:duplicate-call") });
-    expect(await nested).toEqual({ block: true, reason: expect.stringContaining("permission:duplicate-call") });
+    expect(await changed).toEqual({ block: true, reason: "Host check failed." });
+    expect(await renamed).toEqual({ block: true, reason: "Host check failed." });
+    expect(await nested).toEqual({ block: true, reason: "Host check failed." });
     expect(await first).toBeUndefined();
   });
 
@@ -1152,7 +1160,7 @@ describe("host tool call processing (§6)", () => {
     void call.then(() => { settled = true; });
     await waitFor(() => settled || h.chain.calls.length > 0, "invalidated result or chain");
     if (h.chain.calls.length > 0) h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-delayed", "allow", 1));
-    expect(await call).toEqual({ block: true, reason: expect.stringContaining("permission:evidence-changed") });
+    expect(await call).toEqual({ block: true, reason: "Host check failed." });
     expect(h.chain.calls).toHaveLength(0);
   });
 
@@ -1211,13 +1219,13 @@ describe("host sandbox bypass channel (§6)", () => {
       targetToolName: "write",
       arguments: { path: "a.txt", content: "x" },
       reason: "first",
-      elevation: { tier: "host" as const, scope: [{ path: "a.txt", access: "write" as const }] },
+      elevation: { tier: "host" as const },
     };
     const first = h.extension.reviewSandboxBypass(request, h.ctx as never);
     await waitFor(() => h.chain.calls.length === 1, "bypass chain run");
     const changed = h.extension.reviewSandboxBypass({ ...request, reason: "second" }, h.ctx as never);
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, request.toolCallId, "escalate", 1));
-    expect(await changed).toMatchObject({ block: true, reason: expect.stringContaining("permission:capture-mismatch") });
+    expect(await changed).toEqual({ block: true, reason: "Host check failed." });
     expect(await first).toBeUndefined();
   });
 
@@ -1229,12 +1237,13 @@ describe("host sandbox bypass channel (§6)", () => {
         targetToolName: "write",
         arguments: { path: "a.txt", content: "x" },
         reason: "need host access",
-        elevation: { tier: "host", scope: [{ path: "a.txt", access: "write" }] },
+        elevation: { tier: "host" },
       },
       h.ctx as never,
     );
     await waitFor(() => h.chain.calls.length === 1, "bypass chain run");
-    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6", "escalate", 1, "need host access"));
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6", "escalate", 1,
+      { code: "MODE_ELEVATION_DENIED", detail: "need host access" }));
     const answer = await answerPromise;
     expect(answer).toBeUndefined();
   });
@@ -1247,14 +1256,44 @@ describe("host sandbox bypass channel (§6)", () => {
         targetToolName: "write",
         arguments: { path: "a.txt", content: "x" },
         reason: "need host access",
-        elevation: { tier: "host", scope: [{ path: "a.txt", access: "write" }] },
+        elevation: { tier: "host" },
       },
       h.ctx as never,
     );
     await waitFor(() => h.chain.calls.length === 1, "bypass deny chain run");
-    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6d", "deny", 1, "denied by the reviewer"));
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6d", "deny", 1,
+      { code: "HUMAN_DENIED", detail: "denied by the reviewer" }));
     const answer = await answerPromise;
-    expect(answer).toEqual({ block: true, reason: "permission:denied: denied by the reviewer" });
+    expect(answer).toEqual({ block: true, reason: "Human denied." });
+  });
+
+  it("shows classifier faults as the fixed approval error sentence", async () => {
+    const { runStepChain } = await import("#approve-core/runtime");
+    const { captureStep } = await import("#approve-core/contracts");
+    const binding = nodeBinding("builtin/decision-approver", "post", null);
+    const faultingBinding: NodeBinding = {
+      ...binding,
+      node: {
+        ...binding.node,
+        evaluate: () => { throw new Error("Provider is not configured"); },
+      },
+    };
+    const h = await harness({
+      modes: ["read-only"],
+      nodes: [faultingBinding],
+      captureStep,
+      runChain: input => runStepChain(input),
+    });
+
+    const answer = await h.extension.reviewSandboxBypass({
+      toolCallId: "classifier-fault",
+      targetToolName: "write",
+      arguments: { path: "notes.txt", content: "safe" },
+      reason: "save output",
+      elevation: { tier: "host" },
+    }, h.ctx as never);
+
+    expect(answer).toEqual({ block: true, reason: "The approval check failed." });
   });
 });
 
@@ -1376,7 +1415,7 @@ describe("default human selector facts (§9)", () => {
     const h = await harness({
       sandbox: { guard: async (_event, _ctx, review) => review({ ask: true }) },
       runChain: async input => chainResult(input.capture, input.capture.directCalls[0]!.toolCallId,
-        "escalate", input.generation, "risk:workspace-bulk-delete:needs-confirmation:recursive-delete"),
+        "escalate", input.generation, { code: "DANGER_DENIED", detail: "workspace-bulk-delete needs-confirmation recursive-delete" }),
     });
     expect(await h.toolCall("delete-build", "bash", { command: "rm -rf build" })).toBeUndefined();
   });
@@ -1388,7 +1427,13 @@ describe("default human selector facts (§9)", () => {
         toolCallId: "call-9",
         decision: "ask",
         askFor: escalation ? "escalate" : "allow",
-        reasons: [{ unitId: "u", decision: "ask", reason: escalation ? "sandbox blocked the write" : "write outside workspace" }],
+        reasons: [{
+          unitId: "u",
+          decision: "ask",
+          reason: escalation
+            ? { code: "SANDBOX_DENIED_OUTSIDE", detail: "sandbox blocked the write" }
+            : { code: "SENSITIVE_PATH_DENIED", detail: "write outside workspace" },
+        }],
         pendingUnitIds: [],
       } as never,
       state: {} as never,
@@ -1396,10 +1441,10 @@ describe("default human selector facts (§9)", () => {
     };
   }
 
-  it("shows the reason, tool and final arguments for an escalation request", () => {
+  it("shows the escalation, tool and final arguments without rendering policy reasons", () => {
     const facts = humanPromptFacts(request(true));
     expect(facts.escalation).toBe(true);
-    expect(facts.title).toContain("sandbox blocked the write");
+    expect(facts.title).not.toContain("Sandbox denied: outside project.");
     expect(facts.title).toContain("write");
     expect(facts.title).toContain("a.txt");
   });
@@ -1428,6 +1473,32 @@ describe("default human selector facts (§9)", () => {
     }));
     expect(facts.targetPaths).toHaveLength(1);
     expect(facts.targetPaths[0]).toContain(path);
+  });
+
+  it("shows tool description, reason, actual file arguments, and the original path for elevation", () => {
+    const requestedPath = "alias/result.txt";
+    const actualPath = "C:/actual/result.txt";
+    const requestWithElevation = Object.assign(request(true), {
+      call: {
+        toolCallId: "call-9",
+        toolName: "write",
+        arguments: { path: actualPath, content: "secret" },
+        hostExecutionRequest: {
+          reason: "write the requested output",
+          elevation: { tier: "host" },
+          toolDescription: "Write supplied text to a file.",
+          originalArguments: { path: requestedPath, content: "secret" },
+        },
+      },
+      selectedFileTarget: { requestedPath, resolvedPath: actualPath },
+    });
+
+    const facts = humanPromptFacts(requestWithElevation);
+    expect(facts.title).toContain("Write supplied text to a file.");
+    expect(facts.title).toContain("write the requested output");
+    expect(facts.title).toContain(requestedPath);
+    expect(facts.title).toContain(actualPath);
+    expect(facts.title).toContain("Original arguments");
   });
 });
 // Spec-conformance fixes (retired generations, learning seam, audit, ordering)
@@ -1488,7 +1559,7 @@ describe("host spec-conformance fixes", () => {
     expect(h.publications.disposed).toEqual([2]);
 
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-retire", "allow", 1));
-    expect(await call).toEqual({ block: true, reason: expect.stringContaining("permission:generation-stale") });
+    expect(await call).toEqual({ block: true, reason: "Host check failed." });
     await waitFor(() => h.publications.disposed.includes(1), "retired generation release");
     expect(new Set(h.publications.disposed)).toEqual(new Set([1, 2]));
   });
@@ -1615,20 +1686,23 @@ describe("host spec-conformance fixes", () => {
         if (!step.state.calls.some(call => call.units.some(unit =>
           unit.decision === "ask" && unit.review === undefined))) return { decisions: [] };
         events.push(binding.node.id);
-        const mapped = mapCallReview(step.state, { id: binding.node.id, priority: null }, {
-          toolCallId: step.state.calls[0]!.toolCallId, decision, reason: "safe exact Host call",
-        });
+        const reviewInput = decision === "deny"
+          ? { toolCallId: step.state.calls[0]!.toolCallId, decision, reason: { code: "HUMAN_DENIED" as const, detail: "safe exact Host call" } }
+          : { toolCallId: step.state.calls[0]!.toolCallId, decision };
+        const mapped = mapCallReview(step.state, { id: binding.node.id, priority: null }, reviewInput);
         if (!mapped.ok) throw Error(mapped.reason);
         return mapped.submission.result;
       } },
     });
-    const h = await harness({ modes: ["auto-review"], nodes: [makeReview(human, "deny"), makeReview(reviewer, verdict)],
+    // Declaration order is the published order: the composition no longer
+    // reorders a human-tail binding, so the reviewer is declared first.
+    const h = await harness({ modes: ["auto-review"], nodes: [makeReview(reviewer, verdict), makeReview(human, "deny")],
       captureStep,
       runChain: input => runStepChain(input),
     });
     const answer = await h.extension.reviewSandboxBypass({ toolCallId: "auto-host", targetToolName: "write",
       arguments: { path: "notes.txt", content: "safe" }, reason: "save output",
-      elevation: { tier: "host", scope: [{ path: "E:\\output\\notes.txt", access: "write" }] },
+      elevation: { tier: "host" },
     }, h.ctx as never);
     if (verdict === "approve") expect(answer).toBeUndefined();
     else expect(answer).toMatchObject({ block: true });
@@ -1695,7 +1769,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     };
   }
 
-  function approvalChain(calls: StepCapture[], reason?: string): RunChainPort {
+  function approvalChain(calls: StepCapture[], reason?: Reason): RunChainPort {
     return async (input) => {
       calls.push(input.capture);
       const call = input.capture.directCalls[0]!;
@@ -1757,7 +1831,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     const call = h.toolCall("path-prompt", "bash", { command: "ls", path: requestedPath });
     await waitFor(() => driver.pending.length > 0, "file approval prompt");
     const pathLines = driver.pending[0]!.render(100).join("\n").split("\n")
-      .filter(line => line.startsWith("请求路径") || line.startsWith("解析路径") || line.startsWith("路径  "));
+      .filter(line => line.startsWith("原始路径") || line.startsWith("实际路径") || line.startsWith("路径  "));
 
     expect(pathLines).toHaveLength(expectedLines);
     await driver.cancel();
@@ -1787,7 +1861,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     const h = await harness({
       tools: [{ name: "powershell" }],
       sandbox: { guard: async (_event, _ctx, review) => review({ ask: true }) },
-      runChain: approvalChain([], "mode:default:external-delete-needs-approval"),
+      runChain: approvalChain([], { code: "DANGER_DENIED", detail: "external-delete-needs-approval" }),
     });
     const colors: Record<string, string> = { accent: "\u001b[34m", warning: "\u001b[33m" };
     const styledTheme = { ...theme,
@@ -1799,7 +1873,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     await waitFor(() => driver.pending.length > 0, "deletion prompt");
     const output = driver.pending[0]!.render(100).join("\n");
     const plain = output.replace(/\u001b\[[0-9;]*m/g, "");
-    expect(plain).toContain(language === "zh" ? "删除目标位于当前工作目录之外" : "The deletion target is outside the working directory");
+    expect(plain).not.toContain("Danger denied.");
     expect(plain).not.toContain(language === "zh" ? "写入目标" : "The write target");
     expect(output).toContain(language === "zh"
       ? "普通审批不能授予宿主权限"
@@ -1808,7 +1882,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     await call;
   });
 
-  it("shows the requested Host tier, scope and sandbox boundary", async () => {
+  it("shows the requested Host tier, target path and sandbox boundary", async () => {
     vi.stubEnv("LC_ALL", "en-US");
     const { h, driver } = await askHarness();
     const review = h.extension.reviewSandboxBypass({
@@ -1816,14 +1890,14 @@ describe("session-scoped ask decisions (§5.6)", () => {
       targetToolName: "write",
       arguments: { path: "/tmp/external.txt", content: "approved" },
       reason: "write the requested output",
-      elevation: { tier: "host", scope: [{ path: "/tmp/external.txt", access: "write" }] },
+      elevation: { tier: "host" },
     }, h.ctx as never);
     await waitFor(() => driver.pending.length > 0, "explicit Host review prompt");
     const output = driver.pending[0]!.render(100).join("\n").replace(/\u001b\[[0-9;]*m/g, "");
 
     expect(output).toContain("elevation host");
     expect(output).toContain("outside the OS sandbox");
-    expect(output).toContain("write /tmp/external.txt");
+    expect(output).toContain("Path  /tmp/external.txt");
     await driver.cancel();
     expect(await review).toMatchObject({ block: true });
   });
@@ -1904,7 +1978,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     // session also retires the family grant the covered unit rode on.
     const denied = h.toolCall("call-b", "bash", { command: "git status && git log" });
     await driver.choose(3); // Deny for this session.
-    expect(await denied).toMatchObject({ block: true, reason: expect.stringContaining("permission:denied") });
+    expect(await denied).toEqual({ block: true, reason: "Unknown reason denied." });
     expect(chains).toHaveLength(2);
 
     const variant = h.toolCall("call-c", "bash", { command: "git status --short" });
@@ -1914,16 +1988,18 @@ describe("session-scoped ask decisions (§5.6)", () => {
   });
 
   it("remembers a session deny and blocks later identical calls without prompting", async () => {
+    // A shell call keeps the exact `tool name + arguments` memory; a path tool
+    // remembers its path scope instead (see the path-session tests).
     const { h, chains, driver } = await askHarness();
-    const first = h.toolCall("call-a", "write", { path: "a.txt", content: "x" });
+    const first = h.toolCall("call-a", "bash", { command: "./deploy.sh" });
     // Options: 0 approve once, 1 deny, 2 allow session, 3 deny session.
     await driver.choose(3);
-    expect(await first).toMatchObject({ block: true, reason: expect.stringContaining("permission:denied") });
+    expect(await first).toEqual({ block: true, reason: "Unknown reason denied." });
 
-    const second = h.toolCall("call-b", "write", { path: "a.txt", content: "x" });
+    const second = h.toolCall("call-b", "bash", { command: "./deploy.sh" });
     // The remembered deny is a chain restriction now, so the block carries its
     // chain reason instead of the old host short-circuit reason.
-    expect(await second).toEqual({ block: true, reason: expect.stringContaining("permission:denied: session:remembered-deny") });
+    expect(await second).toEqual({ block: true, reason: "Human denied." });
     expect(chains).toHaveLength(2);
     expect(driver.pending).toHaveLength(0);
   });
@@ -1960,7 +2036,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
 
     ask = false;
     const second = h.toolCall("call-b", "bash", { command: "cd sub" });
-    expect(await second).toEqual({ block: true, reason: expect.stringContaining("permission:denied: session:remembered-deny") });
+    expect(await second).toEqual({ block: true, reason: "Human denied." });
     expect(driver.pending).toHaveLength(0);
     expect(chains).toHaveLength(2);
   });
@@ -1986,7 +2062,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     });
     await waitFor(() => otherDriver.pending.length > 0, "prompt in the second session");
     otherDriver.pending.shift()!.input(ESCAPE);
-    expect(await pending).toMatchObject({ block: true, reason: expect.stringContaining("permission:denied") });
+    expect(await pending).toEqual({ block: true, reason: "Unknown reason denied." });
   });
 });
 

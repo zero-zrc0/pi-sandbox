@@ -12,8 +12,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import type { ApprovalChainConfigSnapshot } from "../config/owner";
 import { getActiveAgentName } from "../approve-core/host/active-agent";
+import { sentenceFor, type ReasonCode } from "../approve-core/reasons";
 import { captureToolInvocationSeed, finalizeToolInvocation, type ToolInvocationFacts } from "../invocation";
-import type { PermissionScope } from "../action";
 import { jsonDigest, type JsonObject } from "../json";
 import type { ToolAccessFactsResult } from "../approve-core/utils/tool-access/access-facts";
 import { bindOwnedToolExecution, ToolInvocationBindingStore } from "./execution-binding";
@@ -38,15 +38,12 @@ import { builtinToolPath, resolveTemporaryToolPath } from "./builtin-path";
 import { collectSensitivePaths } from "./sensitive-paths";
 import { linuxRuntimeFilesystem, macOSRuntimeFilesystem, windowsRuntimeFilesystem } from "./runtime-filesystem";
 import type { ToolElevation } from "../elevation";
+import type { ChainEffectiveBaseline, EffectiveBaselineRestriction } from "#approve-core/chain/facts";
 import type { SandboxBypassReviewInput, SandboxReviewInput } from "../approve-core/host";
-import { hasApprovedCodemodeScope } from "./codemode/approval-scope";
-import {
-  collectToolRuleLocations,
-  evaluateToolRules,
-  type ToolRuleMatch,
-} from "../approve-core/policy/tool-rules";
+import type { PreparedToolElevation } from "./bypass";
 import {
   createHostSandboxToolDefinition,
+  type SandboxToolFailure,
   declaresSandboxTool,
   resolveSandboxToolSpecs,
   type SandboxToolSpec,
@@ -54,7 +51,7 @@ import {
 
 const OWNER = "pi-sandbox:controlled-execution";
 const BINDING = "builtin-and-mcp:v1";
-type Block = { block: true; reason: string; permissionDenied?: boolean };
+type Block = { block: true; reason: string };
 type HostExecutionApproval = { kind: "host-execution"; reason: string };
 type ReviewOutcome = Block | HostExecutionApproval | undefined;
 type Review = (input?: SandboxReviewInput) => Promise<ReviewOutcome>;
@@ -63,7 +60,14 @@ const factories = [createBashToolDefinition, createPowerShellToolDefinition, cre
   createFindToolDefinition, createLsToolDefinition];
 const FILE_TOOL_NAMES = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 /** Shell tools whose elevation is Host-only: the approved command runs once on the host. */
-const SHELL_ELEVATION_TOOL_NAMES = new Set(["bash", "powershell"]);
+
+function blockWithCode(code: ReasonCode): Block {
+  return { block: true, reason: sentenceFor(code) };
+}
+
+function renderReason(code: ReasonCode): string {
+  return blockWithCode(code).reason;
+}
 
 export interface ControlledExecutionOptions {
   readonly registrationPath?: string;
@@ -87,7 +91,6 @@ interface ManagedToolLifecycle {
 /** One approval entry, followed by a one-shot binding at the actual owned execute. */
 export function createControlledExecution(options: ControlledExecutionOptions) {
   const disabledShell = process.platform === "win32" ? "bash" : "powershell";
-  const disabledShellReason = `sandbox-capability-unsupported: ${disabledShell} is disabled on ${process.platform}; use ${disabledShell === "bash" ? "powershell" : "bash"}`;
   const bindings = new ToolInvocationBindingStore();
   const egress = new EgressService();
   const sessions = new Map<string, SessionExecution>();
@@ -145,6 +148,34 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       ...readableControlRoots.map((path) => ({ path, access: "read" as const, granularity: "directory" as const })),
       ...(readOnly ? [] : [{ path: workspace, access: "write" as const, granularity: "directory" as const }]),
       ...(readOnly ? [] : [{ path: ctx.cwd, access: "write" as const, granularity: "directory" as const }])];
+  };
+  /**
+   * Filesystem grants from the shared `execution.filesystem` configuration.
+   * They reach every controlled tool the same way: the built-in file tools and
+   * both shells build their plan from this one baseline.
+   */
+  const configuredFilesystemGrants = (current: SessionExecution | ApprovalChainConfigSnapshot): FilesystemGrantInput[] => {
+    const snapshotValue = "snapshot" in current ? current.snapshot : current;
+    const configured = snapshotValue.config.execution.filesystem;
+    if (configured === undefined) return [];
+    return [
+      ...configured.read.map(grant => ({ path: grant.path, access: "read" as const, granularity: grant.granularity })),
+      ...configured.write.map(grant => ({ path: grant.path, access: "write" as const, granularity: grant.granularity })),
+    ];
+  };
+  /**
+   * The one baseline every controlled tool builds its plan from: the mode's
+   * host-owned reach plus the shared `execution.filesystem` grants, and the
+   * configured `execution.network` policy.
+   */
+  const sessionBaseline = (ctx: ExtensionContext, mode: ApprovalChainConfigSnapshot["config"]["mode"]): import("./plan").PlanBaselineScope => {
+    const current = snapshot(ctx);
+    return {
+      filesystem: [...baselineFilesystem(ctx, mode), ...configuredFilesystemGrants(current)],
+      network: current.config.execution.network === undefined
+        ? { kind: "none" }
+        : toRuntimeNetworkScope(current.config.execution.network),
+    };
   };
   const environment = () => {
     const selected = selectExecutionEnvironment(process.env as Record<string, string>);
@@ -318,6 +349,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     });
     const sandboxTools = resolveSandboxToolSpecs(current, ctx.cwd);
     const adapter = createPiExecutionAdapter({ controller, bindings, host, owner: OWNER, bindingId: BINDING,
+      renderReason,
       cwd: ctx.cwd,
       sandboxTools: sandboxTools.specs,
       plan: {
@@ -338,27 +370,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
           runtimeFilesystem: (operation: import("./types").ExecutionOperation) =>
             linuxRuntimeFilesystem({ installRoot: EXECUTION_INSTALL_ROOT, operation }),
         } : process.platform === "darwin" ? { runtimeFilesystem: () => macOSRuntimeFilesystem(EXECUTION_INSTALL_ROOT) } : {}),
-        ...(current.config.execution.shell === undefined ? {} : {
-          shellBaseline: {
-            filesystem: [
-              ...current.config.execution.shell.filesystem.read.map(grant => ({
-                path: grant.path,
-                access: "read" as const,
-                granularity: grant.granularity,
-              })),
-              ...current.config.execution.shell.filesystem.write.map(grant => ({
-                path: grant.path,
-                access: "write" as const,
-                granularity: grant.granularity,
-              })),
-            ],
-            network: toRuntimeNetworkScope(current.config.execution.shell.network),
-          },
-        }),
-        baseline: {
-          filesystem: baselineFilesystem(ctx, current.config.mode),
-          network: current.config.execution.network === undefined ? { kind: "none" } : toRuntimeNetworkScope(current.config.execution.network),
-        },
+        baseline: sessionBaseline(ctx, current.config.mode),
         oneCallDefault: invocation => defaultCalls.get(hostExecutionKey(invocation.requester.sessionId, invocation.action.toolCallId)),
         networkCeiling: current.config.execution.network === undefined ? { kind: "none" } : toRuntimeNetworkScope(current.config.execution.network),
         readConfigRevision: () => revision(snapshot(ctx)),
@@ -402,7 +414,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     const sessionId = ctx.sessionManager.getSessionId();
     for (const diagnostic of result.diagnostics) {
       try {
-        api.appendEntry("permission:tool-rule", { kind: "sandbox-tool-diagnostic", sessionId, ...diagnostic });
+        api.appendEntry("permission:sandbox-tool", { kind: "sandbox-tool-diagnostic", sessionId, ...diagnostic });
       } catch {
         // Diagnostics are advisory.
       }
@@ -419,9 +431,25 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
             : snapshot(toolContext);
           return live !== undefined && declaresSandboxTool(live, spec.name);
         },
+        onFailure: (failure: SandboxToolFailure, callContext) => {
+          const toolContext = callContext as ExtensionToolContext | undefined;
+          const failedSessionId = toolContext?.sessionManager?.getSessionId() ?? sessionId;
+          try {
+            api.appendEntry("permission:sandbox-tool", {
+              kind: "sandbox-tool-error",
+              sessionId: failedSessionId,
+              toolName: spec.name,
+              code: failure.code,
+              detail: failure.detail,
+            });
+          } catch {
+            // Audit is advisory; the fixed error result still reaches the caller.
+          }
+          return renderReason(failure.code);
+        },
       }), true);
       try {
-        api.appendEntry("permission:tool-rule", {
+        api.appendEntry("permission:sandbox-tool", {
           kind: "sandbox-tool-registered",
           sessionId,
           toolName: spec.name,
@@ -513,7 +541,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     } };
     const exposed = builtin && definition.name === disabledShell ? {
       ...registered, exposure: "hidden" as const,
-      execute: async () => { throw new Error(disabledShellReason); },
+      execute: async () => { throw new Error(blockWithCode("HOST_EXECUTION_UNAVAILABLE").reason); },
     } : registered;
     owned.set(definition.name, exposed);
     api.registerTool(exposed);
@@ -528,30 +556,6 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
 
   function hostExecutionKey(sessionId: string, toolCallId: string): string {
     return JSON.stringify([sessionId, toolCallId]);
-  }
-
-  /** Persist the rule decision that admitted or refused one call (design §5.4). */
-  function auditToolRule(
-    sessionId: string,
-    event: ToolCallEvent,
-    match: ToolRuleMatch,
-    reason?: string,
-  ): void {
-    if (match.kind === "ask") return;
-    try {
-      api.appendEntry("permission:tool-rule", {
-        sessionId,
-        toolCallId: event.toolCallId,
-        toolName: event.toolName,
-        decision: match.kind,
-        ruleId: match.ruleId,
-        scope: match.scope,
-        argumentLevel: match.argumentLevel,
-        ...(reason === undefined ? {} : { reason }),
-      });
-    } catch {
-      // Audit is advisory and never changes an admission decision.
-    }
   }
 
   function configurationChanged(id: string): void {
@@ -614,9 +618,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
   }
 
   /**
-   * The protected root an elevation may not touch. A mutating target keeps the
-   * write-protection list; a read-only target uses the readable exemption, the
-   * same split `ordinaryFileScopeBlock` applies to ordinary calls.
+   * The protected root a call may not touch. Readable control directories are
+   * exempt for reads; all other protected roots restrict the target's access.
    */
   function protectedElevationRoot(
     target: NonNullable<ReturnType<typeof fileTarget>>,
@@ -626,143 +629,116 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       : findProtectedControlReadRoot(target.path);
   }
 
-  function missingFileAccesses(
+  function readOnlySessionWorkspaceWrite(
     target: NonNullable<ReturnType<typeof fileTarget>>,
     ctx: ExtensionContext,
-  ): readonly ("read" | "write")[] | null {
-    const baseline = baselineFilesystem(ctx, snapshot(ctx).config.mode).map(grant => ({
-      ...grant,
-      path: resolveHostPathIdentity(grant.path),
-    }));
-    if (baseline.some(grant => grant.path === null)) return null;
-    return target.accesses.filter(access => !baseline.some(grant => grant.access === access &&
-      isPathWithin(grant.path!, target.path)));
-  }
-
-  function readOnlySessionWorkspaceWrite(target: NonNullable<ReturnType<typeof fileTarget>>, ctx: ExtensionContext): boolean {
-    if (snapshot(ctx).config.mode !== "read-only" || !target.accesses.includes("write")) return false;
+    mode: ApprovalChainConfigSnapshot["config"]["mode"],
+  ): boolean {
+    if (mode !== "read-only" || !target.accesses.includes("write")) return false;
     const workspace = resolveHostPathIdentity(sessionWorkspace(ctx));
     return workspace !== null && isPathWithin(workspace, target.path);
   }
 
-  function defaultWriteScope(ctx: ExtensionContext): ToolElevation["scope"] | null {
-    const project = resolveHostPathIdentity(ctx.cwd);
-    const workspace = resolveHostPathIdentity(sessionWorkspace(ctx));
-    if (project === null || workspace === null) return null;
-    return [{ path: project, access: "write" }, { path: workspace, access: "write" }];
-  }
-
-  function elevationScope(
-    target: NonNullable<ReturnType<typeof fileTarget>>,
-    accesses: readonly ("read" | "write")[],
-    tier: ToolElevation["tier"],
+  function effectiveBaselineForCall(
+    event: ToolCallEvent,
     ctx: ExtensionContext,
-  ):
-    | { readonly ok: true; readonly elevation: ToolElevation }
-    | { readonly ok: false; readonly reason: "default-scope-unverifiable" | "default-scope-exceeds-project-and-session-workspace" } {
-    const scope = tier === "default"
-      ? defaultWriteScope(ctx)
-      : accesses.map(access => ({ path: target.path, access }));
-    if (scope === null) return { ok: false, reason: "default-scope-unverifiable" };
-    if (tier === "default" && !scope.some(grant => isPathWithin(grant.path, target.path))) {
-      return { ok: false, reason: "default-scope-exceeds-project-and-session-workspace" };
-    }
-    return { ok: true, elevation: { tier, scope } };
-  }
-
-  function fileElevation(
-    name: string,
-    args: Record<string, unknown>,
-    tier: ToolElevation["tier"],
-    ctx: ExtensionContext,
-  ): ToolElevation | undefined {
-    const target = fileTarget(name, args, ctx);
-    if (target === undefined || target === null || protectedElevationRoot(target) !== null) return undefined;
-    const accesses = missingFileAccesses(target, ctx);
-    if (accesses === null || accesses.length === 0) return undefined;
-    const scope = elevationScope(target, accesses, tier, ctx);
-    return scope.ok ? scope.elevation : undefined;
-  }
-  function ordinaryFileScopeBlock(name: string, args: Record<string, unknown>, ctx: ExtensionContext, selectedTarget: ReturnType<typeof fileTarget>): Block | undefined {
+    hostExecutionRequest?: import("../elevation").ToolElevationRequest,
+  ): ChainEffectiveBaseline | undefined {
     const current = snapshot(ctx);
-    if (current.config.mode === "full-access" || !current.config.experimental.sandboxEnabled) return undefined;
-    const target = selectedTarget;
-    if (target === undefined) return undefined;
-    if (target === null) return { block: true, reason: `permission:path-unverifiable:${String(args.path ?? ".")}: the target path could not be resolved to a real location` };
-    const protectedRoot = protectedElevationRoot(target);
-    if (protectedRoot !== null) {
-      return { block: true, reason: `permission:protected-control-path:${target.path}: this path is inside a protected control directory (.git, .agents, .codex, .aws) and cannot be accessed this way` };
+    if (current.config.mode === "full-access" || !current.config.experimental.sandboxEnabled || !owns(event.toolName)) {
+      return undefined;
     }
-    if (readOnlySessionWorkspaceWrite(target, ctx)) {
-      return { block: true, reason: `permission:mode:read-only:session-workspace-write-forbidden:${target.path}` };
+    const tier = hostExecutionRequest?.elevation.tier;
+    const baselineMode = tier === "default" ? "default" : current.config.mode;
+    const sessionId = ctx.sessionManager.getSessionId();
+    const execution = sessions.get(sessionId);
+    if (execution === undefined || execution.revision !== revision(current)) return { filesystem: [] };
+    const target = selectFileTarget(event, ctx, execution);
+    const restrictions: EffectiveBaselineRestriction[] = [];
+    if (target !== undefined && target !== null) {
+      const protectedRoot = protectedElevationRoot(target);
+      if (protectedRoot !== null) {
+        for (const access of target.accesses) {
+          restrictions.push({ path: protectedRoot, access, granularity: "directory", reasonCode: "SANDBOX_DENIED" });
+        }
+      }
+      if (tier !== "host" && readOnlySessionWorkspaceWrite(target, ctx, baselineMode)) {
+        const workspace = resolveHostPathIdentity(sessionWorkspace(ctx));
+        if (workspace === null) return { filesystem: [] };
+        restrictions.push({
+          path: workspace,
+          access: "write",
+          granularity: "directory",
+          reasonCode: "MODE_READ_ONLY_DENIED",
+        });
+      }
     }
-    const accesses = missingFileAccesses(target, ctx);
-    if (accesses === null) return { block: true, reason: "permission:baseline-path-unverifiable: the session's baseline access scopes could not be resolved; retry the call" };
-    if (accesses.length === 0) return undefined;
-    const workspace = resolveHostPathIdentity(ctx.cwd);
-    if (workspace === null) return { block: true, reason: "permission:workspace-path-unverifiable: the project root could not be resolved; retry the call" };
-    const tier = isPathWithin(workspace, target.path) ? "default" : "host";
-    const scope = elevationScope(target, accesses, tier, ctx);
-    if (!scope.ok) return {
-      block: true,
-      reason: `permission:${scope.reason}:${target.path}` +
-        (scope.reason === "default-scope-unverifiable"
-          ? ": the project and session-workspace roots could not be verified for a default-tier elevation"
-          : `: default-tier elevation only covers paths inside the project and session workspace; request tier "host" for this target`),
-    };
+    const filesystem: FilesystemGrantInput[] = [];
+    for (const grant of sessionBaseline(ctx, baselineMode).filesystem) {
+      const path = resolveHostPathIdentity(grant.path);
+      if (path === null) return restrictions.length === 0 ? { filesystem: [] } : { filesystem: [], restrictions };
+      filesystem.push({ ...grant, path });
+    }
+    return restrictions.length === 0 ? { filesystem } : { filesystem, restrictions };
+  }
+
+  /**
+   * Validate one explicit elevation request.
+   *
+   * The model already chose the tool, its complete arguments and the tier. This
+   * only proves the plugin can execute that tool, that no explicit rule refused
+   * it, and that the target is not a sandbox-only protected path. It does not
+   * judge whether the elevation is "needed", it does not infer a tier from the
+   * target, and it applies no tool-specific tier restriction: the approval chain
+   * decides the mode, the path rules and whether to ask.
+   */
+  function prepareElevationRequest(
+    name: string,
+    args: JsonObject,
+    tier: ToolElevation["tier"],
+    ctx: ExtensionToolContext,
+  ): PreparedToolElevation | Block {
+    const current = snapshot(ctx);
+    if (current.config.mode === "full-access" || !current.config.experimental.sandboxEnabled) {
+      return blockWithCode("MODE_ELEVATION_DENIED");
+    }
+    if (!owns(name) || hostExecutors.get(name) === undefined) {
+      return blockWithCode("HOST_EXECUTION_UNAVAILABLE");
+    }
+    const isShell = name === "bash" || name === "powershell";
+    const target = isShell
+      ? undefined
+      : fileTarget(name, mapTemporaryFilePath({
+        type: "tool_call",
+        toolName: name,
+        toolCallId: "request-tool-elevation",
+        input: args,
+      } as ToolCallEvent, ctx, current), ctx);
+    if (!isShell && target === undefined) return blockWithCode("ORDINARY_HOST_FORBIDDEN");
+    if (target === null) return blockWithCode("HOST_CHECK_FAILED");
+    const actualArgs = (target === undefined ? args : { ...args, path: target.path }) as JsonObject;
     return {
-      block: true,
-      reason: `permission:elevation-required:${accesses.join("+")} ${target.path}; call request_tool_elevation with toolName "${name}", unchanged complete arguments, a reason, and tier "${tier}"`,
+      elevation: { tier },
+      arguments: actualArgs,
+      ...(typeof args.path === "string" && target !== undefined ? {
+        selectedFileTarget: { requestedPath: args.path, resolvedPath: target.path },
+      } : {}),
     };
   }
 
   return {
+    renderReason,
     sessionWorkspace(ctx: ExtensionContext): string { return sessionWorkspace(ctx); },
-    prepareElevation(name: string, args: JsonObject, tier: ToolElevation["tier"], ctx: ExtensionToolContext): ToolElevation | Block {
-      const current = snapshot(ctx);
-      if (current.config.mode === "full-access" || !current.config.experimental.sandboxEnabled) {
-        return { block: true, reason: "sandbox-bypass:elevation-not-available" };
-      }
-      if (!owns(name) || hostExecutors.get(name) === undefined) {
-        return { block: true, reason: `sandbox-bypass:target-executor-unavailable:${name}` };
-      }
-      const ruleMatch = evaluateToolRules(current.toolRules, { tool: name, args });
-      if (ruleMatch.kind === "deny") {
-        return { block: true, reason: `sandbox-denied-tool:${ruleMatch.ruleId}` };
-      }
-      if (SHELL_ELEVATION_TOOL_NAMES.has(name)) {
-        // A shell command's reach is the command text itself: the reviewer
-        // approves that exact text, so the elevation carries no derived scope.
-        if (tier !== "host") {
-          return { block: true, reason: `sandbox-bypass:default-tier-unavailable:${name}; shell tools support tier "host" only` };
-        }
-        return { tier: "host", scope: [] };
-      }
-      const target = fileTarget(name, args, ctx);
-      if (target === undefined) return { block: true, reason: `sandbox-bypass:unsupported-target-tool:${name}: request_tool_elevation supports the built-in file tools and the bash/powershell shell tools (host tier)` };
-      if (target === null) return { block: true, reason: `sandbox-bypass:target-path-unverifiable:${String(args.path ?? ".")}` };
-      if (protectedElevationRoot(target) !== null) {
-        return { block: true, reason: `sandbox-bypass:protected-target:${target.path}: this path is inside a protected control directory; choose a different target` };
-      }
-      const accesses = missingFileAccesses(target, ctx);
-      if (accesses === null) return { block: true, reason: "sandbox-bypass:baseline-path-unverifiable" };
-      if (accesses.length === 0) return { block: true, reason: `sandbox-bypass:elevation-not-needed:${target.path}` };
-      const scope = elevationScope(target, accesses, tier, ctx);
-      if (!scope.ok) {
-        if (scope.reason === "default-scope-unverifiable") {
-          return { block: true, reason: "sandbox-bypass:default-scope-unverifiable" };
-        }
-        return { block: true, reason: `sandbox-bypass:default-scope-exceeds-project-and-session-workspace:${target.path}; request tier host for this target` };
-      }
-      return scope.elevation;
+    prepareElevation(name: string, args: JsonObject, tier: ToolElevation["tier"], ctx: ExtensionToolContext): PreparedToolElevation | Block {
+      return prepareElevationRequest(name, args, tier, ctx);
     },
-    validateElevation(name: string, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext): boolean {
-      const current = SHELL_ELEVATION_TOOL_NAMES.has(name)
-        ? elevation.tier === "host" ? { tier: "host" as const, scope: [] as ToolElevation["scope"] } : undefined
-        : fileElevation(name, args, elevation.tier, ctx);
+    validateElevation(name: string, originalArgs: JsonObject, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext): boolean {
+      const current = prepareElevationRequest(name, originalArgs, elevation.tier, ctx);
       return !closedSessions.has(ctx.sessionManager.getSessionId()) && owns(name) &&
         snapshot(ctx).config.mode !== "full-access" && snapshot(ctx).config.experimental.sandboxEnabled &&
-        current !== undefined && jsonDigest(current) === jsonDigest(elevation);
+        !("block" in current) &&
+        jsonDigest(current.elevation) === jsonDigest(elevation) &&
+        jsonDigest(current.arguments) === jsonDigest(args);
     },
     /** True when `currentInput` differs from the model's recorded `originalInput` only by the sanctioned temporary-path rewrite. */
     sanctionedArgumentRewrite(name: string, originalInput: unknown, currentInput: unknown, ctx: ExtensionContext): boolean {
@@ -793,28 +769,41 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         throw new Error("elevation:default-sandbox-unavailable");
       }
       const args = input.arguments as JsonObject;
-      const expected = fileElevation(input.targetToolName, args, "default", ctx);
-      if (input.elevation.tier !== "default" || expected?.tier !== "default" ||
-        jsonDigest(expected) !== jsonDigest(input.elevation) || !owns(input.targetToolName)) {
+      if (input.elevation.tier !== "default") throw new Error("elevation:default-scope-invalidated");
+      const expected = prepareElevationRequest(
+        input.targetToolName,
+        (input.originalArguments ?? input.arguments) as JsonObject,
+        "default",
+        ctx,
+      );
+      // Every fact that was approved must still hold: one call, one tier, the
+      // same complete arguments, the same registered owner. The target and the
+      // policy version are re-read by the adapter below.
+      if ("block" in expected ||
+        jsonDigest(expected.elevation) !== jsonDigest(input.elevation) ||
+        jsonDigest(expected.arguments) !== jsonDigest(args) ||
+        !owns(input.targetToolName)) {
         throw new Error("elevation:default-scope-invalidated");
       }
+      const target = fileTarget(input.targetToolName, args, ctx);
+      if (target === null) throw new Error("elevation:default-scope-invalidated");
       const event = { type: "tool_call" as const, toolName: input.targetToolName, toolCallId: input.toolCallId, input: args };
       const seed = captureToolInvocationSeed({ event, registeredTools: api.getAllTools(), cwd: ctx.cwd,
         requester: host.readRequester(ctx), environment: executionEnvironment(ctx) });
       if (!seed.ok) throw new Error("elevation:binding-unavailable");
-      const scopes: PermissionScope[] = input.elevation.scope.map((entry, index) => ({
-        id: `elevation:${index}`, surface: entry.access === "write" ? "path_write" : "path_read",
-        target: entry.path, access: entry.access, state: "allow", source: "approval-chain",
-      }));
       const captured = finalizeToolInvocation(seed.seed, { requestId: `${ctx.sessionManager.getSessionId()}:${input.toolCallId}`,
-        scopes, executionBinding: { status: "bound", toolName: input.targetToolName, owner: OWNER, bindingId: BINDING, revision: seed.seed.tool.revision } });
+        executionBinding: { status: "bound", toolName: input.targetToolName, owner: OWNER, bindingId: BINDING, revision: seed.seed.tool.revision,
+          ...(target === undefined ? {} : { selectedFilePath: target.path }) } });
       if (!captured.ok || !bindings.authorize(captured.invocation, current.revision)) throw new Error("elevation:binding-invalid");
-      const target = current.adapter.definitions.find(tool => tool.name === input.targetToolName);
-      if (target === undefined) throw new Error("elevation:controlled-executor-unavailable");
+      const targetDefinition = current.adapter.definitions.find(tool => tool.name === input.targetToolName);
+      if (targetDefinition === undefined) throw new Error("elevation:controlled-executor-unavailable");
       const key = hostExecutionKey(ctx.sessionManager.getSessionId(), input.toolCallId);
-      defaultCalls.set(key, { filesystem: baselineFilesystem(ctx, current.snapshot.config.mode), network: { kind: "none" } });
+      // A Default elevation runs under the ordinary Default configuration:
+      // the same filesystem grants and the same network policy, for this one
+      // call only. The next ordinary call follows the session mode again.
+      defaultCalls.set(key, sessionBaseline(ctx, "default"));
       try {
-        return await target.execute(input.toolCallId, args, signal, onUpdate, ctx);
+        return await targetDefinition.execute(input.toolCallId, args, signal, onUpdate, ctx);
       } finally {
         defaultCalls.delete(key);
         bindings.take(ctx.sessionManager.getSessionId(), input.toolCallId);
@@ -895,58 +884,40 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     invalidate(sessionId: string) {
       selectedFileTargets.delete(sessionId);
     },
+    effectiveBaseline(
+      event: ToolCallEvent,
+      ctx: ExtensionContext,
+      hostExecutionRequest?: import("../elevation").ToolElevationRequest,
+    ): ChainEffectiveBaseline | undefined {
+      return effectiveBaselineForCall(event, ctx, hostExecutionRequest);
+    },
     async guard(event: ToolCallEvent, ctx: ExtensionContext, review: Review): Promise<ReviewOutcome> {
-      if (event.toolName === disabledShell) return { block: true, reason: disabledShellReason };
+      if (event.toolName === disabledShell) return blockWithCode("HOST_EXECUTION_UNAVAILABLE");
       const current = await session(ctx);
-      const selectedArguments = mapTemporaryFilePath(event, ctx, current.snapshot);
       const selectedTarget = selectFileTarget(event, ctx, current);
-      const ruleMatch = evaluateToolRules(current.snapshot.toolRules, {
-        tool: event.toolName,
-        args: selectedArguments,
-      });
-      if (ruleMatch.kind === "deny") {
-        auditToolRule(ctx.sessionManager.getSessionId(), event, ruleMatch);
-        return { block: true, reason: `sandbox-denied-tool:${ruleMatch.ruleId}` };
+      if (selectedTarget === null) return blockWithCode("HOST_CHECK_FAILED");
+      const sandboxToolDeclared = declaresSandboxTool(current.snapshot, event.toolName);
+      // Pi cannot unregister a tool definition. Keep a removed declaration
+      // retired for this session while its policy decision still goes through
+      // the approval chain for live declarations.
+      if (registeredSandboxTools.has(event.toolName) && !sandboxToolDeclared) {
+        return blockWithCode("SANDBOX_DENIED");
       }
-      // The rule table removed the declaration after this tool was registered.
-      // Its pi definition cannot be unregistered, so the gate refuses it in
-      // every mode before the approval chain. The check is derived from THIS
-      // session's live snapshot, never from a process-level memory: another
-      // session's synchronization must not retire a name this session still
-      // declares. A deny rule above wins so its audit record is kept; the name
-      // comes back as soon as the rule declares the sandbox tool again, while a
-      // plain `allow` rule without `sandbox` leaves it refused (fail-closed).
-      if (registeredSandboxTools.has(event.toolName) && !declaresSandboxTool(current.snapshot, event.toolName)) {
-        return { block: true, reason: `sandbox-tool-retired: ${event.toolName}` };
-      }
-      const allowedByRule = ruleMatch.kind === "allow";
-      const sandboxRule = ruleMatch.kind === "allow" ? ruleMatch.rule.sandbox : undefined;
-      const matchedRuleId = ruleMatch.kind === "allow" ? ruleMatch.ruleId : "";
-      let declaredAccesses: readonly { readonly path: string; readonly access: "read" | "write" }[] = [];
-      if (allowedByRule) {
-        // §5.1: an allow rule validates its declared arguments before execution.
-        const locations = collectToolRuleLocations(ruleMatch.rule, selectedArguments, ctx.cwd);
-        if (!locations.ok) {
-          auditToolRule(ctx.sessionManager.getSessionId(), event, ruleMatch, locations.reason);
-          return { block: true, reason: `sandbox-tool-rule:${ruleMatch.ruleId}:${locations.reason}` };
+      if (sandboxToolDeclared) {
+        const specs = resolveSandboxToolSpecs(current.snapshot, ctx.cwd).specs;
+        if (!specs.some((candidate) => candidate.name === event.toolName)) {
+          return blockWithCode("SANDBOX_DENIED");
         }
-        declaredAccesses = locations.facts;
-        auditToolRule(ctx.sessionManager.getSessionId(), event, ruleMatch);
       }
-      if (!owns(event.toolName)) {
-        if (allowedByRule) {
-          // A declared sandbox tool is executed by its own registered definition;
-          // letting the host run an unregistered one would leave the sandbox.
-          return sandboxRule === undefined ? undefined : { block: true, reason: `sandbox-tool-unavailable: ${event.toolName}` };
-        }
-        return current.snapshot.config.mode === "full-access"
-          ? review() : { block: true, reason: `sandbox-unmanaged-tool: ${event.toolName}` };
+      const registeredTools = api.getAllTools();
+      if (registeredTools.find((tool) => tool.name === event.toolName)?.exposure === "hidden") {
+        return blockWithCode("SANDBOX_DENIED");
       }
-      const scopeBlock = ordinaryFileScopeBlock(event.toolName, selectedArguments, ctx, selectedTarget);
-      if (scopeBlock !== undefined) return scopeBlock;
-      const seed = captureToolInvocationSeed({ event, registeredTools: api.getAllTools(), cwd: ctx.cwd,
+      const seed = captureToolInvocationSeed({ event, registeredTools, cwd: ctx.cwd,
         requester: host.readRequester(ctx as ExtensionToolContext), environment: executionEnvironment(ctx) });
-      if (!seed.ok) return { block: true, reason: `sandbox-binding: ${seed.reason}` };
+      if (!seed.ok) return blockWithCode("HOST_CHECK_FAILED");
+      if (owned.has(event.toolName) && !owns(event.toolName)) return blockWithCode("HOST_CHECK_FAILED");
+      if (!owns(event.toolName)) return review();
       const requestedPath = (event.input as Record<string, unknown>).path;
       const reviewInput = {
         ask: true,
@@ -954,51 +925,19 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
           ? { requestedPath, resolvedPath: selectedTarget.path }
           : {}),
       };
-      const answer = allowedByRule || hasApprovedCodemodeScope(ctx.sessionManager.getSessionId())
-        ? undefined
-        : await review(reviewInput);
+      const answer = await review(reviewInput);
       if (answer !== undefined) {
         return "kind" in answer && answer.kind === "host-execution"
-          ? { block: true, reason: "permission:ordinary-host-execution-forbidden; use request_tool_elevation for a supported tool" }
+          ? blockWithCode("ORDINARY_HOST_FORBIDDEN")
           : answer;
       }
-      if (sessions.get(ctx.sessionManager.getSessionId()) !== current || current.revision !== revision(snapshot(ctx)) || !owns(event.toolName)) return { block: true, reason: "plan-invalidated: execution policy or tool changed during approval" };
-      if (ctx.signal?.aborted) return { block: true, reason: "host-execution:cancelled-before-start" };
-      const scopes: PermissionScope[] = [];
+      if (sessions.get(ctx.sessionManager.getSessionId()) !== current || current.revision !== revision(snapshot(ctx)) || !owns(event.toolName)) return blockWithCode("HOST_CHECK_FAILED");
+      if (ctx.signal?.aborted) return { block: true, reason: "Operation aborted" };
       const name = event.toolName;
-      if (sandboxRule !== undefined) {
-        // §6.5: the module directory is readable and the per-tool state
-        // directory is writable; both grants come from the declaration itself.
-        const specs = resolveSandboxToolSpecs(current.snapshot, ctx.cwd).specs;
-        const spec = specs.find((candidate) => candidate.name === name);
-        if (spec === undefined) return { block: true, reason: `sandbox-tool-not-declared: ${name}` };
-        const moduleDirectory = resolveHostPathIdentity(spec.moduleDirectory);
-        const stateDirectory = resolveHostPathIdentity(spec.stateDirectory);
-        if (moduleDirectory === null || stateDirectory === null) {
-          return { block: true, reason: "sandbox-tool-rule: path identity is unavailable" };
-        }
-        scopes.push({ id: "sandbox-tool:module", surface: "path_read", target: moduleDirectory, access: "read", state: "allow", source: "approval-chain" });
-        scopes.push({ id: "sandbox-tool:state", surface: "path_write", target: stateDirectory, access: "write", state: "allow", source: "approval-chain" });
-        for (const [index, fact] of declaredAccesses.entries()) {
-          const target = resolveHostPathIdentity(fact.path);
-          if (target === null) return { block: true, reason: `sandbox-tool-rule:${matchedRuleId}: path identity is unavailable` };
-          scopes.push({ id: `sandbox-tool:location:${index}`, surface: `path_${fact.access}`, target, access: fact.access, state: "allow", source: "approval-chain" });
-        }
-      }
-      if (BUILTIN_TOOL_NAMES.includes(name as typeof BUILTIN_TOOL_NAMES[number]) && name !== "bash" && name !== "powershell") {
-        const raw = selectedArguments.path ?? ".";
-        if (typeof raw !== "string") return { block: true, reason: "sandbox-binding: invalid path" };
-        if (selectedTarget === undefined || selectedTarget === null) {
-          return { block: true, reason: "sandbox-binding: path identity is unavailable" };
-        }
-        for (const access of selectedTarget.accesses) {
-          scopes.push({ id: `builtin:${access}`, surface: `path_${access}`, target: selectedTarget.path, access, state: "allow", source: "approval-chain" });
-        }
-      }
       const captured = finalizeToolInvocation(seed.seed, { requestId: `${ctx.sessionManager.getSessionId()}:${event.toolCallId}`,
-        scopes, executionBinding: { status: "bound", toolName: name, owner: OWNER, bindingId: BINDING, revision: seed.seed.tool.revision, ...(selectedTarget === undefined || selectedTarget === null ? {} : { selectedFilePath: selectedTarget.path }) } });
-      if (!captured.ok) return { block: true, reason: "sandbox-binding: authorization could not be bound" };
-      if (!bindings.authorize(captured.invocation, current.revision)) return { block: true, reason: "sandbox-binding: authorization could not be bound" };
+        executionBinding: { status: "bound", toolName: name, owner: OWNER, bindingId: BINDING, revision: seed.seed.tool.revision, ...(selectedTarget === undefined || selectedTarget === null ? {} : { selectedFilePath: selectedTarget.path }) } });
+      if (!captured.ok) return blockWithCode("HOST_CHECK_FAILED");
+      if (!bindings.authorize(captured.invocation, current.revision)) return blockWithCode("HOST_CHECK_FAILED");
       return undefined;
     },
     install(pi: ExtensionAPI) {

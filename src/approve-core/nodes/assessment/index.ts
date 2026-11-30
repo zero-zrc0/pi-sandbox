@@ -10,7 +10,7 @@ import {
   type RuleEvaluator,
 } from "#approve-core/policy/rule";
 import { checkBashCommand } from "#approve-core/utils/bash-command-check";
-import type { PermissionScope, RegisteredToolFacts } from "../../../action";
+import type { RegisteredToolFacts } from "../../../action";
 import {
   assessLocalCall,
   assessShellCommand,
@@ -27,6 +27,7 @@ import {
 } from "#approve-core/utils/tool-access/access-facts";
 import {
   assessToolAccessFacts,
+  type ToolAccessScope,
   type ToolExecutorCapability,
 } from "#approve-core/utils/tool-access/assessment";
 import type { StructureAnalysisOptions } from "#approve-core/nodes/analysis";
@@ -349,8 +350,8 @@ function fileScopes(
   call: CallState,
   facts: ToolAccessFactsResult,
   evaluator: RuleEvaluator,
-): readonly PermissionScope[] {
-  const scopes: PermissionScope[] = [];
+): readonly ToolAccessScope[] {
+  const scopes: ToolAccessScope[] = [];
   for (const [index, access] of (facts.accesses ?? []).entries()) {
     const surface = access.access === "write" ? "path_write" : "path_read";
     const rule = evaluator.evaluate(surface, access.path);
@@ -458,4 +459,4 @@ export function createDefaultAssessmentResolver(
     return null;
   };
 }
-
+

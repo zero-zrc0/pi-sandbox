@@ -45,7 +45,7 @@ import {
 import { analyzeBashProgramCalls, type BashProgramAnalysis } from "#approve-core/nodes/shell-policy";
 import type { ShellPolicyPathVariables } from "#approve-core/policy/shell-policy/evaluate";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
-import type { ShellExecutionPermissions } from "#config/execution-source-schema";
+import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
 import type { ShellPolicy } from "#config/shell-policy-schema";
 import { detectDangers, type DangerHit, type DangerInput } from "../../risk/danger";
 import type { PermissionMode } from "../../../contracts";
@@ -62,7 +62,7 @@ export interface ShellFactsOptions {
   readonly shellPolicy?: ShellPolicy;
   readonly shellPathVariables?: ShellPolicyPathVariables;
   readonly enabledShellNodes?: readonly string[];
-  readonly shellGrants?: ShellExecutionPermissions;
+  readonly executionFilesystem?: ExecutionFilesystemPermissions;
   readonly workspaceBulkDeleteAction?: "deny" | "ask";
 }
 
@@ -204,7 +204,7 @@ function modeNodeOptions(options: ShellFactsOptions, cwd: string): ModeNodeOptio
     ...(options.enabledShellNodes === undefined
       ? {}
       : { enabledShellNodes: options.enabledShellNodes }),
-    ...(options.shellGrants === undefined ? {} : { shellGrants: options.shellGrants }),
+    ...(options.executionFilesystem === undefined ? {} : { executionFilesystem: options.executionFilesystem }),
   };
 }
 

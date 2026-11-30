@@ -37,8 +37,18 @@ describe("buildAccessIntent", () => {
     const intent = buildAccessIntent("read", { path: "src/x.ts" }, { normalizer: normalizer() });
     expect(intent.kind).toBe("path-values");
     if (intent.kind !== "path-values") return;
-    expect(intent.surface).toBe("read");
+    expect(intent.surface).toBe("path_read");
     expect(intent.paths[0].display).toBe("/work/src/x.ts");
+
+    const write = buildAccessIntent("write", { path: "src/x.ts" }, { normalizer: normalizer() });
+    expect(write.kind).toBe("path-values");
+    if (write.kind !== "path-values") return;
+    expect(write.surface).toBe("path_write");
+
+    const edit = buildAccessIntent("edit", { path: "src/x.ts" }, { normalizer: normalizer() });
+    expect(edit.kind).toBe("path-values");
+    if (edit.kind !== "path-values") return;
+    expect(edit.surface).toBe("path");
   });
 
   it("builds bash-command intents with equivalent spellings", () => {

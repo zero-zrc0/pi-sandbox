@@ -28,11 +28,7 @@ describe("effective approval nodes", () => {
       "global-late",
       "builtin/llm-approver",
       "builtin/decision-approver",
-      "builtin/human",
     ]);
-    expect(result.configuration.nodes.map((node) => node.order)).toEqual(
-      result.configuration.nodes.map((_, index) => index),
-    );
     expect(result.configuration.nodes.find((node) => node.id === "builtin/decision-approver")?.enabled)
       .toBe(false);
   });
@@ -85,7 +81,7 @@ describe("effective approval nodes", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.configuration.digest)
-      .toBe("595aa66d87fa4d3ba5291a8c59a2cc25b87fba5f34d2316541f4889c0287fc79");
+      .toBe("38b02fcd05c8682a8d311a1a60cf7dff07ac3ab0b75041a0dfa52edd7aa6466d");
   });
 
   it("propagates a custom node description into the effective node", () => {

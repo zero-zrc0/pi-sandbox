@@ -7,7 +7,7 @@
  * is what the native launcher uses to reach this service. The service is
  * module-internal: callers never see the registry or the sockets.
  */
-import type { ExecutionRequest } from "../types";
+import type { SandboxExecutionRequest } from "../types";
 import { EgressLeaseRegistry, type EgressLeaseRegistryOptions } from "./leases";
 import { EgressProxyServer, type EgressProxyOptions } from "./proxy";
 import { createEgressForwarder, type EgressForwarder } from "./forwarder";
@@ -85,7 +85,7 @@ export class EgressService {
    * `destinations`. The scope snapshot is frozen here; later permission
    * changes can only revoke, never widen.
    */
-  async acquireForPlan(request: ExecutionRequest): Promise<AcquiredEgress | null> {
+  async acquireForPlan(request: SandboxExecutionRequest): Promise<AcquiredEgress | null> {
     const plan = request.plan;
     if (plan.network.kind !== "destinations") return null;
     const started = await this.ensureStarted();

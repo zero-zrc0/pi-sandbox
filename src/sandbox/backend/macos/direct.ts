@@ -4,7 +4,7 @@ import { buildSeatbeltProfile, MACOS_SANDBOX_EXEC_PATH, probeMacOSSeatbelt, type
 import { validatePlan } from "./operations.mjs";
 import type { EgressGrantRef } from "../../lifecycle";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeCompletionInput, NativeLaunchPlan } from "../direct";
-import type { ExecutionOperation, ExecutionRequest } from "../../types";
+import type { ExecutionOperation, SandboxExecutionRequest } from "../../types";
 
 const BACKEND_ID = "macos-seatbelt";
 const BACKEND_VERSION = "1.0.0";
@@ -69,7 +69,7 @@ export function createMacOSDirectBackend(options: MacOSBackendOptions): DirectBa
       const result = await probeMacOSSeatbelt(signal);
       return result.status === "candidate-present" ? { ok: true, capabilities: probe } : unavailable(result.reason);
     },
-    async prepare(request: ExecutionRequest, egress?: EgressGrantRef): Promise<NativeLaunchPlan | DirectBackendUnavailable> {
+    async prepare(request: SandboxExecutionRequest, egress?: EgressGrantRef): Promise<NativeLaunchPlan | DirectBackendUnavailable> {
       if (egress !== undefined) return unavailable("Seatbelt does not allow egress grants", "unsupported");
       let validated: ReturnType<typeof validatePlan>;
       try { validated = validatePlan(request.plan, request.start); }

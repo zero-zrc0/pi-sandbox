@@ -25,7 +25,7 @@
  * What it does not do: no mode, danger, sensitive or assessment judgement, no
  * file access, no unit state read or write. Unit state is deliberately ignored:
  * facts are derived before the chain runs, so an already recorded deny does not
- * suppress them. `locked` is never set — this version has no `ask:locked`.
+ * suppress them.
  */
 import { MAX_REASON_LENGTH, type CallState } from "#approve-core/contracts";
 import type { StepContext } from "#approve-core/runtime";
@@ -33,6 +33,7 @@ import {
   decideRuleFact,
   defaultFacts,
   RULE_ACTION_RANK,
+  type RuleFact,
   type RuleUnitFacts,
   type RulesFactsResolver,
   type RulesNodeOptions,
@@ -45,7 +46,7 @@ import {
   type RuleOrigin,
 } from "#approve-core/policy/rule";
 import { pathFlavorForPlatform, type PathFlavor } from "#approve-core/utils/path/path-flavor";
-import type { UnitRuleFact } from "../facts";
+import type { UnitAccessFact, UnitRuleFact } from "../facts";
 
 /**
  * The bits of the rules node's construction the projection needs. Everything
@@ -66,6 +67,14 @@ export interface ProjectRuleFactsInput {
   readonly call: CallState;
   readonly context: StepContext;
   readonly options: RuleFactsOptions;
+  /**
+   * The read/write targets this call's units resolved to. A shell call proves
+   * its targets by parsing the command, not by reading a `path` argument, so
+   * these resolved facts are what makes `permission.path_read` and
+   * `permission.path_write` reachable for Bash and PowerShell exactly as they
+   * are for the built-in file tools.
+   */
+  readonly access?: ReadonlyMap<string, readonly UnitAccessFact[]>;
 }
 
 /**
@@ -162,13 +171,16 @@ export async function projectRuleFacts(
   const byUnit = new Map<string, ProjectedOpinion>();
 
   for (const entry of entries) {
-    const opinion = entryOpinion(entry, evaluator, nodeOptions);
-    if (opinion === undefined) continue;
-    // An incomplete fact set cannot prove an allow; the node drops exactly this.
-    if (entry.incomplete === true && opinion.decision === "allow") continue;
     const targets = entry.unitId === "*" ? unitIds : [entry.unitId];
     for (const unitId of targets) {
       if (!knownUnits.has(unitId)) continue;
+      // The same matcher, the same surfaces: whatever the call resolved to for
+      // this unit is judged beside the call-level facts.
+      const facts = [...entry.facts, ...pathSurfaces(input.access?.get(unitId))];
+      const opinion = entryOpinion({ ...entry, facts }, evaluator, nodeOptions);
+      if (opinion === undefined) continue;
+      // An incomplete fact set cannot prove an allow; the node drops exactly this.
+      if (entry.incomplete === true && opinion.decision === "allow") continue;
       const previous = byUnit.get(unitId);
       if (previous !== undefined && opinion.rank <= previous.rank) continue;
       byUnit.set(unitId, opinion);
@@ -182,6 +194,22 @@ export async function projectRuleFacts(
       pattern: opinion.pattern,
       origin: opinion.origin,
     }));
+  }
+  return facts;
+}
+
+/**
+ * The rule surfaces a unit's resolved accesses name. Only a proved direction
+ * becomes a surface: an `unknown` or `review` shape adds nothing, so it can
+ * neither allow nor deny through this path.
+ */
+function pathSurfaces(access: readonly UnitAccessFact[] | undefined): readonly RuleFact[] {
+  if (access === undefined) return [];
+  const facts: RuleFact[] = [];
+  for (const fact of access) {
+    if (typeof fact.path !== "string" || fact.path.length === 0) continue;
+    if (fact.kind === "read") facts.push({ surface: "path_read", value: fact.path });
+    else if (fact.kind === "write") facts.push({ surface: "path_write", value: fact.path });
   }
   return facts;
 }

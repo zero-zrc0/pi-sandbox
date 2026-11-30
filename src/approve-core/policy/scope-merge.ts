@@ -33,8 +33,6 @@ export type ConfigScopeOrigin = (typeof SCOPE_PRIORITY)[number];
 export interface MergedScopePermissions extends PermissionMergeState {
   /** Invalid scopes in priority order, including global when reported. */
   readonly invalidScopes: readonly RuleOrigin[];
-  /** Some scope exceeded the rule bound and was truncated. */
-  readonly truncated: boolean;
 }
 
 export function mergeScopePermissions(
@@ -42,14 +40,12 @@ export function mergeScopePermissions(
 ): MergedScopePermissions {
   let state = emptyMergeState();
   const invalidScopes: RuleOrigin[] = [];
-  let truncated = false;
   for (const origin of SCOPE_PRIORITY) {
     const scope = scopes[origin];
     if (scope === undefined) continue;
     if (scope.invalid === true) invalidScopes.push(origin);
     const expanded = expandScopePermission(scope.permission);
-    if (expanded.truncated) truncated = true;
     state = mergeScopeGroups(state, expanded.groups, expanded.universal, origin);
   }
-  return { ...state, invalidScopes, truncated };
+  return { ...state, invalidScopes };
 }

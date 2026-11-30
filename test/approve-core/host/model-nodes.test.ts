@@ -39,6 +39,7 @@ import {
   type ModelNodeEvent,
   type ProjectRulesPort,
 } from "#approve-core/host/model-nodes";
+import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 
 // ---------------------------------------------------------------------------
 // Domain fixtures
@@ -70,7 +71,6 @@ function effectiveNode(
     id,
     source: "builtin",
     position: "post",
-    order: 0,
     enabled,
     priority: null,
     ...overrides,
@@ -159,8 +159,8 @@ interface Harness {
 }
 
 const BOTH_ENABLED: readonly EffectiveNode[] = [
-  effectiveNode("builtin/llm-approver", true, { order: 1 }),
-  effectiveNode("builtin/decision-approver", true, { order: 2 }),
+  effectiveNode("builtin/llm-approver", true, {}),
+  effectiveNode("builtin/decision-approver", true, {}),
 ];
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -270,7 +270,7 @@ describe("assembly enabled state", () => {
     const h = harness({
       effectiveNodes: [
         effectiveNode("builtin/llm-approver", false),
-        effectiveNode("builtin/decision-approver", false, { order: 2 }),
+        effectiveNode("builtin/decision-approver", false, {}),
       ],
     });
 
@@ -292,8 +292,8 @@ describe("assembly enabled state", () => {
   it("keeps the effective configuration order across both model nodes", () => {
     const h = harness({
       effectiveNodes: [
-        effectiveNode("builtin/decision-approver", true, { order: 1 }),
-        effectiveNode("builtin/llm-approver", true, { order: 2 }),
+        effectiveNode("builtin/decision-approver", true, {}),
+        effectiveNode("builtin/llm-approver", true, {}),
       ],
     });
 
@@ -675,11 +675,12 @@ describe("llm profile rubric and guidance", () => {
     expect(profile.rubric).toBe("Custom rubric.");
   });
 
-  it("falls back to a stable non-empty default rubric", () => {
+  it("falls back to the shared review prompt as the default rubric", () => {
     const first = profileForModel(BASE_MODEL);
     const second = profileForModel(BASE_MODEL);
 
     expect(first.rubric.trim()).not.toBe("");
+    expect(first.rubric).toBe(REVIEW_PROMPT);
     expect(second.rubric).toBe(first.rubric);
     expect(first.rubric).not.toBe("Custom rubric.");
   });
@@ -712,6 +713,14 @@ function classifierProfileOf(h: Harness): ReturnType<
 }
 
 describe("decision classifier profile", () => {
+  it("passes the added custom model's request option to the classifier", () => {
+    const h = harness({
+      effectiveNodes: DECISION_ONLY,
+      approver: { judge: { kind: "custom", url: "https://classifier.example", modelId: "model", sendModel: true } },
+    });
+    expect(classifierProfileOf(h)).toMatchObject({ kind: "custom", url: "https://classifier.example", modelId: "model", sendModel: true });
+  });
+
   it("builds a profile with the documented defaults for a pi-classifier judge", () => {
     const h = harness({
       effectiveNodes: DECISION_ONLY,
@@ -810,6 +819,16 @@ describe("decision classifier profile", () => {
 
     expect(classifierProfileOf(h)).toBeUndefined();
     expect(h.findClassifier.mock.calls).toEqual([["typesafe", "classifier-model"]]);
+  });
+
+  it("defaults the Decision rubric to the shared review prompt", () => {
+    const h = harness({
+      effectiveNodes: DECISION_ONLY,
+      approver: CLASSIFIER_JUDGE,
+      classifiers: { "typesafe/classifier-model": CLASSIFIER_MODEL },
+    });
+
+    expect(h.decisionDeps().rubric).toBe(REVIEW_PROMPT);
   });
 
   it("wires the decision dependencies without a guidance mapping", () => {

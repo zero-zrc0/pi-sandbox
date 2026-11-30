@@ -133,7 +133,7 @@ export function assessShellCommand(
     commandCheck.state === "ask" ||
     additional.some((check) => check.state === "ask");
   return usedDefault
-    ? result("run", "shell-default-policy", `sandbox:${sandbox.boundary}`)
+    ? result("run", "shell-default-policy", sandbox.boundary)
     : result("run", "all-gates-allow", "explicit-allow");
 }
 

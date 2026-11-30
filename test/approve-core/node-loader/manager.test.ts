@@ -16,7 +16,6 @@ function plan(): ApprovalNodeLoadPlan {
     id: "user/check",
     source: "global",
     position: "user",
-    order: 0,
     enabled: true,
     path: "check.js",
     priority: 0,

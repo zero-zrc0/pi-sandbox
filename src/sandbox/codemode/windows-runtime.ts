@@ -31,6 +31,7 @@ import { acquireRuntimeUseLease } from "../runtime-installation";
 import { sensitivePathIdentityMatches, type SensitivePath } from "../sensitive-paths";
 import { windowsRuntimeFilesystem } from "../runtime-filesystem";
 import { compilePermissionPlan } from "../plan";
+import type { ReasonCode } from "#approve-core/reasons";
 import { EXECUTION_PLAN_VERSION, type FilesystemGrantInput } from "../types";
 
 type VmLauncher = ConstructorParameters<typeof CodemodeSandboxBase>[1];
@@ -166,6 +167,7 @@ function requestFor(input: {
   readonly executable: string;
   readonly bootstrapSource: string;
   readonly sensitivePaths: readonly SensitivePath[];
+  readonly renderReason: (code: ReasonCode) => string;
 }): string {
   const environment = { SystemRoot: process.env.SystemRoot ?? "", SystemDrive: process.env.SystemDrive ?? "",
     LOCALAPPDATA: process.env.LOCALAPPDATA ?? "" };
@@ -185,12 +187,11 @@ function requestFor(input: {
       { path: input.cwd, access: "write", granularity: "directory" },
     ], network: { kind: "none" } },
     runtimeFilesystem,
-    approved: { filesystem: [] },
     network: { kind: "none" },
     metadataRead: "none",
     sensitivePaths: input.sensitivePaths,
   });
-  if (!compiled.ok) throw new Error(`sandbox-setup-failed: ${compiled.reason}`);
+  if (!compiled.ok) throw new Error(input.renderReason("HOST_EXECUTION_UNAVAILABLE"));
   return JSON.stringify({
     runtimeProfile: "codemode",
     plan: compiled.plan,
@@ -208,6 +209,7 @@ async function launchWindowsRuntime(
   lifecycle?: WindowsCodemodeRuntimeLifecycle,
   runtime?: ResolvedRuntimeFiles,
   sensitivePaths: readonly SensitivePath[] = [],
+  renderReason: (code: ReasonCode) => string = () => "",
 ): Promise<VmChannel> {
   if (process.platform !== "win32") return Promise.reject(new Error("Codemode restricted Runtime is unavailable on this platform"));
   if (!runtime) return Promise.reject(new Error("sandbox-unavailable: Windows runtime is not ready"));
@@ -239,6 +241,7 @@ async function launchWindowsRuntime(
       ...files,
       cwd,
       sensitivePaths,
+      renderReason,
     });
   } catch (error) {
     releaseRuntimeUse();
@@ -446,6 +449,7 @@ export function createWindowsCodemodeSandbox(
   lifecycle?: WindowsCodemodeRuntimeLifecycle,
   runtime?: ResolvedRuntimeFiles,
   sensitivePaths: readonly SensitivePath[] = [],
+  renderReason: (code: ReasonCode) => string = () => "",
 ): CodemodeSandboxBase {
   if (process.platform !== "win32") throw new Error("Codemode restricted Runtime is unavailable on this platform");
   let closing = false;
@@ -459,7 +463,7 @@ export function createWindowsCodemodeSandbox(
         void exited.then(() => exits.delete(exited));
         return true;
       },
-    }, runtime, sensitivePaths);
+    }, runtime, sensitivePaths, renderReason);
     launches.add(launch);
     void launch.then(() => launches.delete(launch), () => launches.delete(launch));
     return launch;

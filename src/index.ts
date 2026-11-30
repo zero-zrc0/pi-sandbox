@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -44,13 +44,16 @@ import { createConfigIssueReporter } from "#config/config-issue-reporter";
 import { createPolicyIssueReporter } from "#config/policy-issue-reporter";
 import {
   applyChatEndpoint,
+  applyClassifierEndpoint,
   listModelsJsonProviders,
 } from "#config/models-json";
+import { readDecisionModels, saveDecisionModel } from "#config/decision-models";
 import { handlePermissionCommand, formatPermissionStatus, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
 import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { normalizeToolTargets } from "#approve-core/utils/access-intent/input-normalizer";
+import { isMcpAdapterTool, isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
 import { createControlledExecution } from "#sandbox/production";
 import { EXECUTION_INSTALL_ROOT } from "#sandbox/platform";
 import { parseRuntimeCatalog } from "#sandbox/runtime-catalog";
@@ -66,7 +69,7 @@ import { CodemodeRuntimeSupervisor, createPiCodemodeRuntimeFactory } from "#sand
 import { collectSensitivePaths } from "#sandbox/sensitive-paths";
 import { jsonDigest } from "./json";
 import { formatPiSandboxError } from "./error-format";
-import { publishPermissionsService, unpublishPermissionsService, type PermissionsService } from "./service";
+import { publishPermissionsService, unpublishPermissionsService, type PermissionCheckResult, type PermissionsService } from "./service";
 import {
   createReviewDebugAuditObserver,
   createReviewDebugReporter,
@@ -76,7 +79,7 @@ import {
 } from "./review-debug";
 import type { ShellPolicy } from "#config/shell-policy-schema";
 import type { ShellPolicyPathVariables } from "#approve-core/policy/shell-policy/evaluate";
-import type { ShellExecutionPermissions } from "#config/execution-source-schema";
+import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
 
 interface SessionRuntime {
   readonly id: string;
@@ -101,7 +104,7 @@ interface PublicationNodes {
   readonly commandEffects: unknown;
   readonly shellAnalysis: Partial<PowerShellParserLimits> | undefined;
   readonly shellPolicy: ShellPolicy | undefined;
-  readonly shellGrants: ShellExecutionPermissions | undefined;
+  readonly executionFilesystem: ExecutionFilesystemPermissions | undefined;
   readonly shellPathVariables: ShellPolicyPathVariables;
   readonly additionalLocalPaths: readonly string[];
   readonly enabledShellNodes: readonly string[];
@@ -109,8 +112,6 @@ interface PublicationNodes {
   readonly handlerKinds: ReadonlyMap<string, "restriction" | "grant">;
   readonly mcpServerNames: readonly string[];
 }
-
-const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
 function intentRevision(stamp: string): number {
   return Number.parseInt(jsonDigest(stamp).slice(0, 8), 16);
@@ -305,7 +306,7 @@ function selectPermissionOption(
     };
     updateList("");
     const search = searchable
-      ? new Input({ prompt: "Search: ", placeholder: "Filter by provider or model" })
+      ? new Input({ prompt: "Search: ", placeholder: "Filter by provider or model", placeholderStyle: (text) => theme.fg("muted", text) })
       : undefined;
     if (search !== undefined) search.focused = true;
 
@@ -367,7 +368,7 @@ async function promptLine(
       settled = true;
       done(value);
     };
-    const input = new Input({ prompt, placeholder });
+    const input = new Input({ prompt, placeholder, placeholderStyle: (text) => theme.fg("muted", text) });
     input.focused = true;
     class LinePrompt extends Container {
       constructor() {
@@ -398,22 +399,6 @@ async function promptLine(
   });
 }
 
-/**
- * Configure a custom classifier endpoint: pick one of the built-in
- * classifier providers, optionally override its base URL, and store a
- * literal API key in the agent-level models.json. Pi keeps the provider's
- * built-in classifier models and routes them through the new endpoint.
- */
-/**
- * Configure a custom classifier endpoint: pick a provider that already
- * ships classifier models in the registry (built-ins or third-party
- * providers registered by an extension), optionally override its base URL,
- * and store a literal API key in the agent-level models.json. Pi keeps the
- * provider's classifier models and routes them through the new endpoint.
- * A manually entered provider id only takes effect for ids pi already
- * knows classifier models for; a brand-new id can only carry chat models
- * (models.json `models` entries never create classifier models).
- */
 /**
  * Add a provider to the agent-level models.json with four sequential
  * prompts: provider id, model id, base URL, API key. A brand-new provider
@@ -457,77 +442,105 @@ async function addProvider(ctx: ExtensionContext): Promise<string | undefined> {
   return providerId;
 }
 
-/**
- * Decision (classifier) judge prompt shared by the Experiments dialog and
- * the decision-branch approver-model picker. Lists only classifier models
- * from providers already added to models.json (non-empty entries), with
- * the Add provider entry first; after adding, the picker is shown again so
- * the new provider's classifier models can be picked right away. Esc
- * cancels with no judge.
- */
-const ADD_CUSTOM_JUDGE = "__add_custom_judge__";
-const SELECT_CUSTOM_JUDGE = "__select_custom_judge__";
+const ADD_DECISION_MODEL = "__add_decision_model__";
+const SELECT_CURRENT_JUDGE = "__select_current_judge__";
 
-async function selectDecisionJudge(ctx: ExtensionContext, currentJudge?: { type?: string; baseUrl?: string; model?: string; apiKey?: string }): Promise<ExperimentJudge | undefined> {
+async function addDecisionModel(ctx: ExtensionContext, filePath: string): Promise<void> {
+  const provider = (await promptLine(ctx, "Provider id: ", "e.g. my-classifier"))?.trim();
+  if (provider === undefined) return;
+  const model = (await promptLine(ctx, "Model id: ", "e.g. decision-model"))?.trim();
+  if (model === undefined) return;
+  if (!provider || !model) {
+    notify(ctx, "Provider id and model id are required.");
+    return;
+  }
+  const piModel = ctx.modelRegistry.findOfType("classifier", provider, model);
+  const url = (await promptLine(ctx, piModel ? "Base URL: " : "URL: ", "https://..."))?.trim();
+  if (url === undefined) return;
+  const apiKey = (await promptLine(ctx, "API key: ", "Blank keeps the current credential"))?.trim();
+  if (apiKey === undefined) return;
+  if (url) {
+    try {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") throw new Error("invalid protocol");
+    } catch {
+      notify(ctx, "Enter a valid HTTP or HTTPS endpoint URL.");
+      return;
+    }
+  } else {
+    notify(ctx, "A classifier endpoint URL is required.");
+    return;
+  }
+  if (piModel) {
+    const result = applyClassifierEndpoint(join(getAgentDir(), "models.json"), provider, { baseUrl: url, apiKey });
+    if (!result.ok) {
+      notify(ctx, `Model could not be saved: ${result.message}`);
+      return;
+    }
+    await ctx.modelRegistry.refresh({ allowNetwork: false });
+  } else {
+    const result = saveDecisionModel(filePath, {
+      provider, model, url,
+      ...(apiKey ? { apiKey } : {}),
+    });
+    if (!result.ok) {
+      notify(ctx, `Model could not be saved: ${result.message}`);
+      return;
+    }
+  }
+  notify(ctx, "Model added. Select it from the list.", "info");
+}
+
+async function selectDecisionJudge(ctx: ExtensionContext, currentJudge?: { type?: string; provider?: string; url?: string; model?: string; apiKey?: string; sendModel?: boolean }): Promise<ExperimentJudge | undefined> {
+  const filePath = join(resolveGlobalExtensionConfigDir(getAgentDir()), "decision-models.json");
+  await ctx.modelRegistry.refresh({ allowNetwork: false });
   while (true) {
     const addedProviders = new Set(listModelsJsonProviders(join(getAgentDir(), "models.json")));
     const models = ctx.modelRegistry.getModelsOfType("classifier")
-      .filter((item) => addedProviders.has(item.provider));
-    const currentJudgeTyped = currentJudge as { type?: string; baseUrl?: string; model?: string; apiKey?: string } | undefined;
+      .filter((item) => addedProviders.has(item.provider) ||
+        (currentJudge?.type === "pi-classifier" && item.provider === currentJudge.provider && item.id === currentJudge.model));
+    const loaded = readDecisionModels(filePath);
+    const customModels = loaded.ok ? loaded.models : [];
+    const hasCurrentCustom = currentJudge?.type === "custom" &&
+      !customModels.some(item => item.url === currentJudge.url && item.model === currentJudge.model);
     const options: { value: string; label: string; color?: "accent" }[] = [
-      { value: ADD_PROVIDER, label: "Add provider", color: "accent" as const },
-      { value: ADD_CUSTOM_JUDGE, label: "Custom judge (enter endpoint)", color: "accent" as const },
+      { value: ADD_DECISION_MODEL, label: "Add model", color: "accent" as const },
     ];
-    if (currentJudgeTyped?.type === "custom") {
-      options.push({ value: SELECT_CUSTOM_JUDGE, label: `custom: ${currentJudgeTyped?.baseUrl}/${currentJudgeTyped?.model}` });
+    if (hasCurrentCustom) {
+      options.push({ value: SELECT_CURRENT_JUDGE, label: `custom/${currentJudge.model}` });
     }
+    options.push(...customModels.map((item, index) => ({ value: `custom:${index}`, label: `${item.provider}/${item.model}` })));
     options.push(...models.map((item, index) => ({
-      value: String(index),
+      value: `pi:${index}`,
       label: `${item.provider}/${item.id}`,
     })));
     const selected = await selectPermissionOption(
       ctx,
       "Decision classifier",
       options,
-      models.length === 0 && currentJudgeTyped?.type !== "custom"
-        ? ["No classifier models from added providers yet. Use Add provider or Custom judge."]
-        : [],
+      !loaded.ok ? [loaded.message] : options.length === 1 ? ["No decision models added yet. Use Add model."] : [],
       true,
     );
     if (selected === undefined) return undefined;
-    if (selected === ADD_PROVIDER) {
-      const providerId = await addProvider(ctx);
-      if (providerId !== undefined && ctx.modelRegistry.getModelsOfType("classifier", providerId).length === 0) {
-        notify(
-          ctx,
-          `Provider "${providerId}" ships no classifier models and cannot serve as a decision judge; use one of the built-in classifier providers (e.g. opencode, typesafe) with its own endpoint overridden.`,
-          "warning",
-        );
-      }
+    if (selected === ADD_DECISION_MODEL) {
+      await addDecisionModel(ctx, filePath);
       continue;
     }
-    if (selected === ADD_CUSTOM_JUDGE) {
-      const baseUrl = await promptLine(ctx, "Base URL: ", "https://...");
-      if (baseUrl === undefined || baseUrl.trim() === "") continue;
-      const model = await promptLine(ctx, "Model: ", "model id");
-      if (model === undefined || model.trim() === "") continue;
-      const apiKey = await promptLine(ctx, "API key: ", "optional");
+    if (selected === SELECT_CURRENT_JUDGE && currentJudge?.type === "custom" && currentJudge.url && currentJudge.model) {
       return {
         kind: "custom",
-        baseUrl: baseUrl.trim(),
-        model: model.trim(),
-        ...(apiKey !== undefined && apiKey.trim() !== "" ? { apiKey: apiKey.trim() } : {}),
+        url: currentJudge.url,
+        model: currentJudge.model,
+        ...(currentJudge.apiKey === undefined ? {} : { apiKey: currentJudge.apiKey }),
+        ...(currentJudge.sendModel === undefined ? {} : { sendModel: currentJudge.sendModel }),
       };
     }
-    if (selected === SELECT_CUSTOM_JUDGE && currentJudgeTyped?.type === "custom") {
-      return {
-        kind: "custom",
-        baseUrl: currentJudgeTyped?.baseUrl as string,
-        model: currentJudgeTyped?.model as string,
-        ...(currentJudgeTyped?.apiKey === undefined ? {} : { apiKey: currentJudgeTyped.apiKey }),
-      };
+    if (selected.startsWith("custom:")) {
+      const chosen = customModels[Number(selected.slice(7))];
+      if (chosen === undefined) return undefined;
+      return { kind: "custom", url: chosen.url, model: chosen.model, sendModel: true, ...(chosen.apiKey === undefined ? {} : { apiKey: chosen.apiKey }) };
     }
-    const chosen = models[Number(selected)];
+    const chosen = selected.startsWith("pi:") ? models[Number(selected.slice(3))] : undefined;
     if (chosen === undefined) return undefined;
     return { provider: chosen.provider, model: chosen.id };
   }
@@ -686,7 +699,6 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
     modelId: config.model,
     instructions: config.instructions,
     timeoutMs: config.timeoutMs,
-    queueTimeoutMs: config.queueTimeoutMs,
     decisionContextAcquisition: config.decisionContextAcquisition,
     ...(judge === undefined
       ? {}
@@ -694,9 +706,10 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         ? {
             judge: {
               kind: "custom" as const,
-              baseUrl: judge.baseUrl,
+              url: judge.url,
               modelId: judge.model,
               apiKey: judge.apiKey,
+              ...(judge.sendModel === undefined ? {} : { sendModel: judge.sendModel }),
               timeoutMs: judge.timeoutMs,
               contextBudgetTokens: judge.contextBudgetTokens,
               allowConfidenceThreshold: judge.allowThreshold,
@@ -800,7 +813,6 @@ export default function registerPermissionExtension(
     const paths = resolveConfigPaths({
       agentDir,
       cwd: ctx.cwd,
-      extensionRoot: packageRoot,
     });
     const owner = createApprovalChainConfigOwner({
       paths,
@@ -841,8 +853,12 @@ export default function registerPermissionExtension(
       commandEffects: () => ({ project: owner.snapshot({ sessionId: id }).config.commandEffects ?? {} }),
     });
     const permissions: PermissionsService = Object.freeze({
-      checkPermission: (toolName: string, input?: unknown) => {
+      checkPermission: (toolName: string, input?: unknown): PermissionCheckResult => {
         const agent = getActiveAgentName(runtime.ctx);
+        if (isMcpDiscoveryCall(toolName, input ?? {}) &&
+          isMcpAdapterTool(api.getAllTools().find((tool) => tool.name === toolName))) {
+          return { toolName, state: "allow", source: "mcp", origin: "builtin" };
+        }
         if ((toolName === "bash" || toolName === "shell") && typeof input === "string") {
           return permissionService.checkBash(input, agent);
         }
@@ -968,7 +984,7 @@ export default function registerPermissionExtension(
     createRuntime: createPiCodemodeRuntimeFactory(() => {
       const state = sandboxRuntime.state();
       return state.status === "ready" ? state.runtime : undefined;
-    }),
+    }, execution.renderReason),
   });
   const codemodeToolInfo = (name: string) => api.getAllTools().find((tool) => tool.name === name);
   const codemodeExecutor = createCodemodeHostToolExecutor({
@@ -991,15 +1007,23 @@ export default function registerPermissionExtension(
   });
 
   const bypass = createSandboxBypass({
+    renderReason: execution.renderReason,
     mode: (ctx) => runtimeFor(ctx).owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
     policyRevision: (ctx) => execution.configurationRevision(ctx),
     resolveHostTool: (name, schema) => execution.resolveHostTool(name, schema),
     prepareElevation: (name, args, tier, ctx) => execution.prepareElevation(name, args, tier, ctx),
-    validateElevation: (name, args, elevation, ctx) => execution.validateElevation(name, args, elevation, ctx),
+    validateElevation: (name, originalArgs, args, elevation, ctx) => execution.validateElevation(name, originalArgs, args, elevation, ctx),
     executeDefault: (input, signal, onUpdate, ctx) => execution.executeDefault(input, signal, onUpdate, ctx),
     recordExecution: (event) => {
       try {
         api.appendEntry("permission:execution", { ...event });
+      } catch {
+        return;
+      }
+    },
+    recordHostCheckFailure: (event) => {
+      try {
+        api.appendEntry("permission:elevation-check-failure", { ...event });
       } catch {
         return;
       }
@@ -1053,6 +1077,13 @@ export default function registerPermissionExtension(
           return reply;
         },
         classify: (model, context, options) => input.ctx.modelRegistry.classify(model, context, options),
+        onEvent: (event) => {
+          if (!debugEnabled || event.kind !== "decision-verdict") return;
+          reviewDebug({ event: "decision_verdict", sessionId: runtime.id, generation: event.generation,
+            step: event.stepKey, toolCallId: event.toolCallId, modelVerdict: event.modelVerdict,
+            confidence: event.confidence, verdict: event.verdict,
+            ...(event.deferReason === undefined ? {} : { deferReason: event.deferReason }) });
+        },
         now: Date.now,
         createLlmNode: createLlmApproverNode,
         createDecisionNode: createDecisionApproverNode,
@@ -1060,6 +1091,22 @@ export default function registerPermissionExtension(
           ? {}
           : { currentModel: { provider: input.ctx.model.provider, modelId: input.ctx.model.id } }),
       });
+      // A classifier judge is authenticated per request, and Pi reports a
+      // missing credential as a failed classifier result instead of rejecting.
+      // Without this check the misconfiguration would only surface as an opaque
+      // fault on every automatic review.
+      const judge = snapshot.config.approver.judge;
+      if (judge?.type === "pi-classifier") {
+        let configured = true;
+        try {
+          configured = input.ctx.modelRegistry.getProviderAuthStatus(judge.provider).configured;
+        } catch {
+          configured = true;
+        }
+        if (!configured) {
+          notify(input.ctx, `The decision judge ${judge.provider}/${judge.model} has no configured credentials, so every automatic review fails. Run \`pi auth login ${judge.provider}\`, or choose a judge whose provider is authenticated.`, "warning");
+        }
+      }
       let nodeCandidate: PreparedApprovalNodePublication;
       try {
         nodeCandidate = await runtime.nodeHost.prepare({
@@ -1084,9 +1131,9 @@ export default function registerPermissionExtension(
         defaultRule: policySnapshot.defaultRule,
         cwd: input.ctx.cwd,
         commandEffects: { project: snapshot.config.commandEffects ?? {} },
-        shellAnalysis: snapshot.config.shellPolicy?.analysis,
-        shellPolicy: snapshot.config.shellPolicy,
-        shellGrants: snapshot.config.execution.shell,
+        shellAnalysis: snapshot.config.policy?.shell?.analysis,
+        shellPolicy: snapshot.config.policy?.shell,
+        executionFilesystem: snapshot.config.execution.filesystem,
         shellPathVariables: { workspace: input.ctx.cwd, tempDir: join(sessionWorkspacePath(agentDir, runtime.id), "tmp") },
         additionalLocalPaths: snapshot.config.experimental.sandboxEnabled
           ? [sessionWorkspacePath(agentDir, runtime.id)]
@@ -1127,7 +1174,8 @@ export default function registerPermissionExtension(
             } catch (error) {
               if (debugEnabled) reviewDebug({ event: "review_error", sessionId: runtime.id,
                 node: node.id, step: step.capture.stepKey, durationMs: Date.now() - started,
-                errorName: error instanceof Error ? error.name : "unknown" });
+                errorName: error instanceof Error ? error.name : "unknown",
+                errorMessage: error instanceof Error ? error.message.slice(0, 1_000) : String(error).slice(0, 1_000) });
               throw error;
             } finally {
               if (timer !== undefined) clearTimeout(timer);
@@ -1169,12 +1217,13 @@ export default function registerPermissionExtension(
           home: runtime.normalizer.home,
           additionalLocalPaths: [sessionWorkspacePath(agentDir, runtime.id)],
         });
-      const surface = toolName === "write" || toolName === "edit"
-        ? "path_write"
-        : toolName === "read" || toolName === "grep"
-          ? "path_read"
-          : undefined;
-      if (surface === undefined) return undefined;
+      // `edit` proves both directions; write is write-only, read/grep read-only.
+      const surfaces: readonly ("path_read" | "path_write")[] =
+        toolName === "edit" ? ["path_read", "path_write"]
+          : toolName === "write" ? ["path_write"]
+            : toolName === "read" || toolName === "grep" ? ["path_read"]
+              : [];
+      if (surfaces.length === 0) return undefined;
       const path = selectedFilePath ?? (typeof args.path === "string" && args.path.length > 0
         ? args.path
         : toolName === "read" || toolName === "grep" ? "." : "");
@@ -1191,10 +1240,12 @@ export default function registerPermissionExtension(
           )))];
         if (patterns.length === 0) return undefined;
         return {
-          surface,
+          surfaces,
           scope: patterns.join("  "),
           remember: (decision) => {
-            for (const pattern of patterns) runtime.sessionRules.set(surface, pattern, decision);
+            for (const surface of surfaces) {
+              for (const pattern of patterns) runtime.sessionRules.set(surface, pattern, decision);
+            }
           },
         };
       } catch {
@@ -1214,6 +1265,8 @@ export default function registerPermissionExtension(
       const mcpCandidates = new Map(input.capture.directCalls.map((call) => [call.toolCallId,
         normalizeToolTargets(call.toolName, call.arguments, { mcpConfigServers: data.mcpServerNames }).targets]));
       const mcpTargets = (call: { readonly toolCallId: string }) => mcpCandidates.get(call.toolCallId) ?? [];
+      const mcpDiscovery = input.capture.directCalls.some((call) => call.toolName === "mcp") &&
+        isMcpAdapterTool(api.getAllTools().find((tool) => tool.name === "mcp"));
       const userBindings = input.nodes.filter((binding) => binding.position === "user");
       const runtimeNodes = input.nodes.filter((binding) => binding.position !== "user");
       const front = createChainFrontBindings({
@@ -1223,6 +1276,7 @@ export default function registerPermissionExtension(
           rules: data.rules,
           evaluator,
           mcpTargets,
+          mcpDiscovery,
           resolveAssessment: createDefaultAssessmentResolver({
             rules: data.rules,
             evaluator,
@@ -1234,7 +1288,7 @@ export default function registerPermissionExtension(
           shellPathVariables: data.shellPathVariables,
           additionalLocalPaths: data.additionalLocalPaths,
           enabledShellNodes: data.enabledShellNodes,
-          shellGrants: data.shellGrants,
+          executionFilesystem: data.executionFilesystem,
           getBashProgram: programProvider,
           workspaceRoot: data.cwd,
           workspaceBulkDeleteAction: "ask",
@@ -1321,10 +1375,10 @@ export default function registerPermissionExtension(
           const approvalMode = snapshot.config.mode;
           const strictApprovalMode = approvalMode === "default" || approvalMode === "auto-review";
           const strictApproval = (approvalMode === "default" || approvalMode === "auto-review") &&
-            snapshot.config.shellPolicy?.modes?.[approvalMode]?.defaultPolicy === "ask";
+            snapshot.config.policy?.shell?.modes?.[approvalMode]?.defaultPolicy === "ask";
           const projectRequiresStrictApproval = (approvalMode === "default" || approvalMode === "auto-review") &&
-            snapshot.config.shellPolicy?.modes?.[approvalMode]?.defaultPolicy === "ask" &&
-            snapshot.globalConfig.shellPolicy?.modes?.[approvalMode]?.defaultPolicy !== "ask";
+            snapshot.config.policy?.shell?.modes?.[approvalMode]?.defaultPolicy === "ask" &&
+            snapshot.globalConfig.policy?.shell?.modes?.[approvalMode]?.defaultPolicy !== "ask";
           const mainOptions: PermissionOption[] = [
             { value: "approver-model", label: "Select approver model" },
             { value: "view-nodes", label: "Approval nodes" },
@@ -1474,7 +1528,7 @@ export default function registerPermissionExtension(
                 await execution.disableRuntime();
               }
               const effectiveStrictApproval = (approvalMode === "default" || approvalMode === "auto-review") &&
-                effectiveConfig.shellPolicy?.modes?.[approvalMode]?.defaultPolicy === "ask";
+                effectiveConfig.policy?.shell?.modes?.[approvalMode]?.defaultPolicy === "ask";
               if (strictApprovalChangedForSettings && effectiveStrictApproval !== requestedStrictApproval) {
                 notify(ctx, "Project shell policy still requires strict approval.", "warning");
               } else {

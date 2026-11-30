@@ -1,7 +1,7 @@
 import type { ToolAnnotations } from "@earendil-works/pi-coding-agent";
 import { cloneFrozenJson } from "#approve-core/utils/tool-access/tool-definition";
 import { canonicalJson, sha256Hex } from "#approve-core/policy/project-rules/types";
-import type { PermissionScope, RegisteredToolFacts } from "./action";
+import type { RegisteredToolFacts } from "./action";
 
 type JsonObject = Readonly<Record<string, unknown>>;
 const TYPEBOX_MARKERS = new Set(["~kind", "~optional", "~readonly"]);
@@ -42,7 +42,6 @@ export interface ToolInvocationAction {
   readonly effectiveArguments: JsonObject;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
-  readonly scopes: readonly PermissionScope[];
 }
 
 export interface ToolInvocationFacts {
@@ -285,12 +284,11 @@ export function finalizeToolInvocation(
   seed: ToolInvocationSeed,
   input: {
     readonly requestId: string;
-    readonly scopes: readonly PermissionScope[];
     readonly executionBinding: ToolExecutionBinding;
   },
 ): FinalizeToolInvocationResult {
   try {
-    if (!isRecord(seed) || !isRecord(input) || !nonEmpty(input.requestId) || !Array.isArray(input.scopes)) {
+    if (!isRecord(seed) || !isRecord(input) || !nonEmpty(input.requestId)) {
       return { ok: false, reason: "invocation-finalization-invalid" };
     }
     const binding = input.executionBinding;
@@ -310,12 +308,6 @@ export function finalizeToolInvocation(
     } else {
       return { ok: false, reason: "execution-binding-invalid" };
     }
-
-    const scopes = input.scopes.map((scope) => {
-      const frozen = freezeRecord(scope);
-      if (frozen === undefined) throw new Error("invalid scope");
-      return frozen as unknown as PermissionScope;
-    });
     const frozenBinding = freezeRecord(binding);
     if (frozenBinding === undefined) return { ok: false, reason: "execution-binding-invalid" };
     const action: ToolInvocationAction = Object.freeze({
@@ -326,7 +318,6 @@ export function finalizeToolInvocation(
       effectiveArguments: seed.effectiveArguments,
       cwd: seed.cwd,
       environment: seed.environment,
-      scopes: Object.freeze(scopes),
     });
     const facts = {
       action,

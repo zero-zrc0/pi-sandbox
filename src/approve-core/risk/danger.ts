@@ -50,7 +50,7 @@ export interface DangerHit {
   readonly kind: DangerKind;
   /** normal 通道下的处置；workspace-bulk-delete 可配置，其余固定 deny。 */
   readonly action: "deny" | "ask";
-  /** 机器可读原因，形如 risk:<kind>:<detail>，不带提权提示文案。 */
+  /** Machine-readable detail for the hit, with no user-facing guidance. */
   readonly reason: string;
   /** 命中的调用内单元 id；同一调用内多单元命中（如 tar + curl）要列出全部。 */
   readonly unitIds: readonly string[];
@@ -231,7 +231,7 @@ function buildHits(
     hits.push(Object.freeze({
       kind,
       action: actionFor(kind, bulkDelete),
-      reason: `risk:${kind}:${preferredDetail(kind, found)}`,
+      reason: preferredDetail(kind, found),
       unitIds: Object.freeze(unitIdsOf(found)),
     }));
   }

@@ -5,19 +5,54 @@
  * Order only decides which name is reported as matched; rule priority always
  * comes from rule order, never from candidate order.
  */
+import type { ToolInfo } from "@earendil-works/pi-coding-agent";
 
 export const MCP_CALL_CANDIDATE = "mcp:call";
-export const MCP_CONNECT_CANDIDATE = "mcp:connect";
-export const MCP_DESCRIBE_CANDIDATE = "mcp:describe";
-export const MCP_SEARCH_CANDIDATE = "mcp:search";
-export const MCP_LIST_CANDIDATE = "mcp:list";
-export const MCP_STATUS_CANDIDATE = "mcp:status";
+
+const discoveryParameters = {
+  server: "string",
+  connect: "string",
+  describe: "string",
+  search: "string",
+  searchMode: "string",
+  offset: "number",
+  limit: "number",
+  regex: "boolean",
+  includeSchemas: "boolean",
+} as const;
+
+export function isMcpDiscoveryCall(toolName: string, input: unknown): boolean {
+  if (toolName !== "mcp" || typeof input !== "object" || input === null || Array.isArray(input)) return false;
+  const prototype = Object.getPrototypeOf(input);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const args = input as Record<string, unknown>;
+  const entries = Object.entries(args);
+  if (entries.length === 0) return true;
+  const operations = [args.connect, args.describe, args.search].filter((value) => value !== undefined);
+  if (operations.length > 1 || (operations.length === 0 && args.server === undefined)) return false;
+
+  // Extra parameters can select other adapter actions, including tool execution.
+  return entries.every(([key, value]) => {
+    if (!Object.hasOwn(discoveryParameters, key)) return false;
+    const type = discoveryParameters[key as keyof typeof discoveryParameters];
+    if (key === "searchMode") return value === "lexical" || value === "semantic";
+    if (type === "string") return nonEmptyString(value) !== undefined;
+    if (type === "number") {
+      return typeof value === "number" && Number.isSafeInteger(value) && value >= (key === "limit" ? 1 : 0);
+    }
+    return typeof value === type;
+  });
+}
+
+export function isMcpAdapterTool(tool: ToolInfo | undefined): boolean {
+  if (tool?.sourceInfo?.origin !== "package") return false;
+  const { source } = tool.sourceInfo;
+  return /^npm:pi-mcp-adapter(?:@.+)?$/.test(source) ||
+    /^git:(?:https:\/\/)?github\.com\/nicobailon\/pi-mcp-adapter(?:\.git)?(?:@.+)?$/.test(source);
+}
 
 export interface McpProxyArguments {
   readonly tool?: unknown;
-  readonly connect?: unknown;
-  readonly describe?: unknown;
-  readonly search?: unknown;
   readonly server?: unknown;
 }
 
@@ -113,45 +148,14 @@ export function toolCallCandidates(
   return candidates;
 }
 
-/** Candidates for one MCP proxy invocation, by operation priority. */
+/** Candidates for a tool called through the MCP proxy. */
 export function generateMcpProxyCandidates(
   args: McpProxyArguments,
   configServers: readonly string[],
 ): string[] {
   const server = nonEmptyString(args.server);
   const tool = nonEmptyString(args.tool);
-  if (tool !== undefined) return toolCallCandidates(tool, server, configServers);
-
-  const connect = nonEmptyString(args.connect);
-  if (connect !== undefined) {
-    const candidates: string[] = [];
-    pushUnique(candidates, `connect:${connect}`);
-    pushUnique(candidates, server);
-    pushUnique(candidates, MCP_CONNECT_CANDIDATE);
-    return candidates;
-  }
-
-  const describe = nonEmptyString(args.describe);
-  if (describe !== undefined) {
-    const candidates = toolCallCandidates(describe, server, configServers);
-    candidates.pop(); // replace the call category with the describe category
-    pushUnique(candidates, MCP_DESCRIBE_CANDIDATE);
-    return candidates;
-  }
-
-  const search = nonEmptyString(args.search);
-  if (search !== undefined) {
-    const candidates: string[] = [];
-    pushUnique(candidates, server);
-    pushUnique(candidates, `search:${search}`);
-    pushUnique(candidates, MCP_SEARCH_CANDIDATE);
-    return candidates;
-  }
-
-  if (server !== undefined) {
-    return [server, MCP_LIST_CANDIDATE];
-  }
-  return [MCP_STATUS_CANDIDATE];
+  return tool === undefined ? [] : toolCallCandidates(tool, server, configServers);
 }
 
 /** Sanitize a name for config matching: non-ASCII-alphanumeric/underscore become `_`. */
