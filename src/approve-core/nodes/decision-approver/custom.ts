@@ -1,6 +1,9 @@
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
 import type { DecisionClassifierProfile } from "./model";
 
+/** Longest backend error detail one thrown message carries. */
+const MAX_ERROR_DETAIL_LENGTH = 200;
+
 /**
  * Issue a classifier request directly to a user-owned backend. The request
  * body contains the Pi classifier shape (`state` + `questions`) and, for
@@ -41,7 +44,12 @@ export async function classifyCustomJudge(
       signal,
     });
     if (!response.ok) {
-      throw new Error(`custom judge returned ${response.status}`);
+      const detail = (await response.text().catch(() => "")).trim().replace(/\s+/g, " ");
+      throw new Error(
+        detail.length === 0
+          ? `custom judge returned ${response.status}`
+          : `custom judge returned ${response.status}: ${detail.slice(0, MAX_ERROR_DETAIL_LENGTH)}`,
+      );
     }
     const body = (await response.json()) as { answers?: unknown; verdict?: unknown };
     const answers = body?.answers ?? (body?.verdict !== undefined ? { verdict: body.verdict } : {});

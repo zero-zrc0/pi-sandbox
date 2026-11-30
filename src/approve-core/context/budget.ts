@@ -218,6 +218,45 @@ export interface IncrementalEvidenceCosts {
   readonly emptyPlaceholderQuarterTokens: number;
 }
 
+/**
+ * End (exclusive) of the complete tool batch that starts at `index`, or
+ * `undefined` when the batch is not self-contained. A batch is one or more
+ * consecutive calls followed by the results that answer them; parallel calls
+ * arrive as several calls before several results, so adjacency alone cannot
+ * pair them. Every call id must appear exactly once as a call and exactly once
+ * as a result across the whole evidence, which keeps duplicated or out-of-order
+ * identities mandatory.
+ */
+function completeToolBatchAt(
+  evidence: readonly ApprovalEvidence[],
+  counts: ToolPartCounts,
+  index: number,
+): number | undefined {
+  const first = evidence[index];
+  if (first?.toolPart !== "call" || first.toolCallId === undefined) return undefined;
+  const ids = new Set<string>();
+  let end = index;
+  while (end < evidence.length) {
+    const item = evidence[end];
+    if (item?.toolPart !== "call" || item.toolCallId === undefined) break;
+    ids.add(item.toolCallId);
+    end += 1;
+  }
+  const answered = new Set<string>();
+  while (end < evidence.length) {
+    const item = evidence[end];
+    if (item?.toolPart !== "result" || item.toolCallId === undefined) break;
+    if (!ids.has(item.toolCallId) || answered.has(item.toolCallId)) break;
+    answered.add(item.toolCallId);
+    end += 1;
+  }
+  for (const id of ids) {
+    if (!answered.has(id)) return undefined;
+    if (counts.calls.get(id) !== 1 || counts.results.get(id) !== 1) return undefined;
+  }
+  return end;
+}
+
 function selectableGroups(evidence: readonly ApprovalEvidence[]): {
   readonly droppable: ReadonlySet<number>;
   readonly groups: readonly (readonly number[])[];
@@ -225,19 +264,7 @@ function selectableGroups(evidence: readonly ApprovalEvidence[]): {
   const droppable = new Set<number>();
   const groups: number[][] = [];
   let openGroup: number[] | undefined;
-  const { calls, results } = countToolParts(evidence);
-  const isCompletePairAt = (index: number): boolean => {
-    const call = evidence[index];
-    const result = evidence[index + 1];
-    if (call?.toolPart !== "call" || result?.toolPart !== "result") return false;
-    const toolCallId = call.toolCallId;
-    return (
-      toolCallId !== undefined &&
-      toolCallId === result.toolCallId &&
-      calls.get(toolCallId) === 1 &&
-      results.get(toolCallId) === 1
-    );
-  };
+  const counts = countToolParts(evidence);
   for (let index = 0; index < evidence.length; index += 1) {
     const item = evidence[index]!;
     if (item.source === "assistant") {
@@ -246,13 +273,16 @@ function selectableGroups(evidence: readonly ApprovalEvidence[]): {
       droppable.add(index);
       continue;
     }
-    if (isCompletePairAt(index)) {
-      const pairIndices = [index, index + 1];
-      if (openGroup === undefined) groups.push(pairIndices);
-      else openGroup.push(...pairIndices);
-      droppable.add(index);
-      droppable.add(index + 1);
-      index += 1;
+    const batchEnd = completeToolBatchAt(evidence, counts, index);
+    if (batchEnd !== undefined) {
+      const batchIndices: number[] = [];
+      for (let cursor = index; cursor < batchEnd; cursor += 1) {
+        batchIndices.push(cursor);
+        droppable.add(cursor);
+      }
+      if (openGroup === undefined) groups.push(batchIndices);
+      else openGroup.push(...batchIndices);
+      index = batchEnd - 1;
       continue;
     }
     openGroup = undefined;

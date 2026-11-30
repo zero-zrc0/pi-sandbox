@@ -462,6 +462,44 @@ describe("selectBudgetedEvidence", () => {
     expect(result?.omitted).toBe(true);
   });
 
+  it("drops a parallel call batch together with every result that answers it", () => {
+    const list = [
+      assistantEvidence("a-1"),
+      toolCallEvidence("call-1", "call-1"),
+      toolCallEvidence("call-2", "call-2"),
+      toolResultEvidence("result-1", "call-1"),
+      toolResultEvidence("result-2", "call-2"),
+      evidence("summary-1"),
+    ];
+
+    // Parallel calls arrive as two calls followed by two results; they are one
+    // complete batch, so only the mandatory summary survives.
+    const result = selectBudgetedEvidence(list, fitsWithin(1));
+
+    expect(evidenceIds(result)).toEqual(["summary-1"]);
+    expect(result?.omitted).toBe(true);
+  });
+
+  it("keeps a parallel batch mandatory when one call has no result", () => {
+    const list = [
+      assistantEvidence("a-1"),
+      toolCallEvidence("call-1", "call-1"),
+      toolCallEvidence("call-2", "call-2"),
+      toolResultEvidence("result-1", "call-1"),
+      evidence("summary-1"),
+    ];
+
+    // call-2 is unanswered, so the batch is not self-contained and every tool
+    // entry stays mandatory; the assistant alone is droppable.
+    expect(selectBudgetedEvidence(list, fitsWithin(3))).toBeUndefined();
+    expect(evidenceIds(selectBudgetedEvidence(list, fitsWithin(4)))).toEqual([
+      "call-1",
+      "call-2",
+      "result-1",
+      "summary-1",
+    ]);
+  });
+
   it("preserves the original order when a kept group interleaves with mandatory entries", () => {
     const list = [
       evidence("summary-1"),

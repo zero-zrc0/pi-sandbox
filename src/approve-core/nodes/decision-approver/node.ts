@@ -225,6 +225,10 @@ export function createDecisionApproverNode(
     readonly guidance: DecisionGuidanceSelection;
   }): ClassifierContext {
     const budget = decisionBudget(input.profile.contextBudgetTokens);
+    // Pack to the target, not the hard cap: the local estimator is optimistic
+    // for code-heavy text, so the 20% headroom keeps the provider-tokenized
+    // request inside the cap instead of being rejected as max_tokens_exceeded.
+    const limit = budget.target;
     const build = (historyEvidence: readonly ApprovalEvidence[], historyOmitted: boolean): ClassifierContext => {
       const material = prepareDecisionMaterial({
         selection: input.selection,
@@ -244,7 +248,7 @@ export function createDecisionApproverNode(
     };
     const evidence = historySelectableEvidence(input.selection.evidence);
     const fullContext = build(evidence, false);
-    if (measureRequestTokens(fullContext) <= budget.max) return fullContext;
+    if (measureRequestTokens(fullContext) <= limit) return fullContext;
 
     const baseQuarterTokens = {
       all: measureRequestTokenQuarters(build([], false)),
@@ -254,7 +258,7 @@ export function createDecisionApproverNode(
       estimateJsonStringContentTokenQuarters(renderEvidence([item])),
     );
     const incremental = selectBudgetedEvidenceByCost(evidence, {
-      limitQuarterTokens: budget.max * 4,
+      limitQuarterTokens: limit * 4,
       baseQuarterTokens,
       entryQuarterTokens,
       separatorQuarterTokens: estimateJsonStringContentTokenQuarters("\n"),
@@ -262,16 +266,16 @@ export function createDecisionApproverNode(
     });
     if (incremental !== undefined) {
       const context = build(incremental.evidence, incremental.omitted);
-      if (measureRequestTokens(context) <= budget.max) return context;
+      if (measureRequestTokens(context) <= limit) return context;
     }
 
     const exact = selectBudgetedEvidence(
       evidence,
-      (candidate, omitted) => measureRequestTokens(build(candidate, omitted)) <= budget.max,
+      (candidate, omitted) => measureRequestTokens(build(candidate, omitted)) <= limit,
     );
     if (exact === undefined) throw new Error("decision-protected-context-too-large");
     const context = build(exact.evidence, exact.omitted);
-    if (measureRequestTokens(context) > budget.max) throw new Error("decision-protected-context-too-large");
+    if (measureRequestTokens(context) > limit) throw new Error("decision-protected-context-too-large");
     return context;
   }
 

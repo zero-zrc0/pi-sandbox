@@ -353,6 +353,7 @@ export function createLlmApproverNode(
       completion = trackSettlement(
         deps.complete(model, context, { signal, maxTokens }),
         release,
+        signal,
       );
     } catch {
       release();

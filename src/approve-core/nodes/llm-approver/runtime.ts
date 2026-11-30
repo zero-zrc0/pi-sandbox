@@ -292,18 +292,42 @@ export function awaitSignal<T>(promise: PromiseLike<T>, signal?: AbortSignal): P
   });
 }
 
-/** Release a physical-task reservation when the dependency itself settles. */
-export function trackSettlement<T>(value: T | PromiseLike<T>, release: () => void): Promise<T> {
+/**
+ * Release a physical-task reservation when the dependency settles or the
+ * caller aborts. An abandoned request must not keep its slot: a provider that
+ * does not honour the abort signal would otherwise hold the reservation for
+ * good and fault every later review as `transport-capacity`.
+ */
+export function trackSettlement<T>(
+  value: T | PromiseLike<T>,
+  release: () => void,
+  signal?: AbortSignal,
+): Promise<T> {
   let settled = false;
   return new Promise<T>((resolve, reject) => {
     const finish = (complete: () => void): void => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       release();
       complete();
     };
+    function onAbort(): void {
+      finish(() => reject(new Error("aborted")));
+    }
     const onResolve = (result: T | PromiseLike<T>): void => finish(() => resolve(result));
     const onReject = (error: unknown): void => finish(() => reject(error));
+
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        finish(() => reject(new Error("aborted")));
+        // The caller no longer awaits the abandoned dependency; swallow its
+        // eventual rejection instead of surfacing it as unhandled.
+        void Promise.resolve(value).catch(() => undefined);
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
 
     if (value !== null && (typeof value === "object" || typeof value === "function")) {
       let then: unknown;
