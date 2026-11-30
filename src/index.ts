@@ -71,6 +71,7 @@ import { jsonDigest } from "./json";
 import { formatPiSandboxError } from "./error-format";
 import { publishPermissionsService, unpublishPermissionsService, type PermissionCheckResult, type PermissionsService } from "./service";
 import {
+  boundedDebugPayload,
   createReviewDebugAuditObserver,
   createReviewDebugReporter,
   isReviewDebugEnabled,
@@ -1065,6 +1066,18 @@ export default function registerPermissionExtension(
         ...(input.session.learning === undefined ? {} : { learning: input.session.learning }),
         complete: async (model, context, options) => {
           const reasoning = reviewerThinking(model);
+          const startedAt = new Date().toISOString();
+          const started = Date.now();
+          if (debugEnabled) reviewDebug({ event: "review_request", sessionId: runtime.id,
+            node: "builtin/llm-approver", kind: "completion",
+            provider: model.provider, modelId: model.id, thinking: reasoning ?? "off",
+            startedAt, request: boundedDebugPayload({
+              provider: model.provider,
+              modelId: model.id,
+              thinking: reasoning ?? "off",
+              ...(options?.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+              context,
+            }) });
           const reply = await input.ctx.modelRegistry.streamSimple(model, context, {
             ...options,
             ...(reasoning === undefined ? {} : { reasoning }),
@@ -1074,9 +1087,32 @@ export default function registerPermissionExtension(
           if (debugEnabled) reviewDebug({ event: "model_usage", sessionId: runtime.id,
             provider: model.provider, model: model.id, thinking: reasoning ?? "off", usage,
             cacheHitRate: inputTokens > 0 ? usage.cacheRead / inputTokens : null });
+          if (debugEnabled) reviewDebug({ event: "review_response", sessionId: runtime.id,
+            node: "builtin/llm-approver", kind: "completion",
+            provider: model.provider, modelId: model.id, startedAt,
+            endedAt: new Date().toISOString(), durationMs: Date.now() - started,
+            stopReason: reply.stopReason, response: boundedDebugPayload(reply) });
           return reply;
         },
-        classify: (model, context, options) => input.ctx.modelRegistry.classify(model, context, options),
+        classify: async (model, context, options) => {
+          const startedAt = new Date().toISOString();
+          const started = Date.now();
+          if (debugEnabled) reviewDebug({ event: "review_request", sessionId: runtime.id,
+            node: "builtin/decision-approver", kind: "classifier",
+            provider: model.provider, modelId: model.id, startedAt,
+            request: boundedDebugPayload({
+              provider: model.provider,
+              modelId: model.id,
+              context,
+            }) });
+          const result = await input.ctx.modelRegistry.classify(model, context, options);
+          if (debugEnabled) reviewDebug({ event: "review_response", sessionId: runtime.id,
+            node: "builtin/decision-approver", kind: "classifier",
+            provider: model.provider, modelId: model.id, startedAt,
+            endedAt: new Date().toISOString(), durationMs: Date.now() - started,
+            stopReason: result.stopReason, response: boundedDebugPayload(result) });
+          return result;
+        },
         onEvent: (event) => {
           if (!debugEnabled || event.kind !== "decision-verdict") return;
           reviewDebug({ event: "decision_verdict", sessionId: runtime.id, generation: event.generation,
@@ -1160,11 +1196,18 @@ export default function registerPermissionExtension(
             const controller = new AbortController();
             const signal = AbortSignal.any([step.signal, controller.signal]);
             let timer: ReturnType<typeof setTimeout> | undefined;
+            let timedOut = false;
             if (debugEnabled) reviewDebug({ event: "review_start", sessionId: runtime.id,
               node: node.id, step: step.capture.stepKey, timeoutMs });
             try {
               const timeout = new Promise<never>((_, reject) => {
-                timer = setTimeout(() => { controller.abort(); reject(new Error("reviewer-timeout")); }, timeoutMs);
+                timer = setTimeout(() => {
+                  timedOut = true;
+                  // Cancel the outstanding completion instead of letting it
+                  // run to completion after the review was abandoned.
+                  controller.abort();
+                  reject(new Error("reviewer-timeout"));
+                }, timeoutMs);
               });
               const result = await Promise.race([node.evaluate({ ...step, signal }, host), timeout]);
               if (debugEnabled) reviewDebug({ event: "review_end", sessionId: runtime.id,
@@ -1172,11 +1215,17 @@ export default function registerPermissionExtension(
                 decisionCount: result.decisions.length, reviewCount: result.reviews?.length ?? 0 });
               return result;
             } catch (error) {
+              // The chain enforces the same budget on the node signal, so its
+              // abort can reject the node before the timer above fires; name
+              // the timeout in both cases so the log states why it failed.
+              const chainTimeout = step.signal.aborted &&
+                step.signal.reason instanceof Error && step.signal.reason.message === "timeout";
+              const failure = timedOut || chainTimeout ? new Error("reviewer-timeout") : error;
               if (debugEnabled) reviewDebug({ event: "review_error", sessionId: runtime.id,
                 node: node.id, step: step.capture.stepKey, durationMs: Date.now() - started,
-                errorName: error instanceof Error ? error.name : "unknown",
-                errorMessage: error instanceof Error ? error.message.slice(0, 1_000) : String(error).slice(0, 1_000) });
-              throw error;
+                errorName: failure instanceof Error ? failure.name : "unknown",
+                errorMessage: failure instanceof Error ? failure.message.slice(0, 1_000) : String(failure).slice(0, 1_000) });
+              throw failure;
             } finally {
               if (timer !== undefined) clearTimeout(timer);
             }

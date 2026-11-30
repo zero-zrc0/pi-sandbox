@@ -394,6 +394,7 @@ interface HumanPromptAuditEvent {
   readonly kind: "human";
   readonly sessionId: string;
   readonly toolCallId: string;
+  readonly toolName: string;
   readonly askFor: "allow" | "escalate";
   readonly decision: "approve" | "deny" | "cancel";
   readonly escalation: boolean;
@@ -422,6 +423,7 @@ export function createHumanApprover(input: {
           kind: "human",
           sessionId: session.id,
           toolCallId: facts.toolCallId,
+          toolName: facts.toolName,
           askFor: facts.askFor,
           decision,
           escalation: facts.escalation,

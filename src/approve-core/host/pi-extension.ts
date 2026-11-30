@@ -507,20 +507,19 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     executionRequest?: ToolElevationRequest,
   ): ReviewAnswer {
     if (outcome.decision === "reason") {
-      return { block: true, reason: sentenceFor(outcome.reason.code) };
+      return blockedWithReason(outcome.reason);
     }
     if (outcome.decision === "allow") return undefined;
     if (outcome.decision === "blocked") {
-      const reason = reasonForBlockedOutcome(outcome.reason);
-      return { block: true, reason: sentenceFor(reason.code) };
+      return blockedWithReason(reasonForBlockedOutcome(outcome.reason));
     }
     const reviewDenial = outcome.result.reasons.find((entry) => entry.review?.decision === "deny")?.review?.reason;
     const deniedReason = outcome.result.reasons.find((entry) => entry.decision === "deny")?.reason;
     if (outcome.decision === "deny") {
       const reason = reviewDenial ?? deniedReason;
-      return { block: true, reason: typeof reason === "object" && reason !== null
-        ? sentenceFor(reason.code)
-        : sentenceFor("UNKNOWN_DENIED") };
+      return typeof reason === "object" && reason !== null
+        ? blockedWithReason(reason)
+        : { block: true, reason: sentenceFor("UNKNOWN_DENIED") };
     }
     const dangerConfirmation = (entry: CallReason) =>
       (entry.decision === "ask" || entry.decision === "escalate") && entry.reason !== undefined &&
@@ -530,11 +529,26 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     if (sandboxReview) return undefined;
     return allowHostExecution
       ? { kind: "host-execution", reason: executionRequest?.reason ?? sentenceFor("APPROVAL_ERROR") }
-      : { block: true, reason: sentenceFor("ORDINARY_HOST_FORBIDDEN") };
+      : { block: true, reason: sentenceFor("ORDINARY_HOST_FORBIDDEN"), reasonCode: "ORDINARY_HOST_FORBIDDEN" };
   }
 
-  function blockedAnswer(code: Reason["code"], detail = ""): { block: true; reason: string } {
-    return answerFor({ decision: "reason", reason: { code, detail } }, false) as { block: true; reason: string };
+  /** Keep the structured code beside the sentence so the deny audit can name it. */
+  function blockedWithReason(reason: Reason): { block: true; reason: string; reasonCode: Reason["code"]; reasonDetail?: string } {
+    return {
+      block: true,
+      reason: sentenceFor(reason.code),
+      reasonCode: reason.code,
+      ...(reason.detail === undefined || reason.detail.length === 0 ? {} : { reasonDetail: reason.detail }),
+    };
+  }
+
+  function blockedAnswer(code: Reason["code"], detail = ""): {
+    block: true;
+    reason: string;
+    reasonCode: Reason["code"];
+    reasonDetail?: string;
+  } {
+    return blockedWithReason({ code, detail });
   }
 
   // -------------------------------------------------------------------------
@@ -862,10 +876,41 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     return { block: true, reason: answer.reason };
   }
 
+  /**
+   * One deny audit line per blocked tool call, whether a chain node denied it or
+   * the host/sandbox boundary blocked it. The deciding node is attached by the
+   * debug observer from the accepted unit decisions of the same call.
+   */
+  function auditDeny(
+    ctx: ExtensionContext,
+    event: ToolCallEvent,
+    answer: { readonly reason: string; readonly reasonCode?: Reason["code"]; readonly reasonDetail?: string },
+  ): void {
+    audit({
+      kind: "deny",
+      sessionId: ctx.sessionManager.getSessionId(),
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      arguments: event.input,
+      ...(answer.reasonCode === undefined ? {} : {
+        reason: {
+          code: answer.reasonCode,
+          ...(answer.reasonDetail === undefined ? {} : { detail: answer.reasonDetail }),
+        },
+      }),
+    });
+  }
+
   async function handleToolCall(event: ToolCallEvent, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> {
+    const answer = await resolveToolCall(event, ctx);
+    if (answer !== undefined && "block" in answer) auditDeny(ctx, event, answer);
+    return toToolCallResult(answer);
+  }
+
+  async function resolveToolCall(event: ToolCallEvent, ctx: ExtensionContext): Promise<ReviewAnswer> {
     if (options.bypassToolName !== undefined && event.toolName === options.bypassToolName) {
       const session = ensureSession(ctx);
-      if (session === undefined) return { block: true, reason: sessionUnavailableReason(ctx) };
+      if (session === undefined) return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
       const owner = resolveOwner(session);
       if (!session.memory.initialized) {
         const initialized = session.memory.capture(owner);
@@ -885,7 +930,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       return undefined;
     }
     const session = ensureSession(ctx);
-    if (session === undefined) return { block: true, reason: sessionUnavailableReason(ctx) };
+    if (session === undefined) return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
     if (session.publication === undefined) {
       await ensurePublication(ctx, session, false);
     }
@@ -909,11 +954,9 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     };
     try {
       if (options.sandbox !== undefined) {
-        const answer = await options.sandbox.guard(event, ctx, review);
-        return toToolCallResult(answer);
+        return await options.sandbox.guard(event, ctx, review);
       }
-      const answer = await review();
-      return toToolCallResult(answer);
+      return await review();
     } catch (error) {
       auditError(session.id, "tool-call", error);
       return blockedAnswer("APPROVAL_ERROR");
@@ -927,6 +970,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   const reviewSandboxBypass = createSandboxBypassReviewer({
     ensureSession,
     sessionUnavailableReason,
+    auditDeny,
     resolveApproval,
     getShellTargetReview: (sessionId, toolCallId) => shellTargetReviews.get(sessionId)?.get(toolCallId),
     clearShellTargetReview: (sessionId, toolCallId) => {

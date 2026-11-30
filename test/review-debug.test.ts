@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  boundedDebugPayload,
   createReviewDebugAuditObserver,
   createReviewDebugReporter,
   writeReviewDebug,
@@ -47,6 +48,16 @@ describe("review debug log", () => {
     const file = join(directory, "debug.jsonl");
     writeReviewDebug({ payload: "x".repeat(5 * 1024 * 1024) }, file);
     expect(JSON.parse(readFileSync(file, "utf8")).event).toBe("log-entry-too-large");
+  });
+
+  it("passes small payloads through and turns an oversized one into a preview", () => {
+    const payload = { messages: [{ role: "user", content: "review me" }] };
+    expect(boundedDebugPayload(payload)).toBe(payload);
+
+    const bounded = boundedDebugPayload({ text: "x".repeat(2 * 1024 * 1024) });
+    expect(bounded).toMatchObject({ truncated: true });
+    expect((bounded as { preview: string }).preview.length).toBe(4_000);
+    expect(() => JSON.stringify(bounded)).not.toThrow();
   });
 });
 
@@ -100,6 +111,266 @@ describe("review debug audit observer", () => {
         requestId: "perm-1",
       },
     ]);
+  });
+
+  it("writes one line per accepted unit and review decision with its node and reason", () => {
+    const received: Record<string, unknown>[] = [];
+    const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
+
+    observer.write({
+      kind: "unit-change",
+      sessionId: "s1",
+      generation: 1,
+      stepKey: "step-1",
+      changes: [
+        {
+          toolCallId: "c1",
+          unitId: "c1:u0",
+          nodeId: "builtin/decision",
+          decision: "deny",
+          reason: { code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" },
+        },
+        {
+          toolCallId: "c1",
+          unitId: "c1:u1",
+          nodeId: "builtin/decision",
+          decision: "ask",
+          reason: "structure:path:1 outside the sandbox",
+        },
+      ],
+    });
+    observer.write({
+      kind: "review-change",
+      sessionId: "s1",
+      generation: 1,
+      stepKey: "step-1",
+      changes: [{ toolCallId: "c1", unitId: "c1:u1", nodeId: "builtin/llm-approver", decision: "deny", reason: { code: "RULE_DENIED" } }],
+    });
+
+    expect(received).toEqual([
+      {
+        event: "approval_chain",
+        kind: "unit",
+        sessionId: "s1",
+        generation: 1,
+        stepKey: "step-1",
+        toolCallId: "c1",
+        unitId: "c1:u0",
+        nodeId: "builtin/decision",
+        decision: "deny",
+        code: "SENSITIVE_PATH_DENIED",
+        detail: "/etc/hosts",
+      },
+      {
+        event: "approval_chain",
+        kind: "unit",
+        sessionId: "s1",
+        generation: 1,
+        stepKey: "step-1",
+        toolCallId: "c1",
+        unitId: "c1:u1",
+        nodeId: "builtin/decision",
+        decision: "ask",
+        detail: "structure:path:1 outside the sandbox",
+      },
+      {
+        event: "approval_chain",
+        kind: "review",
+        sessionId: "s1",
+        generation: 1,
+        stepKey: "step-1",
+        toolCallId: "c1",
+        unitId: "c1:u1",
+        nodeId: "builtin/llm-approver",
+        decision: "deny",
+        code: "RULE_DENIED",
+      },
+    ]);
+  });
+
+  it("writes one deny line naming the tool, its arguments, the deciding node and the reason", () => {
+    const received: Record<string, unknown>[] = [];
+    const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
+
+    observer.write({
+      kind: "unit-change",
+      sessionId: "s1",
+      generation: 1,
+      stepKey: "step-1",
+      changes: [{ toolCallId: "c1", unitId: "c1:u0", nodeId: "builtin/decision", decision: "deny", reason: { code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" } }],
+    });
+    observer.write({
+      kind: "deny",
+      sessionId: "s1",
+      toolCallId: "c1",
+      toolName: "read",
+      arguments: { path: "/etc/hosts" },
+      reason: { code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" },
+    });
+
+    expect(received.at(-1)).toEqual({
+      event: "deny",
+      sessionId: "s1",
+      toolCallId: "c1",
+      toolName: "read",
+      source: "chain",
+      nodeId: "builtin/decision",
+      stepKey: "step-1",
+      code: "SENSITIVE_PATH_DENIED",
+      detail: "/etc/hosts",
+      reasons: [{ unitId: "c1:u0", nodeId: "builtin/decision", code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" }],
+      arguments: { path: "/etc/hosts" },
+    });
+  });
+
+  it("names the reviewer node when a call review denied the whole call", () => {
+    const received: Record<string, unknown>[] = [];
+    const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
+
+    observer.write({
+      kind: "review-change",
+      sessionId: "s1",
+      generation: 1,
+      stepKey: "step-2",
+      changes: [{ toolCallId: "c6", unitId: "c6:u0", nodeId: "builtin/human", decision: "deny", reason: { code: "HUMAN_DENIED" } }],
+    });
+    observer.write({
+      kind: "deny",
+      sessionId: "s1",
+      toolCallId: "c6",
+      toolName: "bash",
+      arguments: { command: "ls" },
+      reason: { code: "HUMAN_DENIED" },
+    });
+
+    expect(received.at(-1)).toEqual({
+      event: "deny",
+      sessionId: "s1",
+      toolCallId: "c6",
+      toolName: "bash",
+      source: "chain",
+      nodeId: "builtin/human",
+      stepKey: "step-2",
+      code: "HUMAN_DENIED",
+      reasons: [{ unitId: "c6:u0", nodeId: "builtin/human", code: "HUMAN_DENIED" }],
+      arguments: { command: "ls" },
+    });
+  });
+
+  it("marks a block that never reached a chain node as a boundary deny", () => {
+    const received: Record<string, unknown>[] = [];
+    const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
+
+    observer.write({
+      kind: "deny",
+      sessionId: "s1",
+      toolCallId: "c2",
+      toolName: "bash",
+      arguments: { command: "rm -rf /" },
+      reason: { code: "SANDBOX_DENIED" },
+    });
+
+    expect(received).toEqual([{
+      event: "deny",
+      sessionId: "s1",
+      toolCallId: "c2",
+      toolName: "bash",
+      source: "boundary",
+      code: "SANDBOX_DENIED",
+      arguments: { command: "rm -rf /" },
+    }]);
+  });
+
+  it("records a node fault, a blocked step and an error with their reason", () => {
+    const received: Record<string, unknown>[] = [];
+    const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
+
+    observer.write({
+      kind: "chain-node",
+      sessionId: "s1",
+      generation: 1,
+      stepKey: "step-1",
+      nodeId: "builtin/llm-approver",
+      outcome: "timeout",
+      reason: { code: "APPROVAL_TIMEOUT", detail: "builtin/llm-approver: timeout" },
+    });
+    observer.write({
+      kind: "step",
+      sessionId: "s1",
+      requestId: "perm-1",
+      stepKey: "step-1",
+      captureDigest: "d",
+      generation: 1,
+      toolCallId: "c3",
+      toolName: "bash",
+      decision: "blocked",
+      reason: { code: "APPROVAL_TIMEOUT", detail: "deadline" },
+    });
+    observer.write({ kind: "error", sessionId: "s1", area: "tool-call", detail: "sink failed" });
+
+    expect(received).toEqual([
+      expect.objectContaining({
+        event: "approval_chain",
+        kind: "chain-node",
+        nodeId: "builtin/llm-approver",
+        outcome: "timeout",
+        code: "APPROVAL_TIMEOUT",
+        detail: "builtin/llm-approver: timeout",
+      }),
+      expect.objectContaining({
+        event: "approval_chain",
+        kind: "step",
+        toolName: "bash",
+        decision: "blocked",
+        code: "APPROVAL_TIMEOUT",
+        detail: "deadline",
+      }),
+      { event: "approval_chain", kind: "error", sessionId: "s1", area: "tool-call", detail: "sink failed" },
+    ]);
+  });
+
+  it("bounds an oversized argument snapshot and keeps the deny line readable", () => {
+    const received: Record<string, unknown>[] = [];
+    const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
+
+    observer.write({
+      kind: "deny",
+      sessionId: "s1",
+      toolCallId: "c4",
+      toolName: "write",
+      arguments: { path: "note.txt", content: "x".repeat(32 * 1024) },
+    });
+
+    const line = received[0] as { arguments: { truncated: boolean; bytes: number; preview: string } };
+    expect(line.arguments.truncated).toBe(true);
+    expect(line.arguments.bytes).toBeGreaterThan(16 * 1024);
+    expect(line.arguments.preview.length).toBe(2_000);
+  });
+
+  it("names the human prompt tool on the human line", () => {
+    const received: Record<string, unknown>[] = [];
+    const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
+
+    observer.write({
+      kind: "human",
+      sessionId: "s1",
+      toolCallId: "c5",
+      toolName: "bash",
+      askFor: "allow",
+      decision: "deny",
+      escalation: false,
+    });
+
+    expect(received).toEqual([{
+      event: "approval_chain",
+      kind: "human",
+      sessionId: "s1",
+      toolCallId: "c5",
+      toolName: "bash",
+      askFor: "allow",
+      decision: "deny",
+      escalation: false,
+    }]);
   });
 
   it("skips events for a session with the debug node disabled", () => {

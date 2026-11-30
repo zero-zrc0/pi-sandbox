@@ -2108,6 +2108,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(await rig.execution.guard(retired, rig.ctx, review)).toEqual({
       block: true,
       reason: "Sandbox denied: this call is outside the sandbox scope.",
+      reasonCode: "SANDBOX_DENIED",
     });
     expect(review).not.toHaveBeenCalled();
 
@@ -2140,6 +2141,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(await rig.execution.guard(retired, rig.ctx, review)).toEqual({
       block: true,
       reason: "Sandbox denied: this call is outside the sandbox scope.",
+      reasonCode: "SANDBOX_DENIED",
     });
     expect(review).not.toHaveBeenCalled();
     expect(rig.definitions.has("counter_tool")).toBe(true);
@@ -2159,6 +2161,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(await rig.execution.guard(oldName, rig.ctx, review)).toEqual({
       block: true,
       reason: "Sandbox denied: this call is outside the sandbox scope.",
+      reasonCode: "SANDBOX_DENIED",
     });
     expect(review).not.toHaveBeenCalled();
 
@@ -2188,6 +2191,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
       block: true,
       reason: "Sandbox denied: this call is outside the sandbox scope.",
+      reasonCode: "SANDBOX_DENIED",
     });
     expect(review).not.toHaveBeenCalled();
   }, 30_000);
@@ -2230,6 +2234,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(await rig.execution.guard(foreign, otherSession, review)).toEqual({
       block: true,
       reason: "Sandbox denied: this call is outside the sandbox scope.",
+      reasonCode: "SANDBOX_DENIED",
     });
     expect(review).toHaveBeenCalledTimes(1);
     await rig.emit("session_shutdown", otherSession, { type: "session_shutdown", reason: "quit" });
@@ -2253,6 +2258,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     expect(await rig.execution.guard(event, rig.ctx, review)).toEqual({
       block: true,
       reason: "Sandbox denied: this call is outside the sandbox scope.",
+      reasonCode: "SANDBOX_DENIED",
     });
     expect(review).not.toHaveBeenCalled();
 

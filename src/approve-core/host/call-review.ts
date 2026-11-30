@@ -14,7 +14,14 @@ import type { StepOutcome } from "./step-runner";
 import { createStepFacts } from "./step-facts";
 
 export type ReviewAnswer =
-  | { readonly block: true; readonly reason: string }
+  | {
+      readonly block: true;
+      readonly reason: string;
+      /** Structured code of the block, present when the producer knew it. */
+      readonly reasonCode?: Reason["code"];
+      /** Structured detail paired with `reasonCode`. */
+      readonly reasonDetail?: string;
+    }
   | { readonly kind: "host-execution"; readonly reason: string }
   | undefined;
 
@@ -164,7 +171,12 @@ export function capturedCallMatches(
 export interface CallReviewResolverDependencies {
   readonly options: { readonly sandbox?: SandboxPort };
   readonly stepFacts: ReturnType<typeof createStepFacts>;
-  readonly blockedAnswer: (code: Reason["code"], detail?: string) => { block: true; reason: string };
+  readonly blockedAnswer: (code: Reason["code"], detail?: string) => {
+    block: true;
+    reason: string;
+    reasonCode?: Reason["code"];
+    reasonDetail?: string;
+  };
   readonly ensurePublication: (
     ctx: ExtensionContext,
     session: HostSession,

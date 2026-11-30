@@ -1267,6 +1267,33 @@ describe("host sandbox bypass channel (§6)", () => {
     expect(answer).toEqual({ block: true, reason: "Human denied." });
   });
 
+  it("audits a bypass denial with the target tool, its arguments and the reason", async () => {
+    const h = await harness();
+    const answerPromise = h.extension.reviewSandboxBypass(
+      {
+        toolCallId: "call-6a",
+        targetToolName: "write",
+        arguments: { path: "a.txt", content: "x" },
+        reason: "need host access",
+        elevation: { tier: "host" },
+      },
+      h.ctx as never,
+    );
+    await waitFor(() => h.chain.calls.length === 1, "bypass deny audit chain run");
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6a", "deny", 1,
+      { code: "HUMAN_DENIED", detail: "denied by the reviewer" }));
+    expect(await answerPromise).toEqual({ block: true, reason: "Human denied." });
+
+    expect(h.audit.find((event) => event.kind === "deny")).toEqual({
+      kind: "deny",
+      sessionId: SESSION_ID,
+      toolCallId: "call-6a",
+      toolName: "write",
+      arguments: { path: "a.txt", content: "x" },
+      reason: { code: "HUMAN_DENIED", detail: "denied by the reviewer" },
+    });
+  });
+
   it("shows classifier faults as the fixed approval error sentence", async () => {
     const { runStepChain } = await import("#approve-core/runtime");
     const { captureStep } = await import("#approve-core/contracts");
@@ -1611,6 +1638,42 @@ describe("host spec-conformance fixes", () => {
         }),
       ],
     }));
+  });
+
+  it("audits one deny line naming the tool, its arguments and the blocking reason", async () => {
+    const h = await harness({
+      onChainInput: (input) => {
+        input.host?.unitsAccepted?.([
+          {
+            toolCallId: "call-denied",
+            unitId: "call-denied:whole",
+            nodeId: "builtin/decision",
+            revision: 2,
+            decision: "deny",
+            reason: "structure:path:0 protected",
+          },
+        ] as never);
+      },
+    });
+    const call = h.toolCall("call-denied", "bash", { command: "cat /etc/hosts" });
+    await waitFor(() => h.chain.calls.length === 1, "deny chain run");
+    h.chain.resolve(chainResult(
+      h.chain.calls[0]!.capture,
+      "call-denied",
+      "deny",
+      1,
+      { code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" },
+    ));
+
+    expect(await call).toMatchObject({ block: true });
+    expect(h.audit.find((event) => event.kind === "deny")).toEqual({
+      kind: "deny",
+      sessionId: SESSION_ID,
+      toolCallId: "call-denied",
+      toolName: "bash",
+      arguments: { command: "cat /etc/hosts" },
+      reason: { code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" },
+    });
   });
 
   it("warns at most once per session when the audit sink fails and keeps decisions", async () => {

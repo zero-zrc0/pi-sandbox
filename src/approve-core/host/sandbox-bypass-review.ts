@@ -1,7 +1,7 @@
 import type { ExtensionToolContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { ShellTargetReview } from "#approve-core/context/types";
 import { jsonDigest } from "../../json";
-import { sentenceFor } from "../reasons";
+import { sentenceFor, type Reason } from "../reasons";
 import type { ToolElevation } from "../../elevation";
 import type { CallReviewOptions, ReviewAnswer } from "./call-review";
 import type { HostSession } from "./session-state";
@@ -34,16 +34,26 @@ export function createSandboxBypassReviewer(dependencies: {
   readonly getShellTargetReview: (sessionId: string, toolCallId: string) => ShellTargetReview | undefined;
   readonly clearShellTargetReview: (sessionId: string, toolCallId: string) => void;
   readonly appendEntry: (customType: string, data: unknown) => void;
+  /** Records one blocked elevation on the same deny line as a blocked tool call. */
+  readonly auditDeny: (ctx: ExtensionToolContext, event: ToolCallEvent, answer: {
+    readonly reason: string;
+    readonly reasonCode?: Reason["code"];
+    readonly reasonDetail?: string;
+  }) => void;
 }): (input: SandboxBypassReviewInput, ctx: ExtensionToolContext) => Promise<SandboxBypassReviewAnswer> {
   return async (input, ctx) => {
     const session = dependencies.ensureSession(ctx);
-    if (session === undefined) return { block: true, reason: dependencies.sessionUnavailableReason(ctx) };
     const event = {
       type: "tool_call",
       toolCallId: input.toolCallId,
       toolName: input.targetToolName,
       input: input.arguments,
     } as unknown as ToolCallEvent;
+    if (session === undefined) {
+      const reason = dependencies.sessionUnavailableReason(ctx);
+      dependencies.auditDeny(ctx, event, { reason, reasonCode: "APPROVAL_CHANNEL_UNAVAILABLE" });
+      return { block: true, reason };
+    }
     try {
       const answer = await dependencies.resolveApproval(session, ctx, event, {
         hostExecutionRequest: {
@@ -61,6 +71,7 @@ export function createSandboxBypassReviewer(dependencies: {
         }),
       });
       if (answer !== undefined && !("kind" in answer && answer.kind === "host-execution")) {
+        dependencies.auditDeny(ctx, event, answer);
         return { block: true, reason: answer.reason };
       }
       const reviewedTargets = dependencies.getShellTargetReview(session.id, input.toolCallId);
@@ -77,7 +88,9 @@ export function createSandboxBypassReviewer(dependencies: {
         } catch {
           // Diagnostic writes never change the fail-closed result.
         }
-        return { block: true, reason: sentenceFor("HOST_CHECK_FAILED") };
+        const reason = sentenceFor("HOST_CHECK_FAILED");
+        dependencies.auditDeny(ctx, event, { reason, reasonCode: "HOST_CHECK_FAILED" });
+        return { block: true, reason };
       }
       return undefined;
     } finally {

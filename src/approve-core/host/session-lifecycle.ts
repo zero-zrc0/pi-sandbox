@@ -97,6 +97,20 @@ export function createHostSession(input: {
               reason: change.reason,
             })),
           });
+        } else if (event.kind === "review-change") {
+          audit({
+            kind: "review-change",
+            sessionId: session.id,
+            generation: event.generation,
+            stepKey: event.stepKey,
+            changes: event.changes.map((change) => ({
+              toolCallId: change.toolCallId,
+              unitId: change.unitId,
+              nodeId: change.nodeId,
+              decision: change.decision,
+              ...(change.reason === undefined ? {} : { reason: change.reason }),
+            })),
+          });
         }
       },
     }),

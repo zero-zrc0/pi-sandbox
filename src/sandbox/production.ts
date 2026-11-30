@@ -51,7 +51,7 @@ import {
 
 const OWNER = "pi-sandbox:controlled-execution";
 const BINDING = "builtin-and-mcp:v1";
-type Block = { block: true; reason: string };
+type Block = { block: true; reason: string; reasonCode?: ReasonCode };
 type HostExecutionApproval = { kind: "host-execution"; reason: string };
 type ReviewOutcome = Block | HostExecutionApproval | undefined;
 type Review = (input?: SandboxReviewInput) => Promise<ReviewOutcome>;
@@ -62,7 +62,7 @@ const FILE_TOOL_NAMES = new Set(["read", "write", "edit", "grep", "find", "ls"])
 /** Shell tools whose elevation is Host-only: the approved command runs once on the host. */
 
 function blockWithCode(code: ReasonCode): Block {
-  return { block: true, reason: sentenceFor(code) };
+  return { block: true, reason: sentenceFor(code), reasonCode: code };
 }
 
 function renderReason(code: ReasonCode): string {

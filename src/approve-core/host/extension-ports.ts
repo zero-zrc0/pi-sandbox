@@ -161,6 +161,7 @@ export type AuditEvent =
       readonly kind: "human";
       readonly sessionId: string;
       readonly toolCallId: string;
+      readonly toolName?: string;
       readonly askFor: "allow" | "escalate";
       readonly decision: "approve" | "deny" | "cancel";
       readonly escalation: boolean;
@@ -196,6 +197,29 @@ export type AuditEvent =
         readonly decision: "allow" | "ask" | "deny" | "escalate";
         readonly reason?: string | Reason;
       }[];
+    }
+  | {
+      /** An accepted call-level review: the node that approved or denied it. */
+      readonly kind: "review-change";
+      readonly sessionId: string;
+      readonly generation: number;
+      readonly stepKey: string;
+      readonly changes: readonly {
+        readonly toolCallId: string;
+        readonly unitId: string;
+        readonly nodeId: string;
+        readonly decision: "approve" | "deny";
+        readonly reason?: Reason;
+      }[];
+    }
+  | {
+      /** One blocked tool call: the tool, its arguments and the blocking reason. */
+      readonly kind: "deny";
+      readonly sessionId: string;
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly arguments?: Readonly<Record<string, unknown>>;
+      readonly reason?: Reason;
     }
   | { readonly kind: "error"; readonly sessionId: string; readonly area: string; readonly detail: string };
 
