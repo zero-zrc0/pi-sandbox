@@ -401,11 +401,13 @@ describe("approval-chain JSON schema", () => {
       .toMatchObject({ type: "string", minLength: 1, maxLength: MAX_NODE_ID_LENGTH });
   });
 
-  it("leaves the permission surface rule to the runtime direction check", () => {
+  it("rejects the removed skill surface without closing the tool name map", () => {
     const permission = keyOf(keyOf(schema, "properties"), "permission");
-    expect(permission.propertyNames).toEqual({ type: "string", minLength: 1 });
-    expect(keyOf(permission, "propertyNames").enum).toBeUndefined();
-    expect(keyOf(permission, "propertyNames").pattern).toBeUndefined();
+    const names = keyOf(permission, "propertyNames");
+    expect(names).toMatchObject({ type: "string", minLength: 1 });
+    const pattern = new RegExp(String(names.pattern));
+    expect(pattern.test("skill")).toBe(false);
+    expect(pattern.test("custom_tool")).toBe(true);
     expect(approvalChainConfigSchema.safeParse({
       permission: {
         "*": "ask",
@@ -417,11 +419,11 @@ describe("approval-chain JSON schema", () => {
         external_directory_write: "deny",
         bash: "ask",
         mcp: "allow",
-        skill: "deny",
         read: "allow",
         custom_tool: { "*": "ask" },
       },
     }).success).toBe(true);
+    expect(approvalChainConfigSchema.safeParse({ permission: { skill: "deny" } }).success).toBe(false);
     expect(approvalChainConfigSchema.safeParse({ permission: { path_reed: "allow" } }).success).toBe(false);
     expect(approvalChainConfigSchema.safeParse({ permission: { external_directory_reed: "allow" } }).success).toBe(false);
   });

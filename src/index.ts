@@ -51,6 +51,7 @@ import { applyExperiments, type ExperimentJudge } from "#config/experiments";
 import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { normalizeToolTargets } from "#approve-core/utils/access-intent/input-normalizer";
+import { isMcpAdapterTool, isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
 import { createControlledExecution } from "#sandbox/production";
 import { EXECUTION_INSTALL_ROOT } from "#sandbox/platform";
 import { parseRuntimeCatalog } from "#sandbox/runtime-catalog";
@@ -66,7 +67,7 @@ import { CodemodeRuntimeSupervisor, createPiCodemodeRuntimeFactory } from "#sand
 import { collectSensitivePaths } from "#sandbox/sensitive-paths";
 import { jsonDigest } from "./json";
 import { formatPiSandboxError } from "./error-format";
-import { publishPermissionsService, unpublishPermissionsService, type PermissionsService } from "./service";
+import { publishPermissionsService, unpublishPermissionsService, type PermissionCheckResult, type PermissionsService } from "./service";
 import {
   createReviewDebugAuditObserver,
   createReviewDebugReporter,
@@ -841,8 +842,12 @@ export default function registerPermissionExtension(
       commandEffects: () => ({ project: owner.snapshot({ sessionId: id }).config.commandEffects ?? {} }),
     });
     const permissions: PermissionsService = Object.freeze({
-      checkPermission: (toolName: string, input?: unknown) => {
+      checkPermission: (toolName: string, input?: unknown): PermissionCheckResult => {
         const agent = getActiveAgentName(runtime.ctx);
+        if (isMcpDiscoveryCall(toolName, input ?? {}) &&
+          isMcpAdapterTool(api.getAllTools().find((tool) => tool.name === toolName))) {
+          return { toolName, state: "allow", source: "mcp", origin: "builtin" };
+        }
         if ((toolName === "bash" || toolName === "shell") && typeof input === "string") {
           return permissionService.checkBash(input, agent);
         }
@@ -1214,6 +1219,8 @@ export default function registerPermissionExtension(
       const mcpCandidates = new Map(input.capture.directCalls.map((call) => [call.toolCallId,
         normalizeToolTargets(call.toolName, call.arguments, { mcpConfigServers: data.mcpServerNames }).targets]));
       const mcpTargets = (call: { readonly toolCallId: string }) => mcpCandidates.get(call.toolCallId) ?? [];
+      const mcpDiscovery = input.capture.directCalls.some((call) => call.toolName === "mcp") &&
+        isMcpAdapterTool(api.getAllTools().find((tool) => tool.name === "mcp"));
       const userBindings = input.nodes.filter((binding) => binding.position === "user");
       const runtimeNodes = input.nodes.filter((binding) => binding.position !== "user");
       const front = createChainFrontBindings({
@@ -1223,6 +1230,7 @@ export default function registerPermissionExtension(
           rules: data.rules,
           evaluator,
           mcpTargets,
+          mcpDiscovery,
           resolveAssessment: createDefaultAssessmentResolver({
             rules: data.rules,
             evaluator,

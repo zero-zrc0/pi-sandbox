@@ -1,7 +1,7 @@
 /**
  * Rule synthesis for one policy view.
  *
- * Rules compose in the order default → MCP baseline → config; session rules
+ * Rules compose in the order default → config; session rules
  * are appended by the caller at check time. An invalid non-global scope lowers
  * every inherited allow to ask, because a broken higher-scope file may have
  * been meant to restrict permissions. Yolo is a separate rewrite of one
@@ -9,25 +9,6 @@
  */
 import { mergeScopePermissions, type ScopePermissionInput } from "./scope-merge";
 import type { Rule, RuleAction, RuleOrigin } from "./rule";
-
-/** Metadata surfaces unlocked by an explicit MCP allow. */
-export const MCP_BASELINE_SURFACES = Object.freeze([
-  "mcp_status",
-  "mcp_list",
-  "mcp_search",
-  "mcp_describe",
-  "mcp_connect",
-] as const);
-
-const MCP_BASELINE_RULES: readonly Rule[] = Object.freeze(
-  MCP_BASELINE_SURFACES.map((surface) => Object.freeze({
-    surface,
-    pattern: "*",
-    action: "allow" as const,
-    origin: "baseline" as const,
-    layer: "baseline" as const,
-  })),
-);
 
 export interface PolicySynthesisInput {
   readonly scopes: Partial<Record<RuleOrigin, ScopePermissionInput>>;
@@ -43,19 +24,10 @@ export interface SynthesizedPolicy {
   readonly truncated: boolean;
 }
 
-/** The MCP metadata defaults, present only when an explicit `mcp` allow exists. */
-export function mcpBaselineRules(): readonly Rule[] {
-  return MCP_BASELINE_RULES;
-}
-
 export function synthesizePolicy(input: PolicySynthesisInput): SynthesizedPolicy {
   const merged = mergeScopePermissions(input.scopes);
 
-  const hasMcpAllow = (merged.surfaces.get("mcp")?.entries ?? []).some(
-    (entry) => entry.action === "allow" && entry.synthetic !== true,
-  );
-
-  const rules: Rule[] = [...(hasMcpAllow ? MCP_BASELINE_RULES : [])];
+  const rules: Rule[] = [];
   for (const [surface, state] of merged.surfaces) {
     for (const entry of state.entries) {
       rules.push({

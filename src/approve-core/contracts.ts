@@ -1306,7 +1306,7 @@ export interface PermissionCheckResult {
   /** Whether a Bash advisory query used structured analysis. */
   bashAnalysis?: "decomposed" | "whole-command" | "incomplete";
   target?: string;
-  source: "tool" | "bash" | "mcp" | "skill" | "special" | "default" | "session";
+  source: "tool" | "bash" | "mcp" | "special" | "default" | "session";
   /** Which source contributed the winning rule. */
   origin: RuleOrigin;
   /**

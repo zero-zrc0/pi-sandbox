@@ -12,7 +12,7 @@ describe("classifyToolKind priority", () => {
     expect(classifyToolKind("powershell")).toBe("powershell");
     expect(classifyToolKind("mcp")).toBe("mcp");
     expect(classifyToolKind("mcp__github__create_issue")).toBe("mcp-tool");
-    expect(classifyToolKind("skill")).toBe("skill");
+    expect(classifyToolKind("skill")).toBe("extension");
     expect(classifyToolKind("read")).toBe("path");
     expect(classifyToolKind("write")).toBe("path");
     expect(classifyToolKind("edit")).toBe("path");

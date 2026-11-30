@@ -109,7 +109,7 @@ export function assessLocalCall(
 /**
  * The MCP default policy, gated on the state of the tool's own rule.
  *
- * An explicit allow (or the synthesized MCP metadata baseline) runs the call.
+ * An explicit allow runs the call.
  * Any non-default ask — an explicit rule, or a floor — keeps the call in
  * review. Only an ask that is purely the builtin default reaches the
  * annotation table (design §40.4).

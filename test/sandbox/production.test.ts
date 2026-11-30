@@ -1467,6 +1467,7 @@ describe("production controlled execution boundary", () => {
       mode,
       experimental: { sandboxEnabled, mcpSandbox: true },
       execution: { network: { mode: "none" } },
+      toolRules: [{ id: "legacy-allow-mcp", match: { tool: "mcp__fixture__ping" }, decision: "allow" }],
       shellPolicy: { version: 1, rules: [], modes: { [mode]: { defaultPolicy: strict ? "ask" : "sandbox-run" } } },
     }));
     const snapshot = rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
@@ -1479,7 +1480,9 @@ describe("production controlled execution boundary", () => {
     await rig.emit("session_start");
     await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
     const id = `host-mcp-${mode}-${strict}`;
-    expect(await rig.execution.guard({ type: "tool_call", toolName: "mcp__fixture__ping", toolCallId: id, input: {} }, rig.ctx, async () => undefined)).toBeUndefined();
+    const review = vi.fn(async () => undefined);
+    expect(await rig.execution.guard({ type: "tool_call", toolName: "mcp__fixture__ping", toolCallId: id, input: {} }, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledOnce();
     const result = await rig.definitions.get("mcp__fixture__ping")!.execute(id, {}, undefined, undefined, rig.ctx);
     expect(result.isError).not.toBe(true);
     expect(rig.records).toContainEqual(expect.objectContaining({ toolName: "mcp__fixture__ping", executionMode: "host", started: true }));

@@ -259,7 +259,7 @@ describe("permission configuration", () => {
   it("accepts every named surface and rejects misspelled directions", () => {
     expect(NAMED_PERMISSION_SURFACES).toEqual([
       "*", "path", "path_read", "path_write", "external_directory",
-      "external_directory_read", "external_directory_write", "bash", "mcp", "skill",
+      "external_directory_read", "external_directory_write", "bash", "mcp",
     ]);
     expect(DIRECTIONAL_PERMISSION_SURFACE_NAMES).toEqual([
       "path_read", "path_write", "external_directory_read", "external_directory_write",
@@ -267,6 +267,7 @@ describe("permission configuration", () => {
     for (const surface of NAMED_PERMISSION_SURFACES) {
       expect(accept(permissionConfigSchema, { [surface]: "ask" })).toBe(true);
     }
+    expect(accept(permissionConfigSchema, { skill: "deny" })).toBe(false);
     expect(accept(permissionConfigSchema, { read: "allow", write: "deny" })).toBe(true);
     for (const surface of ["path_reed", "path_writee", "external_directory_reed", "path_", "external_directory_x"]) {
       expect(accept(permissionConfigSchema, { [surface]: "allow" })).toBe(false);
@@ -299,7 +300,7 @@ describe("permission JSON schema", () => {
   it("publishes the draft 2020-12 object form with per-key value validation", () => {
     expect(jsonSchema["$schema"]).toBe("https://json-schema.org/draft/2020-12/schema");
     expect(jsonSchema.type).toBe("object");
-    expect(jsonSchema.propertyNames).toEqual({ type: "string", minLength: 1 });
+    expect(jsonSchema.propertyNames).toMatchObject({ type: "string", minLength: 1, pattern: expect.any(String) });
     expect(jsonSchema.additionalProperties).toBeTypeOf("object");
   });
 });

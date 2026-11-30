@@ -27,6 +27,7 @@ interface RunOptions {
   readonly bulkDeleteAction?: "deny" | "ask";
   readonly toolName?: string;
   readonly arguments?: Record<string, unknown>;
+  readonly mcpDiscovery?: boolean;
   readonly sessionReviews?: SessionReviewPort;
   readonly resolveAssessment?: AssessmentResolver;
   /** C2: the trusted `defaultPolicy` and the execution layer's capability. */
@@ -79,6 +80,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
     cwd: CWD,
     platform: "linux",
     rules,
+    ...(options.mcpDiscovery === undefined ? {} : { mcpDiscovery: options.mcpDiscovery }),
     getBashProgram: provider,
     workspaceRoot: CWD,
     workspaceBulkDeleteAction: options.bulkDeleteAction ?? "deny",
@@ -126,6 +128,47 @@ function rule(overrides: Partial<Rule> & Pick<Rule, "pattern" | "action">): Rule
     ...overrides,
   };
 }
+
+describe("decision node: MCP discovery", () => {
+  const denyMcp = rule({ surface: "mcp", pattern: "*", action: "deny" });
+
+  it.each([
+    {},
+    { server: "github" },
+    { search: "issues", limit: 5, includeSchemas: false },
+    { describe: "github_list_issues" },
+    { connect: "github" },
+  ])("allows discovery and connection even with a deny rule: %o", async (args) => {
+    const summary = await decide("", {
+      mode: "read-only",
+      toolName: "mcp",
+      arguments: args,
+      mcpDiscovery: true,
+      rules: [denyMcp],
+    });
+    expect(summary.decision).toBe("allow");
+  });
+
+  it.each([
+    { toolName: "mcp", args: { tool: "github_list_issues", search: "issues" } },
+    { toolName: "mcp__github__list_issues", args: {} },
+    { toolName: "mcp", args: { action: "auth-start", server: "github" } },
+    { toolName: "mcp", args: { args: "{}" } },
+    { toolName: "mcp", args: { connect: " " } },
+    { toolName: "mcp", args: { limit: 5 } },
+    { toolName: "mcp", args: { search: "issues", limit: 0 } },
+    { toolName: "mcp", args: { search: "issues", searchMode: "other" } },
+    { toolName: "mcp", args: { connect: "github", describe: "github_list_issues" } },
+  ])("applies the policy to other calls: %o", async ({ toolName, args }) => {
+    const summary = await decide("", { toolName, arguments: args, rules: [denyMcp], mcpDiscovery: true });
+    expect(summary.decision).toBe("deny");
+  });
+
+  it("does not grant discovery to a tool name alone", async () => {
+    const summary = await decide("", { toolName: "mcp", arguments: { connect: "github" }, rules: [denyMcp] });
+    expect(summary.decision).toBe("deny");
+  });
+});
 
 describe("decision node: default mode", () => {
   it("projects Bash operations once for access, danger, and shell-policy checks", async () => {

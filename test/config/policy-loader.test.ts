@@ -513,7 +513,6 @@ describe("agent scopes", () => {
 
     expect(harness.loader.load("planner").scopes.agent?.permission).toEqual({
       path_read: { "/tmp/**": "allow" },
-      skill: "ask",
     });
   });
 

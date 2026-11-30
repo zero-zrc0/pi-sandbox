@@ -13,7 +13,7 @@
  * tool name are also copied onto the `mcp` surface, after every original rule.
  */
 import { splitPathSurface } from "../utils/access-intent/path-surfaces";
-import type { Rule, RuleAction, RuleOrigin } from "./rule";
+import type { RuleAction } from "./rule";
 import { wildcardMatch } from "./wildcard-matcher";
 
 export type PermissionState = "allow" | "ask" | "deny";
@@ -41,8 +41,6 @@ export interface ScopeRuleEntry {
   readonly pattern: string;
   readonly action: RuleAction;
   readonly reason?: string;
-  /** A compatibility copy produced from a Pi MCP surface key. */
-  readonly synthetic?: boolean;
 }
 
 export interface ScopeRuleGroup {
@@ -54,12 +52,6 @@ export interface ScopeRuleGroup {
 
 export interface ExpandedScopePermission {
   readonly groups: readonly ScopeRuleGroup[];
-  readonly universal?: UniversalDefault;
-  readonly truncated: boolean;
-}
-
-export interface NormalizedPermission {
-  readonly rules: readonly Rule[];
   readonly universal?: UniversalDefault;
   readonly truncated: boolean;
 }
@@ -170,7 +162,7 @@ export function expandScopePermission(permission: unknown): ExpandedScopePermiss
     addTarget(key);
     if (parsed.catchAll && matchesPiMcpToolName(key)) {
       const entry = parsed.entries[0];
-      piMcpCopies.push({ ...entry, pattern: key, synthetic: true });
+      piMcpCopies.push({ ...entry, pattern: key });
     }
   }
 
@@ -221,27 +213,4 @@ export function expandScopePermission(permission: unknown): ExpandedScopePermiss
   return universal === undefined
     ? { groups, truncated }
     : { groups, universal, truncated };
-}
-
-export function normalizePermissionConfig(
-  permission: unknown,
-  origin: RuleOrigin,
-): NormalizedPermission {
-  const expanded = expandScopePermission(permission);
-  const rules: Rule[] = [];
-  for (const group of expanded.groups) {
-    for (const entry of group.entries) {
-      rules.push({
-        surface: group.surface,
-        pattern: entry.pattern,
-        action: entry.action,
-        origin,
-        layer: "config",
-        ...(entry.reason === undefined ? {} : { reason: entry.reason }),
-      });
-    }
-  }
-  return expanded.universal === undefined
-    ? { rules, truncated: expanded.truncated }
-    : { rules, universal: expanded.universal, truncated: expanded.truncated };
 }

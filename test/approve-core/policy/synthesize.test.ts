@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   applyYoloRewrite,
-  mcpBaselineRules,
   synthesizePolicy,
 } from "#approve-core/policy/synthesize";
 
@@ -45,45 +44,22 @@ describe("config rules", () => {
   });
 });
 
-describe("MCP baseline", () => {
-  it("is absent without an explicit mcp allow", () => {
-    const policy = synthesizePolicy({
-      scopes: { global: { permission: { mcp: { "github__x": "deny" } } } },
-    });
-    expect(policy.rules.some((rule) => rule.origin === "baseline")).toBe(false);
-  });
-
-  it("is added before the config rules when mcp allows anything", () => {
-    const policy = synthesizePolicy({
-      scopes: { global: { permission: { mcp: "allow", bash: "ask" } } },
-    });
-    const baseline = policy.rules.filter((rule) => rule.origin === "baseline");
-    expect(baseline.map((rule) => rule.surface)).toEqual([
-      "mcp_status",
-      "mcp_list",
-      "mcp_search",
-      "mcp_describe",
-      "mcp_connect",
-    ]);
-    expect(policy.rules[0].origin).toBe("baseline");
-    expect(policy.rules.filter((rule) => rule.origin !== "baseline")[0])
-      .toMatchObject({ surface: "mcp", action: "allow" });
-    expect(mcpBaselineRules()).toHaveLength(5);
-  });
-
-  it("is added for a pattern map that allows one mcp name", () => {
+describe("MCP tool rules", () => {
+  it("synthesizes only the configured MCP rule", () => {
     const policy = synthesizePolicy({
       scopes: { global: { permission: { mcp: { "github__*": "allow" } } } },
     });
-    expect(policy.rules.some((rule) => rule.surface === "mcp_list")).toBe(true);
+    expect(policy.rules).toEqual([
+      { surface: "mcp", pattern: "github__*", action: "allow", layer: "config", origin: "global" },
+    ]);
   });
 
-  it("is not triggered by a copied single Pi MCP tool allow", () => {
+  it("keeps an allow configured on a single Pi MCP tool", () => {
     const policy = synthesizePolicy({
       scopes: { global: { permission: { "mcp__github__issues": "allow" } } },
     });
-    expect(policy.rules.some((rule) => rule.origin === "baseline")).toBe(false);
-    expect(policy.rules.some((rule) => rule.surface === "mcp")).toBe(true);
+    expect(policy.rules.find((rule) => rule.surface === "mcp"))
+      .toMatchObject({ pattern: "mcp__github__issues", action: "allow" });
   });
 });
 
@@ -103,7 +79,7 @@ describe("fail-closed clamp", () => {
       },
     });
     expect(policy.defaultRule).toMatchObject({ action: "ask", origin: "fail-closed" });
-    expect(policy.rules.find((rule) => rule.surface === "mcp_status"))
+    expect(policy.rules.find((rule) => rule.surface === "mcp"))
       .toMatchObject({ action: "ask", origin: "fail-closed" });
     expect(policy.rules.find((rule) => rule.surface === "bash"))
       .toMatchObject({ action: "ask", origin: "fail-closed" });

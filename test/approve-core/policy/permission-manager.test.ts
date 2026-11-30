@@ -296,8 +296,8 @@ describe("tool-level queries", () => {
 
 describe("fixed-value intents", () => {
   it("evaluates the given candidates in order", () => {
-    const { manager } = harness({ permission: { skill: { deploy: "deny" } } });
-    const result = manager.check(fixedValuesIntent("skill", ["deploy"]));
-    expect(result).toMatchObject({ toolName: "skill", state: "deny", source: "skill" });
+    const { manager } = harness({ permission: { mcp: { "server:tool": "deny" } } });
+    const result = manager.check(fixedValuesIntent("mcp", ["server:tool"]));
+    expect(result).toMatchObject({ toolName: "mcp", state: "deny", source: "mcp" });
   });
 });

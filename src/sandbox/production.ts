@@ -16,6 +16,7 @@ import { captureToolInvocationSeed, finalizeToolInvocation, type ToolInvocationF
 import type { PermissionScope } from "../action";
 import { jsonDigest, type JsonObject } from "../json";
 import type { ToolAccessFactsResult } from "../approve-core/utils/tool-access/access-facts";
+import { isMcpAdapterTool, isMcpDiscoveryCall } from "../approve-core/utils/access-intent/mcp-targets";
 import { bindOwnedToolExecution, ToolInvocationBindingStore } from "./execution-binding";
 import { ExecutionController } from "./lifecycle";
 import { EgressService } from "./egress/index";
@@ -919,6 +920,9 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       if (registeredSandboxTools.has(event.toolName) && !declaresSandboxTool(current.snapshot, event.toolName)) {
         return { block: true, reason: `sandbox-tool-retired: ${event.toolName}` };
       }
+      const ownedTool = owns(event.toolName);
+      const adapterTool = !ownedTool && isMcpAdapterTool(api.getAllTools().find((tool) => tool.name === event.toolName));
+      if (adapterTool && isMcpDiscoveryCall(event.toolName, event.input)) return review();
       const allowedByRule = ruleMatch.kind === "allow";
       const sandboxRule = ruleMatch.kind === "allow" ? ruleMatch.rule.sandbox : undefined;
       const matchedRuleId = ruleMatch.kind === "allow" ? ruleMatch.ruleId : "";
@@ -933,7 +937,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         declaredAccesses = locations.facts;
         auditToolRule(ctx.sessionManager.getSessionId(), event, ruleMatch);
       }
-      if (!owns(event.toolName)) {
+      if (!ownedTool) {
+        if (adapterTool && sandboxRule === undefined) return review();
         if (allowedByRule) {
           // A declared sandbox tool is executed by its own registered definition;
           // letting the host run an unregistered one would leave the sandbox.
@@ -954,7 +959,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
           ? { requestedPath, resolvedPath: selectedTarget.path }
           : {}),
       };
-      const answer = allowedByRule || hasApprovedCodemodeScope(ctx.sessionManager.getSessionId())
+      const nativeMcpTool = event.toolName.startsWith("mcp__");
+      const answer = (allowedByRule && !nativeMcpTool) || hasApprovedCodemodeScope(ctx.sessionManager.getSessionId())
         ? undefined
         : await review(reviewInput);
       if (answer !== undefined) {

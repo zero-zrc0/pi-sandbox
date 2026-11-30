@@ -119,11 +119,6 @@ export function normalizeToolTargets(
     };
   }
 
-  if (kind === "skill") {
-    const name = readString(object.name);
-    return { surface: "skill", targets: [name !== undefined && name.trim().length > 0 ? name : "*"] };
-  }
-
   if (kind === "mcp") {
     const candidates = generateMcpProxyCandidates(object, options.mcpConfigServers ?? []);
     return { surface: "mcp", targets: [...candidates, "mcp"] };

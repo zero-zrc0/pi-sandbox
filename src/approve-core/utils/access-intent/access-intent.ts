@@ -115,10 +115,5 @@ export function buildAccessIntent(
     return fixedValuesIntent(normalized.surface, normalized.targets, agent);
   }
 
-  if (kind === "skill") {
-    const normalized = normalizeToolTargets(toolName, input, options);
-    return fixedValuesIntent(normalized.surface, normalized.targets, agent);
-  }
-
   return rawToolIntent(toolName, input, agent);
 }

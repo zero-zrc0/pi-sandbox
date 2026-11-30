@@ -80,6 +80,57 @@ it.for(["read-only", "full-access"] as const)("enforces %s during a Pi session a
   expect(errors).toEqual([]);
 });
 
+it("lets the model discover and connect MCP servers while still enforcing tool approvals", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-mcp-discovery");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const adapter = join(layout.agent, "mcp-fixture.ts");
+  writeFileSync(adapter, [
+    "export default function(pi) {",
+    "  for (const name of ['mcp', 'mcp__github__list_issues']) pi.registerTool({",
+    "    name, label: name, description: 'MCP fixture', parameters: { type: 'object' },",
+    "    execute: async () => ({ content: [{ type: 'text', text: 'MCP fixture executed' }] }),",
+    "  });",
+    "}",
+  ].join("\n"));
+  const getExtensions = DefaultResourceLoader.prototype.getExtensions;
+  const source = vi.spyOn(DefaultResourceLoader.prototype, "getExtensions")
+    .mockImplementation(function (this: DefaultResourceLoader) {
+      const result = getExtensions.call(this);
+      const extension = result.extensions.find((candidate) => candidate.path === adapter);
+      if (extension !== undefined) {
+        extension.sourceInfo = { ...extension.sourceInfo, origin: "package", source: "npm:pi-mcp-adapter" };
+        for (const tool of extension.tools.values()) tool.sourceInfo = extension.sourceInfo;
+      }
+      return result;
+    });
+  t.onTestFinished(() => { source.mockRestore(); });
+  const { session, model, errors } = await openSession(layout, {
+    mode: "read-only",
+    permission: { mcp: "deny" },
+  }, [adapter]);
+  t.onTestFinished(() => session.dispose());
+  const permissions = getPermissionsService(session.sessionManager.getSessionId());
+  expect(permissions?.checkPermission("mcp", { connect: "github" }).state).toBe("allow");
+  expect(permissions?.checkPermission("mcp", { tool: "github_list_issues" }).state).toBe("deny");
+  session.setActiveToolsByName(["mcp", "mcp__github__list_issues"]);
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("mcp", { connect: "github" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("mcp", { tool: "github_list_issues" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("mcp__github__list_issues", {}), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Connect to GitHub and list issues.");
+
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolName: "mcp", isError: false, content: [{ text: "MCP fixture executed" }] },
+    { toolName: "mcp", isError: true },
+    { toolName: "mcp__github__list_issues", isError: true },
+  ]);
+  expect(errors).toEqual([]);
+});
+
 it("delivers a queued Pi follow-up in the next model turn", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("pi-sandbox-queued-follow-up-session");
   t.onTestFinished(() => removeTestLayout(layout));

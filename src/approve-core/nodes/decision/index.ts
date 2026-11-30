@@ -60,6 +60,7 @@ import type { Handler } from "#approve-core/chain/run";
 import { projectRuleFacts } from "#approve-core/chain/facts/rules";
 import { projectSensitiveFacts } from "#approve-core/chain/facts/sensitive";
 import { projectShellFacts } from "#approve-core/chain/facts/shell";
+import { isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
 
 export const DECISION_NODE_ID = "builtin/decision";
 
@@ -71,6 +72,7 @@ export interface DecisionNodeOptions {
   readonly evaluator?: RuleEvaluator;
   readonly flavor?: PathFlavor;
   readonly mcpTargets?: (call: CallState) => readonly string[];
+  readonly mcpDiscovery?: boolean;
   readonly resolveAssessment?: AssessmentResolver;
   readonly shellPolicy?: ShellPolicy;
   readonly shellPathVariables?: ShellPolicyPathVariables;
@@ -244,6 +246,18 @@ async function decideOneCall(
   derived: DerivedContext,
   userOpinions: UserOpinions,
 ): Promise<{ readonly decisions: readonly UnitDecision[]; readonly reviews: readonly UnitReview[] }> {
+  if (options.mcpDiscovery === true && call.hostExecutionRequest === undefined &&
+    isMcpDiscoveryCall(call.toolName, call.arguments)) {
+    return {
+      decisions: call.units.map(({ unitId }) => ({
+        toolCallId: call.toolCallId,
+        unitId,
+        decision: "allow",
+        reason: "mcp:discovery",
+      })),
+      reviews: [],
+    };
+  }
   const shell = await projectShellFacts({
     call,
     ...(context.bashPrograms?.[call.toolCallId] === undefined
