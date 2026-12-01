@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { reviewDigest } from "#approve-core/context/types";
 import { captureStep } from "#approve-core/contracts";
-import { collectStepPowerShellFacts } from "#approve-core/host/powershell-facts";
+import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
 import type { PowerShellProgramProvider } from "#approve-core/nodes/analysis";
 
 describe("PowerShell fact projection", () => {

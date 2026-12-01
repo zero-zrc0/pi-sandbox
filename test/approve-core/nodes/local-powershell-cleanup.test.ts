@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { captureStep, prepareStep, applyNodeResult, readyCallResults } from "#approve-core/contracts";
 import { analyzeStep, createPowerShellProgramProvider } from "#approve-core/nodes/analysis";
-import { collectStepPowerShellFacts } from "#approve-core/host/powershell-facts";
+import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
 import { createDecisionNode } from "#approve-core/nodes/decision";
 import { PowerShellParser, resolveTrustedPowerShellEngine } from "#approve-core/utils/access-intent/powershell/parser";
 import { projectShellFacts } from "#approve-core/chain/facts/shell";

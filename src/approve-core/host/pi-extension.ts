@@ -62,8 +62,8 @@ import {
 } from "./human-approval";
 export { PATH_SESSION_TOOLS } from "./session-commands";
 export { humanPromptFacts } from "./human-approval";
-import { collectStepBashFacts } from "./bash-facts";
-import { collectStepPowerShellFacts } from "./powershell-facts";
+import { collectStepBashFacts } from "../nodes/analysis/bash-facts";
+import { collectStepPowerShellFacts } from "../nodes/analysis/powershell-facts";
 import { createStepFacts } from "./step-facts";
 import {
   type StepOutcome,

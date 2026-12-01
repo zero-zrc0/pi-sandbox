@@ -11,7 +11,7 @@ import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment"
 import { projectRuleFacts } from "#approve-core/chain/facts/rules";
 import type { NodeHost, StepContext } from "#approve-core/runtime";
 import { captureStep, prepareStep } from "#approve-core/contracts";
-import { collectStepBashFacts } from "#approve-core/host/bash-facts";
+import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
 import { jsonDigest } from "../../src/json";
 import { PermissionManager } from "#approve-core/policy/permission-manager";
 import { PermissionResolver } from "#approve-core/policy/permission-resolver";

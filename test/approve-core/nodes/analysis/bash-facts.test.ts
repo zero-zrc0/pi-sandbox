@@ -18,7 +18,7 @@ import {
   BASH_FACT_KEYS,
   bashProgramFactsView,
   collectStepBashFacts,
-} from "#approve-core/host/bash-facts";
+} from "#approve-core/nodes/analysis/bash-facts";
 
 // ---------------------------------------------------------------------------
 // Fake program with read counters

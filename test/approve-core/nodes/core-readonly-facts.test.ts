@@ -10,7 +10,7 @@ import {
 import { analyzeStep, createBashProgramProvider } from "#approve-core/nodes/analysis";
 import { createDecisionNode } from "#approve-core/nodes/decision";
 import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
-import { collectStepBashFacts } from "#approve-core/host/bash-facts";
+import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { POSIX_PATH_FLAVOR as POSIX } from "#approve-core/utils/path/path-flavor";
 import { jsonDigest } from "../../../src/json";

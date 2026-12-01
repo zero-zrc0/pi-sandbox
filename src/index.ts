@@ -15,19 +15,13 @@ import { assembleModelNodes, type ApproverConfig } from "#approve-core/host/mode
 import { reviewerThinking } from "#approve-core/host/reviewer-thinking";
 import { createApprovalNodeHost, type PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
 import { createChainFrontBindings } from "#approve-core/nodes/decision/bindings";
-import {
-  analyzeStep,
-  createBashProgramProvider,
-  createPowerShellProgramProvider,
-  type BashProgramProvider,
-  type PowerShellProgramProvider,
-} from "#approve-core/nodes/analysis";
-import { PowerShellParser, type PowerShellParserLimits } from "#approve-core/utils/access-intent/powershell/parser";
+import { analyzeStep } from "#approve-core/nodes/analysis";
+import { createAnalysisCache } from "#approve-core/index";
+import type { PowerShellParserLimits } from "#approve-core/utils/access-intent/powershell/parser";
 import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
 import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver";
 import { PermissionManager } from "#approve-core/policy/permission-manager";
-import { createRuleEvaluator, type RuleEvaluator } from "#approve-core/policy/rule";
 import { PermissionResolver } from "#approve-core/policy/permission-resolver";
 import { PermissionService } from "#approve-core/policy/permissions-service";
 import { SessionRuleStore } from "#approve-core/policy/session-rules";
@@ -106,6 +100,7 @@ interface PublicationNodes {
   readonly shellAnalysis: Partial<PowerShellParserLimits> | undefined;
   readonly shellPolicy: ShellPolicy | undefined;
   readonly executionFilesystem: ExecutionFilesystemPermissions | undefined;
+  readonly piInfrastructureReadPaths: readonly string[] | undefined;
   readonly shellPathVariables: ShellPolicyPathVariables;
   readonly additionalLocalPaths: readonly string[];
   readonly enabledShellNodes: readonly string[];
@@ -788,9 +783,7 @@ export default function registerPermissionExtension(
   });
   const runtimes = new Map<string, SessionRuntime>();
   const publicationNodes = new Map<string, PublicationNodes>();
-  const providers = new WeakMap<StepCapture, BashProgramProvider>();
-  const powerShellProviders = new WeakMap<StepCapture, PowerShellProgramProvider>();
-  const powerShellParser = new PowerShellParser();
+  const analysisCache = createAnalysisCache();
 
   function reviewDebugEnabledForSession(sessionId: string): boolean {
     const runtime = runtimes.get(sessionId);
@@ -899,62 +892,44 @@ export default function registerPermissionExtension(
     return runtime;
   }
 
-  const stepEvaluators = new WeakMap<StepCapture, RuleEvaluator>();
-
-  function providerFor(capture: StepCapture, cwd: string, generation: number): BashProgramProvider {
-    let provider = providers.get(capture);
-    if (provider === undefined) {
-      const data = publicationNodes.get(`${capture.sessionId}\u0000${generation}`);
-      const runtime = runtimes.get(capture.sessionId);
-      if (data === undefined || runtime === undefined) throw new Error("publication unavailable");
-      stepEvaluators.set(capture, createRuleEvaluator(
-        [...data.rules, ...runtime.sessionRules.snapshot().rules], pathFlavorForPlatform(process.platform),
-        { defaultRule: data.defaultRule },
-      ));
-      const snapshot = runtime.owner.snapshot({ sessionId: runtime.id });
-      const normalizer = new PathNormalizer(pathFlavorForPlatform(process.platform), cwd, {
-        home: runtime.normalizer.home,
-        infrastructureReadPaths: snapshot.config.piInfrastructureReadPaths,
-        additionalLocalPaths: data.additionalLocalPaths,
-      });
-      provider = createBashProgramProvider(capture.directCalls, { cwd, commandEffects: data.commandEffects, normalizer });
-      providers.set(capture, provider);
-    }
-    return provider;
-  }
-
-  function powerShellProviderFor(
-    capture: StepCapture,
-    generation: number,
-    signal?: AbortSignal,
-  ): PowerShellProgramProvider {
-    let provider = powerShellProviders.get(capture);
-    if (provider === undefined) {
-      const data = publicationNodes.get(`${capture.sessionId}\u0000${generation}`);
-      if (data === undefined) throw new Error("publication unavailable");
-      provider = createPowerShellProgramProvider(capture.directCalls, {
-        parser: powerShellParser,
-        limits: data.shellAnalysis,
-        signal,
-      });
-      powerShellProviders.set(capture, provider);
-    }
-    return provider;
+  /**
+   * One step's shared analysis: the providers and the evaluator are built from
+   * the published judgment inputs, the step directory and the session rules
+   * captured on first preparation.
+   */
+  function analysisFor(capture: StepCapture, input: {
+    readonly cwd: string;
+    readonly generation: number;
+    readonly signal?: AbortSignal;
+  }) {
+    const data = publicationNodes.get(`${capture.sessionId}\u0000${input.generation}`);
+    const runtime = runtimes.get(capture.sessionId);
+    if (data === undefined || runtime === undefined) throw new Error("publication unavailable");
+    return analysisCache.analysisFor(capture, {
+      judgment: data,
+      cwd: input.cwd,
+      flavor: pathFlavorForPlatform(process.platform),
+      home: runtime.normalizer.home,
+      additionalLocalPaths: data.additionalLocalPaths,
+      sessionRules: runtime.sessionRules.snapshot().rules,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
   }
 
   const analysis = {
     analyze(capture: StepCapture, input: { readonly cwd: string; readonly generation: number; readonly signal?: AbortSignal }) {
+      const shared = analysisFor(capture, input);
       return analyzeStep(capture, {
         cwd: input.cwd,
-        getBashProgram: providerFor(capture, input.cwd, input.generation),
-        getPowerShellParse: powerShellProviderFor(capture, input.generation, input.signal),
+        getBashProgram: shared.bashPrograms,
+        getPowerShellParse: shared.powershellPrograms,
       });
     },
     bashPrograms(capture: StepCapture, input: { readonly cwd: string; readonly generation: number }) {
-      return providerFor(capture, input.cwd, input.generation);
+      return analysisFor(capture, input).bashPrograms;
     },
     powershellPrograms(capture: StepCapture, input: { readonly cwd: string; readonly generation: number; readonly signal?: AbortSignal }) {
-      return powerShellProviderFor(capture, input.generation, input.signal);
+      return analysisFor(capture, input).powershellPrograms;
     },
   };
 
@@ -1170,6 +1145,7 @@ export default function registerPermissionExtension(
         shellAnalysis: snapshot.config.policy?.shell?.analysis,
         shellPolicy: snapshot.config.policy?.shell,
         executionFilesystem: snapshot.config.execution.filesystem,
+        piInfrastructureReadPaths: snapshot.config.piInfrastructureReadPaths,
         shellPathVariables: { workspace: input.ctx.cwd, tempDir: join(sessionWorkspacePath(agentDir, runtime.id), "tmp") },
         additionalLocalPaths: snapshot.config.experimental.sandboxEnabled
           ? [sessionWorkspacePath(agentDir, runtime.id)]
@@ -1308,8 +1284,9 @@ export default function registerPermissionExtension(
       if (runtime === undefined || data === undefined) {
         return Promise.resolve({ ok: false, reason: "invalid-input" });
       }
-      const programProvider = providerFor(input.capture, data.cwd, input.generation);
-      const evaluator = stepEvaluators.get(input.capture)!;
+      const shared = analysisFor(input.capture, { cwd: data.cwd, generation: input.generation });
+      const programProvider = shared.bashPrograms;
+      const evaluator = shared.evaluator;
       const mode = input.mode ?? runtime.owner.snapshot({ sessionId: runtime.id }).config.mode;
       const mcpCandidates = new Map(input.capture.directCalls.map((call) => [call.toolCallId,
         normalizeToolTargets(call.toolName, call.arguments, { mcpConfigServers: data.mcpServerNames }).targets]));
@@ -1385,7 +1362,7 @@ export default function registerPermissionExtension(
     await prepareSandboxRuntime(sandboxRuntime, ctx);
   });
   host.install(api);
-  api.on("session_shutdown", () => powerShellParser.dispose());
+  api.on("session_shutdown", () => analysisCache.dispose());
   execution.install(api);
   createManagedCodemodeExtension({
     execute: codemodeExecutor,

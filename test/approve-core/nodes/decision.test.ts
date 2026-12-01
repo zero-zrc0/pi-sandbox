@@ -9,10 +9,10 @@ import {
 } from "#approve-core/contracts";
 import { analyzeStep, createBashProgramProvider, createPowerShellProgramProvider } from "#approve-core/nodes/analysis";
 import { createDecisionNode, type DecisionNodeOptions, type SandboxRunCapability } from "#approve-core/nodes/decision";
-import { collectStepPowerShellFacts } from "#approve-core/host/powershell-facts";
+import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
 import type { SessionReviewPort } from "#approve-core/runtime";
 import type { ToolElevationRequest } from "../../../src/elevation";
-import { collectStepBashFacts } from "#approve-core/host/bash-facts";
+import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
 import { createDefaultAssessmentResolver, type AssessmentResolver } from "#approve-core/nodes/assessment";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { pathFlavorForPlatform, POSIX_PATH_FLAVOR as POSIX } from "#approve-core/utils/path/path-flavor";

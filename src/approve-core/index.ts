@@ -5,9 +5,17 @@
  * here; core internals keep importing their implementation modules directly so
  * this file stays an export surface rather than a second implementation path.
  */
+export { createAnalysisCache } from "./analysis-cache";
 export { captureStep } from "./contracts";
 export { runStepChain } from "./runtime";
 export { STEP_RUNNER_LIMITS, createStepRunner } from "./step-runner";
+export type {
+  AnalysisCache,
+  AnalysisCacheInput,
+  AnalysisCacheOptions,
+  AnalysisJudgmentInputs,
+  StepAnalysis,
+} from "./analysis-cache";
 export type { StepCapture, UnitPreparation } from "./contracts";
 export type {
   HumanApprover,

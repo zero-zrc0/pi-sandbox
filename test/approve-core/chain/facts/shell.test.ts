@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { BashProgramFactsView, CallState } from "#approve-core/contracts";
 import { projectShellFacts, type ShellFactsProjection } from "#approve-core/chain/facts/shell";
 import type { UnitAccessFact } from "#approve-core/chain/facts";
-import { bashProgramFactsView } from "#approve-core/host/bash-facts";
+import { bashProgramFactsView } from "#approve-core/nodes/analysis/bash-facts";
 import { createBashProgramProvider, type BashProgramRequest } from "#approve-core/nodes/analysis";
 import {
   analyzePowerShellParse,
