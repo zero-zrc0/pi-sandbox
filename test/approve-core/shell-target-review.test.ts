@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CallState, BashProgramFactsView } from "#approve-core/contracts";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
-import { shellTargetReview } from "#approve-core/host/shell-target-review";
+import { shellTargetReview } from "#approve-core/shell-target-review";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });

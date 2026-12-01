@@ -26,7 +26,7 @@ import {
 import { decisionClassifierIdentity } from "#approve-core/nodes/decision-approver/model";
 import { classifyCustomJudge } from "#approve-core/nodes/decision-approver/custom";
 import { prepareDecisionMaterial } from "#approve-core/nodes/decision-approver/material";
-import { shellTargetReview } from "#approve-core/host/shell-target-review";
+import { shellTargetReview } from "#approve-core/shell-target-review";
 import type {
   DecisionApproverNodeDependencies,
   DecisionContextAcquisition,

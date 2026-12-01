@@ -54,7 +54,7 @@ import type {
 } from "#approve-core/context";
 import { modeReminderText } from "./mode-reminder";
 import { getActiveAgentName } from "./active-agent";
-import { shellTargetReview } from "./shell-target-review";
+import { shellTargetReview } from "../shell-target-review";
 import type { ShellTargetReview } from "#approve-core/context/types";
 import {
   createHumanApprover,
@@ -68,7 +68,7 @@ import { createStepFacts } from "./step-facts";
 import {
   type StepOutcome,
   type StepBlockedReason,
-} from "./step-runner";
+} from "../step-runner";
 import { effectiveMode } from "./session-state";
 import type {
   HostSession,

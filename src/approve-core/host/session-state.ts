@@ -13,7 +13,7 @@ import type { AskSessionMemory } from "#approve-core/policy/ask-session-memory";
 import type { SessionCommandGrants } from "#approve-core/policy/session-command-grants";
 import type { HumanPromptTarget } from "./human-approval";
 import type { ModeReminder } from "./mode-reminder";
-import type { StepHandle, StepRunner, StepRunnerLearningPort } from "./step-runner";
+import type { StepHandle, StepRunner, StepRunnerLearningPort } from "#approve-core/index";
 
 export type PermissionMode = ReviewerMode;
 

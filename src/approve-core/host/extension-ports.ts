@@ -32,7 +32,7 @@ import type {
   RunStepChainResult,
 } from "#approve-core/runtime";
 import type { LlmApproverNodeDependencies } from "#approve-core/nodes/llm-approver/types";
-import type { StepOutcome, StepRunnerLearningPort } from "./step-runner";
+import type { StepOutcome, StepRunnerLearningPort } from "#approve-core/index";
 import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session-state";
 import type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
 import type { HumanSelectionPort, SessionPathApproval, SessionPathApprovalRequest } from "./human-approval";

@@ -10,7 +10,7 @@ import type { HumanPromptTarget } from "./human-approval";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
 import { effectiveMode } from "./session-state";
 import type { HostSession, PermissionPublication, PreparationResult, PreparedStep, PreparingStep } from "./session-state";
-import type { StepOutcome } from "./step-runner";
+import type { StepOutcome } from "#approve-core/index";
 import { createStepFacts } from "./step-facts";
 
 export type ReviewAnswer =

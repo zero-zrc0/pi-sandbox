@@ -19,7 +19,7 @@ import {
   type StepRunner,
   type StepRunnerLearningPort,
   type StepRunnerOptions,
-} from "#approve-core/host/step-runner";
+} from "#approve-core/step-runner";
 import type {
   BashProgramFactsView,
   FinalCallResult,

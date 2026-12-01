@@ -14,7 +14,7 @@ import { createReviewerSessionMemory } from "#approve-core/context/session-memor
 import { createModeReminder } from "./mode-reminder";
 import type { HostSession, HostSessionState, HostState, PermissionPublication } from "./session-state";
 import { effectiveMode } from "./session-state";
-import { createStepRunner } from "./step-runner";
+import { createStepRunner } from "#approve-core/index";
 
 export function defaultMemoryPort(): MemoryPort {
   return { create: ({ host, now }) => createReviewerSessionMemory({ host, now }) };

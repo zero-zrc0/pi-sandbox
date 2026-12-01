@@ -56,7 +56,7 @@ import type {
   LlmReviewerProfile,
 } from "#approve-core/nodes/llm-approver/types";
 import { freezeJson } from "../../../json";
-import { shellTargetReview } from "#approve-core/host/shell-target-review";
+import { shellTargetReview } from "#approve-core/shell-target-review";
 
 export const LLM_APPROVER_NODE_ID = "builtin/llm-approver";
 

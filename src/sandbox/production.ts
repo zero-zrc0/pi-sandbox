@@ -39,7 +39,8 @@ import { collectSensitivePaths } from "./sensitive-paths";
 import { linuxRuntimeFilesystem, macOSRuntimeFilesystem, windowsRuntimeFilesystem } from "./runtime-filesystem";
 import type { ToolElevation } from "../elevation";
 import type { ChainEffectiveBaseline, EffectiveBaselineRestriction } from "#approve-core/chain/facts";
-import type { SandboxBypassReviewInput, SandboxReviewInput } from "../approve-core/host";
+import type { SandboxReviewInput } from "../approve-core/host/call-review";
+import type { SandboxBypassReviewInput } from "../approve-core/host/sandbox-bypass-review";
 import type { PreparedToolElevation } from "./bypass";
 import {
   createHostSandboxToolDefinition,
