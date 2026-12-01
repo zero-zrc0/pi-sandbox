@@ -18,7 +18,7 @@ import type {
   PublicationFactoryInput,
   PublicationFactoryPort,
 } from "./extension-ports";
-import type { PreparedApprovalNodePublication } from "#approve-core/index";
+import type { PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
 import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver";
 import { isReviewDebugEnabled } from "../review-debug";
@@ -111,8 +111,6 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
       const debugEnabled = isReviewDebugEnabled(snapshot.nodeConfig.nodes);
       const agent = getActiveAgentName(input.ctx);
       const policy = runtime.policyLoader.load(agent);
-      const policySnapshot = runtime.manager.configSnapshot(policy, agent);
-      const rules = policySnapshot.rules;
       const modelNodes = assembleModelNodes({
         generation: input.generation,
         effectiveNodes: snapshot.nodeConfig.nodes,

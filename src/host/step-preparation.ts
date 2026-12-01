@@ -14,7 +14,6 @@
  */
 import type { BashProgramFactsView, StepCapture, UnitPreparation } from "#approve-core/contracts";
 import type { NodeBinding, SessionReviewPort } from "#approve-core/runtime";
-import type { ReviewCaptureResult } from "#approve-core/context";
 import type { ReviewerMode, ShellTargetReview } from "#approve-core/context/types";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
 import type { StepAnalysis } from "#approve-core/index";
@@ -68,7 +67,6 @@ export type StepPreparationResult =
 export interface StepPreparationInput {
   readonly sessionId: string;
   readonly capture: StepCapture;
-  readonly captured: Extract<ReviewCaptureResult, { readonly ok: true }>;
   readonly publication: PermissionPublication;
   readonly mode: ReviewerMode;
   /** The step directory; every fact below resolves against it. */

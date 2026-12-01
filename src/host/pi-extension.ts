@@ -34,7 +34,6 @@ import type {
 import { isMcpAdapterTool } from "#approve-core/utils/access-intent/mcp-targets";
 import type {
   HumanApprover,
-  NodeBinding,
   SessionReviewPort,
   StepContext,
 } from "#approve-core/runtime";
@@ -632,16 +631,16 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       const signal = ctx.signal === undefined
         ? preparing.controller.signal
         : AbortSignal.any([ctx.signal, preparing.controller.signal]);
-      const paths = options.sessionPaths?.(session.id);
+      const paths = options.sessionPaths(session.id);
+      if (paths === undefined) return fail("approval-unavailable");
       const facts = await stepPreparation.prepare({
         sessionId: session.id,
         capture: preparing.capture,
-        captured: preparing.captured,
         publication: preparing.publication,
         mode: preparing.mode,
         cwd: preparing.cwd,
-        workspaceDir: paths?.workspaceDir ?? preparing.cwd,
-        tempDir: paths?.tempDir ?? preparing.cwd,
+        workspaceDir: paths.workspaceDir,
+        tempDir: paths.tempDir,
         signal,
         ...(preparing.sessionReviews === undefined ? {} : { sessionReviews: preparing.sessionReviews }),
         cancelled: () => preparing.controller.signal.aborted,

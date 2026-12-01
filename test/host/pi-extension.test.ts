@@ -473,6 +473,11 @@ function makePublications(
 
 const FAKE_EVALUATOR = createRuleEvaluator([], pathFlavorForPlatform(process.platform));
 
+/** The session directories every extension instance is assembled with. */
+function fakeSessionPaths() {
+  return { workspaceDir: "/sessions/session-1", tempDir: "/sessions/session-1/tmp" };
+}
+
 function makeStepAnalysis(bashPrograms: BashProgramProvider = async () => undefined) {
   return {
     evaluator: FAKE_EVALUATOR,
@@ -586,6 +591,7 @@ async function harness(options: {
   const audit: AuditEvent[] = [];
   const api = makeApi(options.tools ?? [{ name: "bash" }, { name: "write" }], options.toolRegistryFailure === true);
   const extension = createPermissionExtension({
+    sessionPaths: fakeSessionPaths,
     publications: options.publications ?? publications.port,
     analysis,
     captureStep: options.captureStep ?? capturePort,
@@ -670,6 +676,7 @@ describe("host publication lifecycle (§5)", () => {
     };
     const api = makeApi();
     const extension = createPermissionExtension({
+    sessionPaths: fakeSessionPaths,
       publications: port,
       analysis: makeAnalysis(),
       captureStep: capturePort,
@@ -732,6 +739,7 @@ describe("host publication lifecycle (§5)", () => {
     };
     const api = makeApi();
     const extension = createPermissionExtension({
+    sessionPaths: fakeSessionPaths,
       publications: port,
       analysis: makeAnalysis(),
       captureStep: capturePort,
@@ -883,6 +891,7 @@ describe("host publication lifecycle (§5)", () => {
     };
     const api = makeApi();
     const extension = createPermissionExtension({
+    sessionPaths: fakeSessionPaths,
       publications: port,
       analysis: makeAnalysis(),
       captureStep: capturePort,
@@ -935,6 +944,7 @@ describe("host tool call processing (§6)", () => {
     const ctx = makeContext(session);
     const api = makeApi();
     const extension = createPermissionExtension({
+    sessionPaths: fakeSessionPaths,
       publications: { publish: async () => { throw new Error("no config"); } },
       analysis: makeAnalysis(),
       captureStep: capturePort,

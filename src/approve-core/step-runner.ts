@@ -1,5 +1,5 @@
 /**
- * Host step runner (specs/host-integration.md §4).
+ * Step runner (specs/host-integration.md §4).
  *
  * One chain run per step, one join promise per direct call. The runner owns the
  * host-side lifecycle: begin validation, generation fencing, capacity, abort

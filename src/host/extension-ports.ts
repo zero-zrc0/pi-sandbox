@@ -256,8 +256,8 @@ export interface PermissionExtensionOptions {
   ) => SessionPathApproval | undefined;
   /** Default local prompt timeout for the built-in human selector. */
   readonly promptTimeoutMs?: number;
-  /** Session directories; absent falls back to the step directory. */
-  readonly sessionPaths?: (sessionId: string) => SessionPaths | undefined;
+  /** Session directories the step facts and the shell policy resolve against. */
+  readonly sessionPaths: (sessionId: string) => SessionPaths | undefined;
   /** C2 claims of the execution layer for one step's workspace. */
   readonly sandboxRun?: (input: {
     readonly sessionId: string;

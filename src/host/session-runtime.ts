@@ -13,7 +13,7 @@ import { getActiveAgentName } from "./active-agent";
 import { notify } from "./permission-ui";
 import type { PermissionCheckResult, PermissionsService } from "../service";
 import { publishPermissionsService } from "../service";
-import { createApprovalNodeHost } from "#approve-core/index";
+import { createApprovalNodeHost } from "#approve-core/node-loader/manager";
 import { PermissionManager } from "#approve-core/policy/permission-manager";
 import { PermissionResolver } from "#approve-core/policy/permission-resolver";
 import { PermissionService } from "#approve-core/policy/permissions-service";

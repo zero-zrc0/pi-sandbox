@@ -9,7 +9,6 @@
  */
 import { describe, expect, it } from "vitest";
 import type { StepCapture } from "#approve-core/contracts";
-import type { ReviewCaptureResult } from "#approve-core/context";
 import type { ReviewerMode } from "#approve-core/context/types";
 import type { SessionReviewPort } from "#approve-core/runtime";
 import type { JudgmentInputs } from "#config/judgment-inputs";
@@ -95,14 +94,6 @@ function publication(overrides: Partial<PermissionPublication> = {}): Permission
   };
 }
 
-function captured(): Extract<ReviewCaptureResult, { readonly ok: true }> {
-  return {
-    ok: true,
-    view: { owner: "default" },
-    revisions: { owner: "default", navigation: 0, authorization: 0, projectRules: 7, intent: 9 },
-  } as unknown as Extract<ReviewCaptureResult, { readonly ok: true }>;
-}
-
 const EVALUATOR = createRuleEvaluator([], pathFlavorForPlatform(process.platform));
 
 function completePowerShellParse(): PowerShellParseResult {
@@ -166,7 +157,6 @@ function prepareInput(overrides: Partial<StepPreparationInput> = {}): StepPrepar
   return {
     sessionId: SESSION_ID,
     capture: makeCapture([makeCall("call-1", "bash", "ls -la")]),
-    captured: captured(),
     publication: publication(),
     mode: "default" as ReviewerMode,
     cwd: STEP_CWD,
