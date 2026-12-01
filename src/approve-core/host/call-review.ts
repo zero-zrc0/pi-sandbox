@@ -264,7 +264,9 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
       if (!capturedCallMatches(fixed.capture, event, parentToolCallId, input.hostExecutionRequest, reviewDigest)) {
         return blockedAnswer("HOST_CHECK_FAILED");
       }
-      const outcome = await fixed.handle.join(event.toolCallId);
+      // A prepared step answers only the directory it was prepared in.
+      if (fixed.cwd !== ctx.cwd) return blockedAnswer("HOST_CHECK_FAILED");
+      const outcome = await fixed.handle.join(event.toolCallId, { cwd: ctx.cwd });
       auditStep(session, requestId, fixed, event, outcome);
       return answerFor(outcome, input.allowHostExecution, input.hostExecutionRequest);
     }
@@ -339,6 +341,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
         const outcome = await session.runner.join({
           toolCallId: event.toolCallId,
           captureDigest: capture.digest,
+          cwd: ctx.cwd,
           ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
         });
         auditStep(session, requestId, {
@@ -359,6 +362,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
       if (prepared.generation !== publication.generation) {
         return blockedAnswer("HOST_CHECK_FAILED");
       }
+      if (prepared.cwd !== ctx.cwd) return blockedAnswer("HOST_CHECK_FAILED");
       return deliver({ kind: "prepared", value: prepared });
     }
 
@@ -370,6 +374,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
       if (existing.generation !== publication.generation) {
         return blockedAnswer("HOST_CHECK_FAILED");
       }
+      if (existing.cwd !== ctx.cwd) return blockedAnswer("HOST_CHECK_FAILED");
       return deliver(await existing.promise);
     }
 

@@ -118,6 +118,11 @@ export interface StepBeginInput {
   readonly units: readonly UnitPreparation[];
   readonly nodes: readonly NodeBinding[];
   readonly generation: number;
+  /**
+   * The directory the step was prepared in. Every later join of the step, and
+   * every retained result, answers only while the caller asks from it.
+   */
+  readonly cwd: string;
   readonly mode: ReviewerMode;
   readonly sessionFacts: ReviewerSessionFacts;
   readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
@@ -148,7 +153,10 @@ export interface StepHandle {
   readonly captureDigest: string;
   readonly generation: number;
   readonly done: Promise<readonly StepOutcome[]>;
-  join(toolCallId: string, options?: { readonly signal?: AbortSignal }): Promise<StepOutcome>;
+  join(
+    toolCallId: string,
+    options?: { readonly signal?: AbortSignal; readonly cwd?: string },
+  ): Promise<StepOutcome>;
 }
 
 export interface StepRunnerLearningPort {
@@ -171,6 +179,7 @@ export interface StepRunner {
   join(input: {
     readonly toolCallId: string;
     readonly captureDigest?: string;
+    readonly cwd?: string;
     readonly signal?: AbortSignal;
   }): Promise<StepOutcome>;
   /** Active steps only. */
@@ -238,6 +247,7 @@ function isValidBeginInput(input: StepBeginInput): boolean {
   if (!isCaptureLike(input.capture)) return false;
   if (!Array.isArray(input.units) || !Array.isArray(input.nodes)) return false;
   if (!Number.isSafeInteger(input.generation) || input.generation < 0) return false;
+  if (!nonEmptyString(input.cwd)) return false;
   if (!REVIEWER_MODES.includes(input.mode)) return false;
   if (!isRecord(input.sessionFacts) || !isRecord(input.sessionFacts.view)) return false;
   const deadlineAt = input.deadlineAt;
@@ -327,6 +337,7 @@ interface StepRecord {
   readonly stepKey: string;
   readonly captureDigest: string;
   readonly generation: number;
+  readonly cwd: string;
   readonly capture: StepCapture;
   readonly sessionFacts: ReviewerSessionFacts;
   readonly mode: ReviewerMode;
@@ -352,6 +363,7 @@ interface SettledCall {
   readonly outcome: StepOutcome;
   readonly captureDigest: string;
   readonly stepKey: string;
+  readonly cwd: string;
   readonly settledAt: number;
 }
 
@@ -460,7 +472,8 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       captureDigest: capture.digest,
       generation: input.generation,
       done,
-      join: (toolCallId, joinOptions) => joinStepCall(record, toolCallId, joinOptions?.signal),
+      join: (toolCallId, joinOptions) =>
+        joinStepCall(record, toolCallId, joinOptions?.signal, joinOptions?.cwd),
     };
 
     const externalCleanups: (() => void)[] = [];
@@ -468,6 +481,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       stepKey: capture.stepKey,
       captureDigest: capture.digest,
       generation: input.generation,
+      cwd: input.cwd,
       capture,
       sessionFacts: input.sessionFacts,
       mode: input.mode,
@@ -503,13 +517,16 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     step: StepRecord,
     toolCallId: string,
     signal: AbortSignal | undefined,
+    cwd: string | undefined,
   ): Promise<StepOutcome> {
     if (!nonEmptyString(toolCallId)) return Promise.resolve(blocked("invalid-input"));
+    if (cwd !== undefined && cwd !== step.cwd) return Promise.resolve(blocked("capture-mismatch"));
     const pending = step.pending.get(toolCallId);
     if (pending !== undefined) return withJoinSignal(pending.promise, signal);
     pruneSettled();
     const settledCall = settled.get(toolCallId);
     if (settledCall !== undefined) {
+      if (cwd !== undefined && cwd !== settledCall.cwd) return Promise.resolve(blocked("capture-mismatch"));
       return withJoinSignal(Promise.resolve(settledCall.outcome), signal);
     }
     return Promise.resolve(blocked("unknown-call"));
@@ -548,6 +565,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
         outcome,
         captureDigest: step.captureDigest,
         stepKey: step.stepKey,
+        cwd: step.cwd,
         settledAt: readNow(),
       }),
     );
@@ -668,6 +686,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
           outcome,
           captureDigest: step.captureDigest,
           stepKey: step.stepKey,
+          cwd: step.cwd,
           settledAt,
         }),
       );
@@ -838,6 +857,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
   function join(input: {
     readonly toolCallId: string;
     readonly captureDigest?: string;
+    readonly cwd?: string;
     readonly signal?: AbortSignal;
   }): Promise<StepOutcome> {
     if (!isRecord(input) || !nonEmptyString(input.toolCallId)) {
@@ -848,12 +868,19 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       if (input.captureDigest !== undefined && input.captureDigest !== indexed.step.captureDigest) {
         return Promise.resolve(blocked("capture-mismatch"));
       }
+      if (input.cwd !== undefined && input.cwd !== indexed.step.cwd) {
+        return Promise.resolve(blocked("capture-mismatch"));
+      }
       return withJoinSignal(indexed.pending.promise, input.signal);
     }
     pruneSettled();
     const settledCall = settled.get(input.toolCallId);
     if (settledCall !== undefined) {
       if (input.captureDigest !== undefined && input.captureDigest !== settledCall.captureDigest) {
+        return Promise.resolve(blocked("capture-mismatch"));
+      }
+      // A retained result answers only the directory it was produced in.
+      if (input.cwd !== undefined && input.cwd !== settledCall.cwd) {
         return Promise.resolve(blocked("capture-mismatch"));
       }
       return withJoinSignal(Promise.resolve(settledCall.outcome), input.signal);

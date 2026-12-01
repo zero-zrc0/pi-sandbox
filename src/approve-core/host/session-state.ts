@@ -9,6 +9,7 @@ import type {
   ReviewCaptureResult,
 } from "#approve-core/context";
 import type { NodeBinding, SessionReviewPort } from "#approve-core/runtime";
+import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { AskSessionMemory } from "#approve-core/policy/ask-session-memory";
 import type { SessionCommandGrants } from "#approve-core/policy/session-command-grants";
 import type { HumanPromptTarget } from "./human-approval";
@@ -20,6 +21,11 @@ export type PermissionMode = ReviewerMode;
 export interface PermissionPublication {
   readonly generation: number;
   readonly nodes: readonly NodeBinding[];
+  /**
+   * The compiled judgment inputs of this generation. A step reads every
+   * configuration-derived judgment field from here, never from the live owner.
+   */
+  readonly judgmentInputs: JudgmentInputs;
   readonly mode: PermissionMode;
   readonly rulesRevision: number;
   readonly intentRevision: number;
@@ -47,6 +53,8 @@ export interface PreparedStep {
   readonly captureDigest: string;
   readonly capture: StepCapture;
   readonly generation: number;
+  /** The directory this step was prepared in; a later call must match it. */
+  readonly cwd: string;
   readonly publication: PermissionPublication;
   readonly handle: StepHandle;
   readonly calls: readonly string[];
@@ -62,6 +70,8 @@ export interface PreparingStep {
   readonly captureDigest: string;
   readonly capture: StepCapture;
   readonly generation: number;
+  /** The directory this preparation was started in; a later call must match it. */
+  readonly cwd: string;
   readonly invalidationRevision: number;
   readonly owner: string;
   readonly mode: PermissionMode;

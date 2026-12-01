@@ -5,12 +5,8 @@ import type {
   SessionEntry,
   SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import type {
-  BashProgramProvider,
-  BashProgramRequest,
-  PowerShellProgramProvider,
-  PowerShellProgramRequest,
-} from "#approve-core/nodes/analysis";
+import type { StepAnalysis } from "#approve-core/analysis-cache";
+import type { JudgmentInputs } from "#config/judgment-inputs";
 import type {
   CaptureStepResult,
   Reason,
@@ -32,6 +28,7 @@ import type {
   RunStepChainResult,
 } from "#approve-core/runtime";
 import type { LlmApproverNodeDependencies } from "#approve-core/nodes/llm-approver/types";
+import type { SandboxRunCapability } from "#approve-core/nodes/decision";
 import type { StepOutcome, StepRunnerLearningPort } from "#approve-core/index";
 import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session-state";
 import type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
@@ -73,20 +70,30 @@ export interface PublicationFactoryPort {
   didReload?(ctx: ExtensionContext, sessionId: string): void;
 }
 
-/** Per-step structure analysis (units) and the shared Bash program provider. */
+/** The fixed context one step's analysis resolves against. */
+export interface AnalysisStepInput {
+  readonly cwd: string;
+  /** The published judgment inputs of this step's generation. */
+  readonly judgment: JudgmentInputs;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Per-step analysis: the structure units the chain starts from and the shared
+ * evaluator and program providers the chain nodes read. Both answer the same
+ * capture from one analysis, so a step parses its calls once.
+ */
 export interface AnalysisPort {
-  analyze(
-    capture: StepCapture,
-    input: { readonly cwd: string; readonly generation: number; readonly signal?: AbortSignal },
-  ): Promise<readonly UnitPreparation[]>;
-  bashPrograms?(
-    capture: StepCapture,
-    input: { readonly cwd: string; readonly generation: number; readonly signal?: AbortSignal },
-  ): BashProgramProvider | undefined;
-  powershellPrograms?(
-    capture: StepCapture,
-    input: { readonly cwd: string; readonly generation: number; readonly signal?: AbortSignal },
-  ): PowerShellProgramProvider | undefined;
+  analyze(capture: StepCapture, input: AnalysisStepInput): Promise<readonly UnitPreparation[]>;
+  stepAnalysis(capture: StepCapture, input: AnalysisStepInput): StepAnalysis;
+}
+
+/** Session directories the approval chain resolves its shell policy against. */
+export interface SessionPaths {
+  /** Persistent per-session workspace; may be granted as a local path. */
+  readonly workspaceDir: string;
+  /** Session temporary directory used by `${tempDir}`. */
+  readonly tempDir: string;
 }
 
 export interface MemoryPort {
@@ -249,6 +256,14 @@ export interface PermissionExtensionOptions {
   ) => SessionPathApproval | undefined;
   /** Default local prompt timeout for the built-in human selector. */
   readonly promptTimeoutMs?: number;
+  /** Session directories; absent falls back to the step directory. */
+  readonly sessionPaths?: (sessionId: string) => SessionPaths | undefined;
+  /** C2 claims of the execution layer for one step's workspace. */
+  readonly sandboxRun?: (input: {
+    readonly sessionId: string;
+    readonly generation: number;
+    readonly workspaceRoot: string;
+  }) => SandboxRunCapability | undefined;
 }
 
 export interface PermissionExtension {

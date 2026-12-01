@@ -9,16 +9,20 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Input, SelectList, Spacer, Text } from "@earendil-works/pi-tui";
-import { createPermissionExtension, type PermissionPublication, type PublicationFactoryInput } from "#approve-core/host/pi-extension";
+import {
+  createPermissionExtension,
+  type AnalysisPort,
+  type AnalysisStepInput,
+  type PermissionPublication,
+  type PublicationFactoryInput,
+} from "#approve-core/host/pi-extension";
 import { getActiveAgentName } from "#approve-core/host/active-agent";
 import { assembleModelNodes, type ApproverConfig } from "#approve-core/host/model-nodes";
 import { reviewerThinking } from "#approve-core/host/reviewer-thinking";
 import { createApprovalNodeHost, type PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
-import { createChainFrontBindings } from "#approve-core/nodes/decision/bindings";
 import { analyzeStep } from "#approve-core/nodes/analysis";
 import { createAnalysisCache } from "#approve-core/index";
-import type { PowerShellParserLimits } from "#approve-core/utils/access-intent/powershell/parser";
-import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
+import type { SandboxRunCapability } from "#approve-core/nodes/decision";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
 import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver";
 import { PermissionManager } from "#approve-core/policy/permission-manager";
@@ -44,9 +48,8 @@ import {
 import { readDecisionModels, saveDecisionModel } from "#config/decision-models";
 import { handlePermissionCommand, formatPermissionStatus, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
-import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-core/utils/path/path-flavor";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
-import { normalizeToolTargets } from "#approve-core/utils/access-intent/input-normalizer";
 import { isMcpAdapterTool, isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
 import { createControlledExecution } from "#sandbox/production";
 import { EXECUTION_INSTALL_ROOT } from "#sandbox/platform";
@@ -72,9 +75,7 @@ import {
   writeReviewDebug,
   type ReviewDebugSink,
 } from "./review-debug";
-import type { ShellPolicy } from "#config/shell-policy-schema";
-import type { ShellPolicyPathVariables } from "#approve-core/policy/shell-policy/evaluate";
-import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
+import { compileJudgmentInputs } from "#config/judgment-inputs";
 
 interface SessionRuntime {
   readonly id: string;
@@ -86,27 +87,16 @@ interface SessionRuntime {
   readonly permissionService: PermissionService;
   readonly sessionRules: SessionRuleStore;
   readonly normalizer: PathNormalizer;
+  /** Persistent per-session workspace; granted as a local path while sandboxed. */
+  readonly workspaceDir: string;
+  /** Session temporary directory used by the shell policy `${tempDir}`. */
+  readonly tempDir: string;
+  readonly flavor: PathFlavor;
+  readonly home: string;
   readonly reportConfig: ReturnType<typeof createConfigIssueReporter>;
   readonly reportPolicy: ReturnType<typeof createPolicyIssueReporter>;
   ctx: ExtensionContext;
   disposed: boolean;
-}
-
-interface PublicationNodes {
-  readonly rules: ReturnType<PermissionManager["configRules"]>;
-  readonly defaultRule: ReturnType<PermissionManager["configDefaultRule"]>;
-  readonly cwd: string;
-  readonly commandEffects: unknown;
-  readonly shellAnalysis: Partial<PowerShellParserLimits> | undefined;
-  readonly shellPolicy: ShellPolicy | undefined;
-  readonly executionFilesystem: ExecutionFilesystemPermissions | undefined;
-  readonly piInfrastructureReadPaths: readonly string[] | undefined;
-  readonly shellPathVariables: ShellPolicyPathVariables;
-  readonly additionalLocalPaths: readonly string[];
-  readonly enabledShellNodes: readonly string[];
-  /** The link kind each user node declared (v4 §4); absent means `restriction`. */
-  readonly handlerKinds: ReadonlyMap<string, "restriction" | "grant">;
-  readonly mcpServerNames: readonly string[];
 }
 
 function intentRevision(stamp: string): number {
@@ -746,25 +736,16 @@ function sandboxRunCapability(
   sessionId: string,
   workspaceRoot: string,
   generation: number,
-): { readonly sandboxRun: {
-  readonly backend: string;
-  readonly available: boolean;
-  readonly networkPolicy: "none" | "proxied";
-  readonly planRevision: string;
-  readonly sessionId: string;
-  readonly workspaceRoot: string;
-} } | Record<string, never> {
+): SandboxRunCapability | undefined {
   const capability = execution.sandboxCapability(sessionId);
-  if (!capability.available) return {};
+  if (!capability.available) return undefined;
   return {
-    sandboxRun: {
-      backend: capability.backend,
-      available: capability.available,
-      networkPolicy: capability.networkPolicy,
-      planRevision: `generation:${generation}`,
-      sessionId,
-      workspaceRoot,
-    },
+    backend: capability.backend,
+    available: capability.available,
+    networkPolicy: capability.networkPolicy,
+    planRevision: `generation:${generation}`,
+    sessionId,
+    workspaceRoot,
   };
 }
 
@@ -782,7 +763,6 @@ export default function registerPermissionExtension(
     write: (event) => writeReviewDebug(event, debugLogFile),
   });
   const runtimes = new Map<string, SessionRuntime>();
-  const publicationNodes = new Map<string, PublicationNodes>();
   const analysisCache = createAnalysisCache();
 
   function reviewDebugEnabledForSession(sessionId: string): boolean {
@@ -803,7 +783,8 @@ export default function registerPermissionExtension(
       return existing;
     }
 
-    const workspace = sessionWorkspacePath(agentDir, id);
+    const workspaceDir = sessionWorkspacePath(agentDir, id);
+    const tempDir = join(workspaceDir, "tmp");
     const paths = resolveConfigPaths({
       agentDir,
       cwd: ctx.cwd,
@@ -813,7 +794,7 @@ export default function registerPermissionExtension(
       cwd: ctx.cwd,
       projectTrusted: ctx.isProjectTrusted(),
       platform: process.platform,
-      shellPathVariables: { workspace: ctx.cwd, tempDir: join(workspace, "tmp") },
+      shellPathVariables: { workspace: ctx.cwd, tempDir },
     });
     const snapshot = owner.snapshot({ sessionId: id });
     const policyLoader = createPolicyLoader({
@@ -835,7 +816,7 @@ export default function registerPermissionExtension(
     });
     const normalizer = new PathNormalizer(flavor, ctx.cwd, {
       infrastructureReadPaths: snapshot.config.piInfrastructureReadPaths,
-      additionalLocalPaths: snapshot.config.experimental.sandboxEnabled ? [workspace] : [],
+      additionalLocalPaths: snapshot.config.experimental.sandboxEnabled ? [workspaceDir] : [],
     });
     const resolver = new PermissionResolver({
       manager,
@@ -882,6 +863,10 @@ export default function registerPermissionExtension(
       permissionService,
       sessionRules,
       normalizer,
+      workspaceDir,
+      tempDir,
+      flavor,
+      home: normalizer.home,
       reportConfig,
       reportPolicy,
       ctx,
@@ -897,27 +882,24 @@ export default function registerPermissionExtension(
    * the published judgment inputs, the step directory and the session rules
    * captured on first preparation.
    */
-  function analysisFor(capture: StepCapture, input: {
-    readonly cwd: string;
-    readonly generation: number;
-    readonly signal?: AbortSignal;
-  }) {
-    const data = publicationNodes.get(`${capture.sessionId}\u0000${input.generation}`);
+  function analysisFor(capture: StepCapture, input: AnalysisStepInput) {
     const runtime = runtimes.get(capture.sessionId);
-    if (data === undefined || runtime === undefined) throw new Error("publication unavailable");
+    if (runtime === undefined) throw new Error("publication unavailable");
     return analysisCache.analysisFor(capture, {
-      judgment: data,
+      judgment: input.judgment,
       cwd: input.cwd,
-      flavor: pathFlavorForPlatform(process.platform),
-      home: runtime.normalizer.home,
-      additionalLocalPaths: data.additionalLocalPaths,
+      flavor: runtime.flavor,
+      home: runtime.home,
+      // The session workspace is a local path only while this generation has
+      // the OS sandbox enabled.
+      additionalLocalPaths: input.judgment.sandboxEnabled ? [runtime.workspaceDir] : [],
       sessionRules: runtime.sessionRules.snapshot().rules,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
   }
 
-  const analysis = {
-    analyze(capture: StepCapture, input: { readonly cwd: string; readonly generation: number; readonly signal?: AbortSignal }) {
+  const analysis: AnalysisPort = {
+    analyze(capture, input) {
       const shared = analysisFor(capture, input);
       return analyzeStep(capture, {
         cwd: input.cwd,
@@ -925,11 +907,8 @@ export default function registerPermissionExtension(
         getPowerShellParse: shared.powershellPrograms,
       });
     },
-    bashPrograms(capture: StepCapture, input: { readonly cwd: string; readonly generation: number }) {
-      return analysisFor(capture, input).bashPrograms;
-    },
-    powershellPrograms(capture: StepCapture, input: { readonly cwd: string; readonly generation: number; readonly signal?: AbortSignal }) {
-      return analysisFor(capture, input).powershellPrograms;
+    stepAnalysis(capture, input) {
+      return analysisFor(capture, input);
     },
   };
 
@@ -1136,28 +1115,14 @@ export default function registerPermissionExtension(
         throw error;
       }
       const loaded = nodeCandidate.publication;
-      const key = `${runtime.id}\u0000${input.generation}`;
-      publicationNodes.set(key, {
-        rules,
-        defaultRule: policySnapshot.defaultRule,
-        cwd: input.ctx.cwd,
-        commandEffects: { project: snapshot.config.commandEffects ?? {} },
-        shellAnalysis: snapshot.config.policy?.shell?.analysis,
-        shellPolicy: snapshot.config.policy?.shell,
-        executionFilesystem: snapshot.config.execution.filesystem,
-        piInfrastructureReadPaths: snapshot.config.piInfrastructureReadPaths,
-        shellPathVariables: { workspace: input.ctx.cwd, tempDir: join(sessionWorkspacePath(agentDir, runtime.id), "tmp") },
-        additionalLocalPaths: snapshot.config.experimental.sandboxEnabled
-          ? [sessionWorkspacePath(agentDir, runtime.id)]
-          : [],
-        enabledShellNodes: snapshot.nodeConfig.nodes
-          .filter((node) => node.enabled &&
-            (node.id === "builtin/powershell" || node.id === "builtin/external-command"))
-          .map((node) => node.id),
-        handlerKinds: new Map(snapshot.nodeConfig.nodes
-          .filter((node) => node.position === "user" && node.handlerKind !== null)
-          .map((node) => [node.id, node.handlerKind ?? "restriction"] as const)),
-        mcpServerNames: [...policy.mcpServerNames],
+      // Nodes and judgment inputs come from the same candidate, so one published
+      // generation answers every later step from this one snapshot.
+      const judgmentInputs = compileJudgmentInputs({
+        configuration: snapshot.config,
+        effectiveNodes: loaded.effectiveNodes,
+        policy,
+        ruleSource: runtime.manager,
+        agent,
       });
       let disposed = false;
       let committed = false;
@@ -1207,6 +1172,7 @@ export default function registerPermissionExtension(
             }
           } } };
         })],
+        judgmentInputs,
         mode: snapshot.config.mode,
         rulesRevision: snapshot.revision,
         intentRevision: intentRevision(policy.stamp),
@@ -1219,7 +1185,6 @@ export default function registerPermissionExtension(
           if (disposed) return;
           disposed = true;
           modelNodes.dispose();
-          publicationNodes.delete(key);
           const warnings = committed
             ? await runtime.nodeHost.release(loaded.generation)
             : await nodeCandidate.dispose();
@@ -1278,61 +1243,13 @@ export default function registerPermissionExtension(
       }
     },
     audit: createReviewDebugAuditObserver(reviewDebug, reviewDebugEnabledForSession),
-    runChain: (input) => {
-      const runtime = runtimes.get(input.capture.sessionId);
-      const data = publicationNodes.get(`${input.capture.sessionId}\u0000${input.generation}`);
-      if (runtime === undefined || data === undefined) {
-        return Promise.resolve({ ok: false, reason: "invalid-input" });
-      }
-      const shared = analysisFor(input.capture, { cwd: data.cwd, generation: input.generation });
-      const programProvider = shared.bashPrograms;
-      const evaluator = shared.evaluator;
-      const mode = input.mode ?? runtime.owner.snapshot({ sessionId: runtime.id }).config.mode;
-      const mcpCandidates = new Map(input.capture.directCalls.map((call) => [call.toolCallId,
-        normalizeToolTargets(call.toolName, call.arguments, { mcpConfigServers: data.mcpServerNames }).targets]));
-      const mcpTargets = (call: { readonly toolCallId: string }) => mcpCandidates.get(call.toolCallId) ?? [];
-      const mcpDiscovery = input.capture.directCalls.some((call) => call.toolName === "mcp") &&
-        isMcpAdapterTool(api.getAllTools().find((tool) => tool.name === "mcp"));
-      const userBindings = input.nodes.filter((binding) => binding.position === "user");
-      const runtimeNodes = input.nodes.filter((binding) => binding.position !== "user");
-      const front = createChainFrontBindings({
-        decision: {
-          mode,
-          cwd: data.cwd,
-          rules: data.rules,
-          evaluator,
-          mcpTargets,
-          mcpDiscovery,
-          resolveAssessment: createDefaultAssessmentResolver({
-            rules: data.rules,
-            evaluator,
-            mcpTargets,
-            cwd: data.cwd,
-            getBashProgram: programProvider,
-          }),
-          shellPolicy: data.shellPolicy,
-          shellPathVariables: data.shellPathVariables,
-          additionalLocalPaths: data.additionalLocalPaths,
-          enabledShellNodes: data.enabledShellNodes,
-          executionFilesystem: data.executionFilesystem,
-          getBashProgram: programProvider,
-          workspaceRoot: data.cwd,
-          workspaceBulkDeleteAction: "ask",
-          userNodes: userBindings.map((binding) => ({
-            node: binding.node,
-            kind: data.handlerKinds.get(binding.node.id) ?? ("restriction" as const),
-            priority: binding.priority ?? 0,
-            ...(binding.timeoutMs === undefined ? {} : { timeoutMs: binding.timeoutMs }),
-          })),
-          ...(input.sessionReviews === undefined ? {} : { sessionReviews: input.sessionReviews }),
-          ...sandboxRunCapability(execution, input.capture.sessionId, data.cwd, input.generation),
-        },
-      });
-      return runStepChain({
-        ...input,
-        mode,
-        nodes: [...front, ...runtimeNodes],
-      });
+    runChain: runStepChain,
+    sandboxRun: (input) => sandboxRunCapability(execution, input.sessionId, input.workspaceRoot, input.generation),
+    sessionPaths: (sessionId) => {
+      const runtime = runtimes.get(sessionId);
+      return runtime === undefined
+        ? undefined
+        : { workspaceDir: runtime.workspaceDir, tempDir: runtime.tempDir };
     },
     sandbox: execution,
     bypassToolName: SANDBOX_BYPASS_TOOL_NAME,

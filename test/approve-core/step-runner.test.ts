@@ -315,12 +315,15 @@ function makeRunner(
   return { runner, clock, chain, audit };
 }
 
+const STEP_CWD = "/workspace/project";
+
 function baseBeginInput(overrides: Partial<StepBeginInput> = {}): StepBeginInput {
   return {
     capture: makeCapture(),
     units: makeUnits(["call-1"]),
     nodes: NODES,
     generation: DEFAULT_GENERATION,
+    cwd: STEP_CWD,
     mode: "auto-review",
     sessionFacts: makeFacts(),
     ...overrides,
@@ -928,6 +931,62 @@ describe("createStepRunner: settled results", () => {
     expect(
       await runner.join({ toolCallId: "call-1", captureDigest: "capture-digest-1" }),
     ).toEqual({ decision: "allow", result: results[0] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Slice 7b: the step directory fences every join
+// ---------------------------------------------------------------------------
+
+describe("createStepRunner: step directory", () => {
+  it("requires a step directory on begin", () => {
+    const { runner, chain } = makeRunner();
+    const input = baseBeginInput();
+    const { cwd: _cwd, ...withoutCwd } = input;
+
+    expect(runner.begin(withoutCwd as unknown as StepBeginInput)).toEqual({
+      ok: false,
+      reason: "invalid-input",
+    });
+    expect(chain.runs).toHaveLength(0);
+  });
+
+  it("blocks a pending join that arrives from another directory", async () => {
+    const { runner, chain } = makeRunner();
+    const handle = beginOk(runner);
+
+    expect(await runner.join({ toolCallId: "call-1", cwd: "/elsewhere" })).toEqual({
+      decision: "blocked",
+      reason: "capture-mismatch",
+    });
+    expect(await handle.join("call-1", { cwd: "/elsewhere" })).toEqual({
+      decision: "blocked",
+      reason: "capture-mismatch",
+    });
+
+    const results = [makeFinalResult("call-1", "allow")];
+    chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
+    expect(await handle.join("call-1", { cwd: STEP_CWD })).toEqual({
+      decision: "allow",
+      result: results[0],
+    });
+  });
+
+  it("never serves a retained result to another directory", async () => {
+    const { runner, chain } = makeRunner();
+    const handle = beginOk(runner);
+    const results = [makeFinalResult("call-1", "allow")];
+    chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
+    await handle.done;
+
+    expect(await runner.join({ toolCallId: "call-1", cwd: "/elsewhere" })).toEqual({
+      decision: "blocked",
+      reason: "capture-mismatch",
+    });
+    expect(await runner.join({ toolCallId: "call-1", cwd: STEP_CWD })).toEqual({
+      decision: "allow",
+      result: results[0],
+    });
   });
 });
 

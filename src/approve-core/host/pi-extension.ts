@@ -26,20 +26,12 @@ import type {
 import { formatPiSandboxError } from "../../error-format";
 import { sentenceFor } from "../reasons";
 import type {
-  BashProgramProvider,
-  BashProgramRequest,
-  PowerShellProgramProvider,
-  PowerShellProgramRequest,
-} from "#approve-core/nodes/analysis";
-import type {
-  BashProgramFactsView,
   CallReason,
   StepCapture,
-  UnitPreparation,
   Reason,
   ReasonCode,
 } from "#approve-core/contracts";
-import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
+import { isMcpAdapterTool } from "#approve-core/utils/access-intent/mcp-targets";
 import type {
   HumanApprover,
   NodeBinding,
@@ -54,7 +46,6 @@ import type {
 } from "#approve-core/context";
 import { modeReminderText } from "./mode-reminder";
 import { getActiveAgentName } from "./active-agent";
-import { shellTargetReview } from "../shell-target-review";
 import type { ShellTargetReview } from "#approve-core/context/types";
 import {
   createHumanApprover,
@@ -62,9 +53,8 @@ import {
 } from "./human-approval";
 export { PATH_SESSION_TOOLS } from "./session-commands";
 export { humanPromptFacts } from "./human-approval";
-import { collectStepBashFacts } from "../nodes/analysis/bash-facts";
-import { collectStepPowerShellFacts } from "../nodes/analysis/powershell-facts";
 import { createStepFacts } from "./step-facts";
+import { createStepPreparation } from "./step-preparation";
 import {
   type StepOutcome,
   type StepBlockedReason,
@@ -147,28 +137,6 @@ function summaryOfObject(record: Record<string, unknown>): unknown {
   return Object.fromEntries(keys.map((key) => [key, typeof record[key] === "string" ? record[key] : "…"]));
 }
 
-/**
- * Host-side node order (§6.7): builtin front nodes first, then the published
- * custom nodes in priority order (declaration order breaks ties), then the
- * model/post nodes. Positions and priorities come from the publication factory;
- * this function only fixes the deterministic order the chain runs in.
- */
-export function orderPublishedNodes(nodes: readonly NodeBinding[]): readonly NodeBinding[] {
-  const front: NodeBinding[] = [];
-  const user: { readonly binding: NodeBinding; readonly index: number }[] = [];
-  const post: NodeBinding[] = [];
-  nodes.forEach((binding, index) => {
-    if (binding.position === "front") front.push(binding);
-    else if (binding.position === "user") user.push({ binding, index });
-    else post.push(binding);
-  });
-  user.sort((left, right) => {
-    const byPriority = (left.binding.priority ?? 0) - (right.binding.priority ?? 0);
-    return byPriority === 0 ? left.index - right.index : byPriority;
-  });
-  return Object.freeze([...front, ...user.map((entry) => entry.binding), ...post]);
-}
-
 // ---------------------------------------------------------------------------
 // Session state
 // ---------------------------------------------------------------------------
@@ -211,6 +179,13 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   const memoryPort = options.memory ?? defaultMemoryPort();
   const contextPort = options.contextStore ?? defaultContextStorePort();
   const stepFacts = createStepFacts({ capture: options.captureStep });
+  const stepPreparation = createStepPreparation({
+    analysis: options.analysis,
+    auditError,
+    ...(options.sandboxRun === undefined ? {} : { sandboxRun: options.sandboxRun }),
+    mcpDiscovery: (capture) => capture.directCalls.some((call) => call.toolName === "mcp") &&
+      mcpAdapterToolRegistered(),
+  });
   const auditSink = options.audit;
   const sessions = new Map<string, HostSession>();
   const shellTargetReviews = new Map<string, Map<string, ShellTargetReview>>();
@@ -615,6 +590,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       captureDigest: input.capture.digest,
       capture: input.capture,
       generation: input.publication.generation,
+      cwd: ctx.cwd,
       invalidationRevision: session.invalidationRevision,
       owner: input.owner,
       mode: input.mode,
@@ -654,30 +630,39 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   ): Promise<PreparationResult> {
     let transferred = false;
     let pin: PinnedPublication | undefined;
-    let signal: AbortSignal;
     const fail = (reason: string): PreparationResult => ({ kind: "failed", reason });
     try {
-      signal = ctx.signal === undefined
+      const signal = ctx.signal === undefined
         ? preparing.controller.signal
         : AbortSignal.any([ctx.signal, preparing.controller.signal]);
-      let units: readonly UnitPreparation[];
-      try {
-        units = await options.analysis.analyze(preparing.capture, {
-          cwd: ctx.cwd,
-          generation: preparing.generation,
-          signal,
-        });
-      } catch (error) {
-        if (preparing.controller.signal.aborted) return fail("evidence-changed");
-        auditError(session.id, "analysis", error);
-        return fail("analysis-failed");
-      }
-      if (!preparationIsCurrent(session, preparing)) return fail("evidence-changed");
-      if (units.length === 0) return fail("analysis-failed");
+      const paths = options.sessionPaths?.(session.id);
+      const facts = await stepPreparation.prepare({
+        sessionId: session.id,
+        capture: preparing.capture,
+        captured: preparing.captured,
+        publication: preparing.publication,
+        mode: preparing.mode,
+        cwd: preparing.cwd,
+        workspaceDir: paths?.workspaceDir ?? preparing.cwd,
+        tempDir: paths?.tempDir ?? preparing.cwd,
+        signal,
+        ...(preparing.sessionReviews === undefined ? {} : { sessionReviews: preparing.sessionReviews }),
+        cancelled: () => preparing.controller.signal.aborted,
+        isCurrent: () => preparationIsCurrent(session, preparing),
+        evidenceCurrent: () =>
+          session.memory.isCurrent(preparing.owner, preparing.captured.view, preparing.captured.revisions),
+      });
+      if (facts.kind === "failed") return fail(facts.reason);
+      const preparedFacts = facts.value;
 
-      if (!session.memory.isCurrent(preparing.owner, preparing.captured.view, preparing.captured.revisions)) {
-        return fail("evidence-changed");
+      if (preparedFacts.shellTargetReviews.size > 0) {
+        const sessionShellReviews = shellTargetReviews.get(session.id) ?? new Map<string, ShellTargetReview>();
+        for (const [callId, review] of preparedFacts.shellTargetReviews) {
+          sessionShellReviews.set(callId, review);
+        }
+        shellTargetReviews.set(session.id, sessionShellReviews);
       }
+
       const sessionFacts: ReviewerSessionFacts = {
         view: preparing.captured.view,
         revisions: {
@@ -687,68 +672,6 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         },
         mode: preparing.mode,
       };
-
-      let bashPrograms: Readonly<Record<string, BashProgramFactsView>> | undefined;
-      if (options.analysis.bashPrograms !== undefined) {
-        try {
-          const provider = options.analysis.bashPrograms(preparing.capture, {
-            cwd: ctx.cwd,
-            generation: preparing.generation,
-            signal,
-          });
-          if (provider !== undefined) {
-            bashPrograms = await collectStepBashFacts({
-              calls: preparing.capture.directCalls as readonly BashProgramRequest[],
-              provider,
-            });
-          }
-        } catch (error) {
-          if (preparing.controller.signal.aborted) return fail("evidence-changed");
-          auditError(session.id, "bash-facts", error);
-          bashPrograms = undefined;
-        }
-      }
-      if (!preparationIsCurrent(session, preparing)) return fail("evidence-changed");
-
-      let powershellPrograms: Readonly<Record<string, PowerShellProgramFactsView>> | undefined;
-      if (options.analysis.powershellPrograms !== undefined) {
-        try {
-          const provider = options.analysis.powershellPrograms(preparing.capture, {
-            cwd: ctx.cwd,
-            generation: preparing.generation,
-            signal,
-          });
-          if (provider !== undefined) {
-            powershellPrograms = await collectStepPowerShellFacts({
-              calls: preparing.capture.directCalls as readonly PowerShellProgramRequest[],
-              provider,
-              cwd: ctx.cwd,
-            });
-          }
-        } catch (error) {
-          if (preparing.controller.signal.aborted) return fail("evidence-changed");
-          auditError(session.id, "powershell-facts", error);
-          powershellPrograms = undefined;
-        }
-      }
-
-      if (!preparationIsCurrent(session, preparing) ||
-          !session.memory.isCurrent(preparing.owner, preparing.captured.view, preparing.captured.revisions)) {
-        return fail("evidence-changed");
-      }
-
-      const sessionShellReviews = shellTargetReviews.get(session.id) ?? new Map<string, ShellTargetReview>();
-      for (const call of preparing.capture.directCalls) {
-        if (call.hostExecutionRequest === undefined) continue;
-        const targetReview = shellTargetReview({
-          call,
-          ...(bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: bashPrograms[call.toolCallId] }),
-          ...(powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: powershellPrograms[call.toolCallId] }),
-        });
-        if (targetReview !== undefined) sessionShellReviews.set(call.toolCallId, targetReview);
-      }
-      if (sessionShellReviews.size > 0) shellTargetReviews.set(session.id, sessionShellReviews);
-
       pin = {
         publication: preparing.publication,
         generation: preparing.generation,
@@ -761,13 +684,16 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       try {
         begun = session.runner.begin({
           capture: preparing.capture,
-          units,
-          nodes: orderPublishedNodes(preparing.publication.nodes),
+          units: preparedFacts.units,
+          nodes: preparedFacts.nodes,
           generation: preparing.generation,
           mode: preparing.mode,
+          cwd: preparing.cwd,
           sessionFacts,
-          ...(bashPrograms === undefined ? {} : { bashPrograms }),
-          ...(powershellPrograms === undefined ? {} : { powershellPrograms }),
+          ...(preparedFacts.bashPrograms === undefined ? {} : { bashPrograms: preparedFacts.bashPrograms }),
+          ...(preparedFacts.powershellPrograms === undefined
+            ? {}
+            : { powershellPrograms: preparedFacts.powershellPrograms }),
           ...(preparing.selectedFileTargets === undefined ? {} : { selectedFilePaths: Object.fromEntries(
             Object.entries(preparing.selectedFileTargets).map(([id, target]) => [id, target.resolvedPath]),
           ) }),
@@ -789,6 +715,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         captureDigest: preparing.captureDigest,
         capture: preparing.capture,
         generation: preparing.generation,
+        cwd: preparing.cwd,
         publication: preparing.publication,
         handle: begun.handle,
         calls: preparing.capture.directCalls.map((call) => call.toolCallId),
@@ -844,6 +771,16 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       return (pi.getAllTools() ?? []).map((tool) => tool.name);
     } catch {
       return undefined;
+    }
+  }
+
+  /** True when Pi registered `mcp` as an adapter tool for this session. */
+  function mcpAdapterToolRegistered(): boolean {
+    if (pi === undefined) return false;
+    try {
+      return isMcpAdapterTool(pi.getAllTools().find((tool) => tool.name === "mcp"));
+    } catch {
+      return false;
     }
   }
 

@@ -34,6 +34,12 @@ import {
   type SandboxPort,
   type SessionPathApprovalRequest,
 } from "#approve-core/host/pi-extension";
+import { orderPublishedNodes } from "#approve-core/host/step-preparation";
+import type { JudgmentInputs } from "#config/judgment-inputs";
+import type { BashProgramProvider } from "#approve-core/nodes/analysis";
+import { createRuleEvaluator } from "#approve-core/policy/rule";
+import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
+import type { AnalysisStepInput } from "#approve-core/host/extension-ports";
 import type {
   CaptureStepResult,
   EffectiveNodeConfiguration,
@@ -380,6 +386,44 @@ function chainResults(
   } as unknown as RunStepChainResult;
 }
 
+function manifestOf(calls: readonly { readonly toolCallId: string; readonly command: string }[]) {
+  return {
+    stepKey: "step-entry-1",
+    sourceEntryId: "entry-1",
+    revision: 0,
+    complete: true,
+    directCalls: calls.map((call) => ({
+      toolCallId: call.toolCallId,
+      toolName: "bash",
+      arguments: { command: call.command },
+      argumentsDigest: reviewDigest({ command: call.command }),
+    })),
+  };
+}
+
+function makeJudgmentInputs(overrides: Partial<JudgmentInputs> = {}): JudgmentInputs {
+  return Object.freeze({
+    rules: Object.freeze([]),
+    defaultRule: Object.freeze({
+      surface: "*",
+      pattern: "*",
+      action: "ask",
+      origin: "builtin",
+      layer: "default",
+    }),
+    commandEffects: Object.freeze({ project: Object.freeze({}) }),
+    shellAnalysis: undefined,
+    piInfrastructureReadPaths: Object.freeze([]),
+    shellPolicy: undefined,
+    executionFilesystem: undefined,
+    enabledShellNodes: Object.freeze([]),
+    mcpServerNames: Object.freeze([]),
+    sandboxEnabled: false,
+    userNodeKinds: new Map(),
+    ...overrides,
+  }) as JudgmentInputs;
+}
+
 function makePublication(
   generation: number,
   mode: PermissionPublication["mode"] = "default",
@@ -388,6 +432,7 @@ function makePublication(
   return {
     generation,
     nodes,
+    judgmentInputs: makeJudgmentInputs(),
     mode,
     rulesRevision: 7,
     intentRevision: 9,
@@ -426,14 +471,33 @@ function makePublications(
   };
 }
 
-function makeAnalysis(onAnalyze?: (capture: StepCapture) => void): AnalysisPort & { readonly calls: StepCapture[] } {
+const FAKE_EVALUATOR = createRuleEvaluator([], pathFlavorForPlatform(process.platform));
+
+function makeStepAnalysis(bashPrograms: BashProgramProvider = async () => undefined) {
+  return {
+    evaluator: FAKE_EVALUATOR,
+    bashPrograms,
+    powershellPrograms: async () => undefined,
+  };
+}
+
+function makeAnalysis(
+  onAnalyze?: (capture: StepCapture) => void,
+  bashPrograms?: BashProgramProvider,
+): AnalysisPort & { readonly calls: StepCapture[]; readonly inputs: AnalysisStepInput[] } {
   const calls: StepCapture[] = [];
+  const inputs: AnalysisStepInput[] = [];
   return {
     calls,
-    async analyze(capture) {
+    inputs,
+    async analyze(capture, input) {
       calls.push(capture);
+      inputs.push(input);
       onAnalyze?.(capture);
       return makeUnits(capture);
+    },
+    stepAnalysis() {
+      return makeStepAnalysis(bashPrograms);
     },
   };
 }
@@ -461,7 +525,7 @@ interface Harness {
   readonly api: FakeApi;
   readonly chain: FakeChain;
   readonly publications: PublicationsHarness;
-  readonly analysis: AnalysisPort & { readonly calls: StepCapture[] };
+  readonly analysis: AnalysisPort & { readonly calls: StepCapture[]; readonly inputs: AnalysisStepInput[] };
   readonly audit: AuditEvent[];
   readonly memory: FakeMemory;
   readonly memoryInstance: ReviewerSessionMemory;
@@ -499,7 +563,7 @@ async function harness(options: {
   readonly uiNotify?: () => void;
   readonly toolRegistryFailure?: boolean;
   readonly onChainInput?: (input: RunStepChainInput) => void;
-  readonly bashPrograms?: AnalysisPort["bashPrograms"];
+  readonly bashPrograms?: BashProgramProvider;
   readonly runChain?: RunChainPort;
   readonly captureStep?: CaptureStepPort;
   readonly useRealMemory?: boolean;
@@ -516,8 +580,7 @@ async function harness(options: {
   const memory = makeFakeMemory();
   const memoryInstance = options.useRealMemory === true
     ? createReviewerSessionMemory({ host: ctx.sessionManager }) : memory.memory;
-  const analysis = makeAnalysis(options.onAnalyze);
-  if (options.bashPrograms !== undefined) Object.assign(analysis, { bashPrograms: options.bashPrograms });
+  const analysis = makeAnalysis(options.onAnalyze, options.bashPrograms);
   const publications = makePublications(options.modes ?? ["default"], options.nodes ?? []);
   const chain = makeChain(options.onChainInput);
   const audit: AuditEvent[] = [];
@@ -976,9 +1039,10 @@ describe("host tool call processing (§6)", () => {
       await new Promise<void>((resolve) => releases.push(resolve));
       return analyze(capture, input);
     };
-    h.analysis.bashPrograms = () => {
+    const stepAnalysis = h.analysis.stepAnalysis.bind(h.analysis);
+    h.analysis.stepAnalysis = (capture, input) => {
       providerCount += 1;
-      return async () => undefined;
+      return stepAnalysis(capture, input);
     };
     const first = h.toolCall("call-a", "bash", { command: "ls" });
     await waitFor(() => releases.length === 1, "first manifest analysis");
@@ -999,6 +1063,109 @@ describe("host tool call processing (§6)", () => {
     expect(secondAnswer?.block).toBe(true);
     expect(secondAnswer?.reason).toBe("Unknown reason denied.");
     expect(h.chain.calls).toHaveLength(1);
+  });
+
+  it("hands every step the judgment inputs of its own publication generation", async () => {
+    const firstInputs = makeJudgmentInputs({ mcpServerNames: Object.freeze(["alpha"]) });
+    const secondInputs = makeJudgmentInputs({ mcpServerNames: Object.freeze(["beta"]) });
+    let fail = false;
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        if (fail) throw new Error("reload failed");
+        return {
+          ...makePublication(input.generation),
+          judgmentInputs: input.generation >= 2 ? secondInputs : firstInputs,
+        };
+      },
+    };
+    const h = await harness({ publications: port });
+
+    const first = h.toolCall("call-1");
+    await waitFor(() => h.chain.calls.length === 1, "first chain run");
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-1", "allow", 1));
+    expect(await first).toBeUndefined();
+    expect(h.analysis.inputs[0]?.judgment).toBe(firstInputs);
+
+    await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    const second = h.toolCall("call-2");
+    await waitFor(() => h.chain.calls.length === 2, "second chain run");
+    h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "call-2", "allow", 2));
+    expect(await second).toBeUndefined();
+    expect(h.analysis.inputs.at(-1)?.judgment).toBe(secondInputs);
+
+    // A failed reload keeps the last publication, so the next step still reads
+    // the inputs of generation 2 rather than a live configuration.
+    fail = true;
+    await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    const third = h.toolCall("call-3");
+    await waitFor(() => h.chain.calls.length === 3, "third chain run");
+    h.chain.resolve(chainResult(h.chain.calls[2]!.capture, "call-3", "allow", 2));
+    expect(await third).toBeUndefined();
+    expect(h.analysis.inputs.at(-1)?.judgment).toBe(secondInputs);
+  });
+
+  it("blocks a prepared step whose call arrives from another directory", async () => {
+    const h = await harness();
+    h.memory.setManifest(manifestOf([
+      { toolCallId: "call-a", command: "ls" },
+      { toolCallId: "call-b", command: "pwd" },
+    ]));
+    const first = h.toolCall("call-a", "bash", { command: "ls" });
+    await waitFor(() => h.chain.calls.length === 1, "shared step chain run");
+
+    const elsewhere = makeContext(
+      { id: h.ctx.sessionManager.getSessionId() },
+      { cwd: join(CWD, "elsewhere") },
+    );
+    const moved = await h.api.fire("tool_call", {
+      type: "tool_call",
+      toolCallId: "call-b",
+      toolName: "bash",
+      input: { command: "pwd" },
+    }, elsewhere);
+    expect(moved).toEqual({ block: true, reason: "Host check failed." });
+
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-a", decision: "allow" },
+      { toolCallId: "call-b", decision: "allow" },
+    ], 1));
+    expect(await first).toBeUndefined();
+  });
+
+  it("blocks a step that is still preparing when the call arrives from another directory", async () => {
+    const h = await harness();
+    h.memory.setManifest(manifestOf([
+      { toolCallId: "call-a", command: "ls" },
+      { toolCallId: "call-b", command: "pwd" },
+    ]));
+    const analyze = h.analysis.analyze.bind(h.analysis);
+    const releases: (() => void)[] = [];
+    h.analysis.analyze = async (capture, input) => {
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return analyze(capture, input);
+    };
+
+    const first = h.toolCall("call-a", "bash", { command: "ls" });
+    await waitFor(() => releases.length === 1, "manifest preparation");
+    const elsewhere = makeContext(
+      { id: h.ctx.sessionManager.getSessionId() },
+      { cwd: join(CWD, "elsewhere") },
+    );
+    const moved = await h.api.fire("tool_call", {
+      type: "tool_call",
+      toolCallId: "call-b",
+      toolName: "bash",
+      input: { command: "pwd" },
+    }, elsewhere);
+    expect(moved).toEqual({ block: true, reason: "Host check failed." });
+
+    releases[0]!();
+    await waitFor(() => h.chain.calls.length === 1, "manifest chain run");
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-a", decision: "allow" },
+      { toolCallId: "call-b", decision: "allow" },
+    ], 1));
+    expect(await first).toBeUndefined();
   });
 
   it("holds one publication reference across shared preparation during reload", async () => {
@@ -1147,7 +1314,7 @@ describe("host tool call processing (§6)", () => {
   it("rejects a step invalidated while bash facts are collecting", async () => {
     let release!: () => void;
     let started = false;
-    const h = await harness({ bashPrograms: () => async () => {
+    const h = await harness({ bashPrograms: async () => {
       started = true;
       await new Promise<void>((resolve) => { release = resolve; });
       return undefined;
@@ -1717,7 +1884,21 @@ describe("host spec-conformance fixes", () => {
     expect(h.publications.inputs).toHaveLength(1);
   });
 
-  it("orders published nodes as front, custom by priority, then post", async () => {
+  it("orders user nodes by priority before binding them into the decision node", () => {
+    expect(orderPublishedNodes([
+      nodeBinding("post-node", "post", null),
+      nodeBinding("custom-b", "user", 2),
+      nodeBinding("front-node", "front", null),
+      nodeBinding("custom-a", "user", 1),
+    ]).map((binding) => binding.node.id)).toEqual([
+      "front-node",
+      "custom-a",
+      "custom-b",
+      "post-node",
+    ]);
+  });
+
+  it("runs the builtin front, then the published non-user nodes, then post", async () => {
     const h = await harness({
       nodes: [
         nodeBinding("post-node", "post", null),
@@ -1729,9 +1910,10 @@ describe("host spec-conformance fixes", () => {
     const call = h.toolCall("call-order");
     await waitFor(() => h.chain.calls.length === 1, "ordered chain run");
     expect(h.chain.calls[0]?.nodes.map((binding) => binding.node.id)).toEqual([
+      "builtin/structure-analysis",
+      "builtin/identity",
+      "builtin/decision",
       "front-node",
-      "custom-a",
-      "custom-b",
       "post-node",
     ]);
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-order", "allow", 1));
