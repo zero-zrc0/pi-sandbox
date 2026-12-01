@@ -1,0 +1,306 @@
+/**
+ * Publication factory (specs/host-integration.md §5).
+ *
+ * One reload publishes one generation: it compiles the judgment inputs and the
+ * node list from the same configuration candidate, then hands the host a frozen
+ * publication. The approval side reads every judgment field from that object, so
+ * a failed reload keeps serving the previous generation instead of falling back
+ * to a live configuration.
+ */
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getActiveAgentName } from "./active-agent";
+import { assembleModelNodes, type ApproverConfig } from "./model-nodes";
+import { notify } from "./permission-ui";
+import { reviewerThinking } from "./reviewer-thinking";
+import type { SessionRuntime } from "./session-runtime";
+import type {
+  PermissionPublication,
+  PublicationFactoryInput,
+  PublicationFactoryPort,
+} from "./extension-ports";
+import type { PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
+import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
+import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver";
+import { isReviewDebugEnabled } from "../review-debug";
+import { boundedDebugPayload } from "../review-debug";
+import { compileJudgmentInputs } from "#config/judgment-inputs";
+import type { ApprovalChainConfigOwner, ApprovalChainConfigSnapshot } from "#config/owner";
+import { jsonDigest } from "../json";
+
+
+export interface PublicationFactoryDeps {
+  /** The session runtime of this context, created on first use. */
+  readonly resolveRuntime: (ctx: ExtensionContext) => SessionRuntime;
+  readonly agentDir: string;
+  readonly reviewDebug: (event: Record<string, unknown>) => void;
+  readonly isReviewDebugEnabledForSession: (sessionId: string) => boolean;
+  /** Release the sandbox bypass state of a session whose configuration moved. */
+  readonly clearSession: (sessionId: string) => void;
+}
+
+export function createPublicationFactory(deps: PublicationFactoryDeps): PublicationFactoryPort {
+  const runtimeFor = (ctx: ExtensionContext): SessionRuntime => deps.resolveRuntime(ctx);
+
+function intentRevision(stamp: string): number {
+  return Number.parseInt(jsonDigest(stamp).slice(0, 8), 16);
+}
+function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>["config"]["approver"]): ApproverConfig {
+  const judge = config.judge;
+  return {
+    provider: config.provider,
+    modelId: config.model,
+    instructions: config.instructions,
+    timeoutMs: config.timeoutMs,
+    decisionContextAcquisition: config.decisionContextAcquisition,
+    ...(judge === undefined
+      ? {}
+      : judge.type === "custom"
+        ? {
+            judge: {
+              kind: "custom" as const,
+              url: judge.url,
+              modelId: judge.model,
+              apiKey: judge.apiKey,
+              ...(judge.sendModel === undefined ? {} : { sendModel: judge.sendModel }),
+              timeoutMs: judge.timeoutMs,
+              contextBudgetTokens: judge.contextBudgetTokens,
+              allowConfidenceThreshold: judge.allowThreshold,
+              denyConfidenceThreshold: judge.denyThreshold,
+            },
+          }
+        : judge.type === "pi-classifier"
+          ? {
+              judge: {
+                kind: "pi-classifier" as const,
+                provider: judge.provider,
+                modelId: judge.model,
+                timeoutMs: judge.timeoutMs,
+                contextBudgetTokens: judge.contextBudgetTokens,
+                allowConfidenceThreshold: judge.allowThreshold,
+                denyConfidenceThreshold: judge.denyThreshold,
+              },
+            }
+          : {
+              judge: {
+                kind: "pi-model" as const,
+                provider: judge.provider,
+                modelId: judge.model,
+                timeoutMs: judge.timeoutMs,
+              },
+            }),
+  };
+}
+  const reviewDebug = deps.reviewDebug;
+
+  const publications: PublicationFactoryPort = {
+    prepareReload(ctx: ExtensionContext, sessionId: string) {
+      const candidate = runtimeFor(ctx).owner.prepareReload({ sessionId });
+      return { configuration: candidate.snapshot, commit: () => candidate.commit() };
+    },
+    didReload(ctx: ExtensionContext) {
+      const runtime = runtimeFor(ctx);
+      runtime.reportConfig.report();
+      runtime.reportPolicy.report(getActiveAgentName(ctx) ?? "");
+      deps.clearSession(runtime.id);
+    },
+    async publish(input: PublicationFactoryInput): Promise<PermissionPublication> {
+      const runtime = runtimeFor(input.ctx);
+      const snapshot = input.configuration as ApprovalChainConfigSnapshot | undefined ??
+        runtime.owner.snapshot({ sessionId: runtime.id });
+      if (snapshot.source === "invalid") throw new Error("approval configuration is invalid");
+      const debugEnabled = isReviewDebugEnabled(snapshot.nodeConfig.nodes);
+      const agent = getActiveAgentName(input.ctx);
+      const policy = runtime.policyLoader.load(agent);
+      const policySnapshot = runtime.manager.configSnapshot(policy, agent);
+      const rules = policySnapshot.rules;
+      const modelNodes = assembleModelNodes({
+        generation: input.generation,
+        effectiveNodes: snapshot.nodeConfig.nodes,
+        approver: modelApprover(snapshot.config.approver),
+        registry: {
+          find: (provider, modelId) => input.ctx.modelRegistry.find(provider, modelId),
+          findClassifier: (provider, modelId) => input.ctx.modelRegistry.findOfType("classifier", provider, modelId),
+        },
+        context: input.session.context,
+        resolveSession: input.session.resolveSession,
+        verifyFacts: input.session.verifyFacts,
+        ...(input.session.learning === undefined ? {} : { learning: input.session.learning }),
+        complete: async (model, context, options) => {
+          const reasoning = reviewerThinking(model);
+          const startedAt = new Date().toISOString();
+          const started = Date.now();
+          if (debugEnabled) reviewDebug({ event: "review_request", sessionId: runtime.id,
+            node: "builtin/llm-approver", kind: "completion",
+            provider: model.provider, modelId: model.id, thinking: reasoning ?? "off",
+            startedAt, request: boundedDebugPayload({
+              provider: model.provider,
+              modelId: model.id,
+              thinking: reasoning ?? "off",
+              ...(options?.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+              context,
+            }) });
+          const reply = await input.ctx.modelRegistry.streamSimple(model, context, {
+            ...options,
+            ...(reasoning === undefined ? {} : { reasoning }),
+          }).result();
+          const usage = reply.usage;
+          const inputTokens = usage.input + usage.cacheRead + usage.cacheWrite;
+          if (debugEnabled) reviewDebug({ event: "model_usage", sessionId: runtime.id,
+            provider: model.provider, model: model.id, thinking: reasoning ?? "off", usage,
+            cacheHitRate: inputTokens > 0 ? usage.cacheRead / inputTokens : null });
+          if (debugEnabled) reviewDebug({ event: "review_response", sessionId: runtime.id,
+            node: "builtin/llm-approver", kind: "completion",
+            provider: model.provider, modelId: model.id, startedAt,
+            endedAt: new Date().toISOString(), durationMs: Date.now() - started,
+            stopReason: reply.stopReason, response: boundedDebugPayload(reply) });
+          return reply;
+        },
+        classify: async (model, context, options) => {
+          const startedAt = new Date().toISOString();
+          const started = Date.now();
+          if (debugEnabled) reviewDebug({ event: "review_request", sessionId: runtime.id,
+            node: "builtin/decision-approver", kind: "classifier",
+            provider: model.provider, modelId: model.id, startedAt,
+            request: boundedDebugPayload({
+              provider: model.provider,
+              modelId: model.id,
+              context,
+            }) });
+          const result = await input.ctx.modelRegistry.classify(model, context, options);
+          if (debugEnabled) reviewDebug({ event: "review_response", sessionId: runtime.id,
+            node: "builtin/decision-approver", kind: "classifier",
+            provider: model.provider, modelId: model.id, startedAt,
+            endedAt: new Date().toISOString(), durationMs: Date.now() - started,
+            stopReason: result.stopReason, response: boundedDebugPayload(result) });
+          return result;
+        },
+        onEvent: (event) => {
+          if (!debugEnabled || event.kind !== "decision-verdict") return;
+          reviewDebug({ event: "decision_verdict", sessionId: runtime.id, generation: event.generation,
+            step: event.stepKey, toolCallId: event.toolCallId, modelVerdict: event.modelVerdict,
+            confidence: event.confidence, verdict: event.verdict,
+            ...(event.deferReason === undefined ? {} : { deferReason: event.deferReason }) });
+        },
+        now: Date.now,
+        createLlmNode: createLlmApproverNode,
+        createDecisionNode: createDecisionApproverNode,
+        ...(input.ctx.model === undefined
+          ? {}
+          : { currentModel: { provider: input.ctx.model.provider, modelId: input.ctx.model.id } }),
+      });
+      // A classifier judge is authenticated per request, and Pi reports a
+      // missing credential as a failed classifier result instead of rejecting.
+      // Without this check the misconfiguration would only surface as an opaque
+      // fault on every automatic review.
+      const judge = snapshot.config.approver.judge;
+      if (judge?.type === "pi-classifier") {
+        let configured = true;
+        try {
+          configured = input.ctx.modelRegistry.getProviderAuthStatus(judge.provider).configured;
+        } catch {
+          configured = true;
+        }
+        if (!configured) {
+          notify(input.ctx, `The decision judge ${judge.provider}/${judge.model} has no configured credentials, so every automatic review fails. Run \`pi auth login ${judge.provider}\`, or choose a judge whose provider is authenticated.`, "warning");
+        }
+      }
+      let nodeCandidate: PreparedApprovalNodePublication;
+      try {
+        nodeCandidate = await runtime.nodeHost.prepare({
+          plan: {
+            effectiveNodes: snapshot.nodeConfig.nodes,
+            nodeConfig: snapshot.nodeConfig,
+            configDigest: snapshot.nodeConfig.digest,
+            globalConfigDir: snapshot.paths.globalConfigDir,
+            projectConfigDir: snapshot.paths.projectConfigDir,
+            projectTrusted: snapshot.projectTrusted,
+          },
+          permissions: runtime.permissions,
+        });
+      } catch (error) {
+        modelNodes.dispose();
+        throw error;
+      }
+      const loaded = nodeCandidate.publication;
+      // Nodes and judgment inputs come from the same candidate, so one published
+      // generation answers every later step from this one snapshot.
+      const judgmentInputs = compileJudgmentInputs({
+        configuration: snapshot.config,
+        effectiveNodes: loaded.effectiveNodes,
+        policy,
+        ruleSource: runtime.manager,
+        agent,
+      });
+      let disposed = false;
+      let committed = false;
+      return {
+        generation: input.generation,
+        nodes: [...loaded.bindings, ...modelNodes.nodes.map((binding) => {
+          const node = binding.node;
+          return { ...binding, timeoutMs: snapshot.config.approver.judge?.timeoutMs ?? snapshot.config.approver.timeoutMs,
+            node: { ...node, evaluate: async (step: Parameters<typeof node.evaluate>[0], host: Parameters<typeof node.evaluate>[1]) => {
+            const started = Date.now();
+            const timeoutMs = snapshot.config.approver.judge?.timeoutMs ?? snapshot.config.approver.timeoutMs;
+            const controller = new AbortController();
+            const signal = AbortSignal.any([step.signal, controller.signal]);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            let timedOut = false;
+            if (debugEnabled) reviewDebug({ event: "review_start", sessionId: runtime.id,
+              node: node.id, step: step.capture.stepKey, timeoutMs });
+            try {
+              const timeout = new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                  timedOut = true;
+                  // Cancel the outstanding completion instead of letting it
+                  // run to completion after the review was abandoned.
+                  controller.abort();
+                  reject(new Error("reviewer-timeout"));
+                }, timeoutMs);
+              });
+              const result = await Promise.race([node.evaluate({ ...step, signal }, host), timeout]);
+              if (debugEnabled) reviewDebug({ event: "review_end", sessionId: runtime.id,
+                node: node.id, step: step.capture.stepKey, durationMs: Date.now() - started,
+                decisionCount: result.decisions.length, reviewCount: result.reviews?.length ?? 0 });
+              return result;
+            } catch (error) {
+              // The chain enforces the same budget on the node signal, so its
+              // abort can reject the node before the timer above fires; name
+              // the timeout in both cases so the log states why it failed.
+              const chainTimeout = step.signal.aborted &&
+                step.signal.reason instanceof Error && step.signal.reason.message === "timeout";
+              const failure = timedOut || chainTimeout ? new Error("reviewer-timeout") : error;
+              if (debugEnabled) reviewDebug({ event: "review_error", sessionId: runtime.id,
+                node: node.id, step: step.capture.stepKey, durationMs: Date.now() - started,
+                errorName: failure instanceof Error ? failure.name : "unknown",
+                errorMessage: failure instanceof Error ? failure.message.slice(0, 1_000) : String(failure).slice(0, 1_000) });
+              throw failure;
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          } } };
+        })],
+        judgmentInputs,
+        mode: snapshot.config.mode,
+        rulesRevision: snapshot.revision,
+        intentRevision: intentRevision(policy.stamp),
+        learningEnabled: snapshot.config.learning.enabled,
+        commit() {
+          committed = nodeCandidate.commit();
+          return committed;
+        },
+        async dispose() {
+          if (disposed) return;
+          disposed = true;
+          modelNodes.dispose();
+          const warnings = committed
+            ? await runtime.nodeHost.release(loaded.generation)
+            : await nodeCandidate.dispose();
+          for (const warning of warnings) notify(runtime.ctx, warning.message);
+        },
+      };
+    },
+  };
+
+
+  return publications;
+}

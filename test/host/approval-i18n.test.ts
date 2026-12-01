@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveApprovalLanguage } from "#approve-core/host/approval-i18n";
+import { resolveApprovalLanguage } from "../../src/host/approval-i18n";
 
 afterEach(() => vi.unstubAllEnvs());
 

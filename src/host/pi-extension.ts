@@ -1,4 +1,4 @@
-import type { ToolElevationRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../elevation";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
 ﻿/**
  * Pi host integration (specs/host-integration.md §5, §6, §7, §9).
@@ -23,8 +23,8 @@ import type {
   ToolCallEvent,
   ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
-import { formatPiSandboxError } from "../../error-format";
-import { sentenceFor } from "../reasons";
+import { formatPiSandboxError } from "../error-format";
+import { sentenceFor } from "#approve-core/reasons";
 import type {
   CallReason,
   StepCapture,
@@ -58,7 +58,7 @@ import { createStepPreparation } from "./step-preparation";
 import {
   type StepOutcome,
   type StepBlockedReason,
-} from "../step-runner";
+} from "#approve-core/step-runner";
 import { effectiveMode } from "./session-state";
 import type {
   HostSession,

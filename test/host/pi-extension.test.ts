@@ -33,13 +33,13 @@ import {
   type RunChainPort,
   type SandboxPort,
   type SessionPathApprovalRequest,
-} from "#approve-core/host/pi-extension";
-import { orderPublishedNodes } from "#approve-core/host/step-preparation";
+} from "../../src/host/pi-extension";
+import { orderPublishedNodes } from "../../src/host/step-preparation";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { BashProgramProvider } from "#approve-core/nodes/analysis";
 import { createRuleEvaluator } from "#approve-core/policy/rule";
 import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
-import type { AnalysisStepInput } from "#approve-core/host/extension-ports";
+import type { AnalysisStepInput } from "../../src/host/extension-ports";
 import type {
   CaptureStepResult,
   EffectiveNodeConfiguration,
@@ -51,7 +51,7 @@ import type {
 } from "#approve-core/contracts";
 import type { NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-core/runtime";
 import { createApprovalNodeHost } from "#approve-core/node-loader/manager";
-import type { ApprovalNodeLoadPlan } from "../../../src/sdk";
+import type { ApprovalNodeLoadPlan } from "../../src/sdk";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,

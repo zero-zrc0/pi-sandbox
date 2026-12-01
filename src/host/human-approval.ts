@@ -16,7 +16,7 @@ import {
 import { createPermissionRequestId } from "./permission-request-id";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
-import { shellTargetReview } from "../shell-target-review";
+import { shellTargetReview } from "#approve-core/shell-target-review";
 import { buildEditDiff, fallbackPreview, type DiffLine } from "./write-diff";
 
 const CANCEL_OPTION = "Cancel - do not approve";

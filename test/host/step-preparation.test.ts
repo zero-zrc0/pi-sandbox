@@ -13,14 +13,14 @@ import type { ReviewCaptureResult } from "#approve-core/context";
 import type { ReviewerMode } from "#approve-core/context/types";
 import type { SessionReviewPort } from "#approve-core/runtime";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import type { PermissionPublication } from "#approve-core/host/session-state";
-import type { AnalysisPort, AnalysisStepInput } from "#approve-core/host/pi-extension";
-import { createStepPreparation, type StepPreparationInput } from "#approve-core/host/step-preparation";
+import type { PermissionPublication } from "../../src/host/session-state";
+import type { AnalysisPort, AnalysisStepInput } from "../../src/host/pi-extension";
+import { createStepPreparation, type StepPreparationInput } from "../../src/host/step-preparation";
 import type { BashProgramProvider, PowerShellProgramProvider } from "#approve-core/nodes/analysis";
 import type { PowerShellParseResult } from "#approve-core/utils/access-intent/powershell/parser";
 import { createRuleEvaluator } from "#approve-core/policy/rule";
 import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
-import { jsonDigest } from "../../../src/json";
+import { jsonDigest } from "../../src/json";
 
 const STEP_CWD = "/workspace/project";
 const SESSION_ID = "session-1";

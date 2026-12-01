@@ -4,7 +4,7 @@ import type { ReviewCaptureResult, ReviewToolEvent } from "#approve-core/context
 import type { SessionReviewPort } from "#approve-core/runtime";
 import { reviewDigest } from "#approve-core/context/types";
 import type { ChainEffectiveBaseline } from "#approve-core/chain/facts";
-import type { ToolElevationRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../elevation";
 import { createPermissionRequestId } from "./permission-request-id";
 import type { HumanPromptTarget } from "./human-approval";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";

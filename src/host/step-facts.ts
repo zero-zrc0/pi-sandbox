@@ -1,4 +1,4 @@
-import type { ToolElevationRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../elevation";
 /**
  * Step facts capture (specs/host-integration.md §3).
  *

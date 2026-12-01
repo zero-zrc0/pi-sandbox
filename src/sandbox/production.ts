@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import type { ApprovalChainConfigSnapshot } from "../config/owner";
-import { getActiveAgentName } from "../approve-core/host/active-agent";
+import { getActiveAgentName } from "../host/active-agent";
 import { sentenceFor, type ReasonCode } from "../approve-core/reasons";
 import { captureToolInvocationSeed, finalizeToolInvocation, type ToolInvocationFacts } from "../invocation";
 import { jsonDigest, type JsonObject } from "../json";
@@ -39,8 +39,8 @@ import { collectSensitivePaths } from "./sensitive-paths";
 import { linuxRuntimeFilesystem, macOSRuntimeFilesystem, windowsRuntimeFilesystem } from "./runtime-filesystem";
 import type { ToolElevation } from "../elevation";
 import type { ChainEffectiveBaseline, EffectiveBaselineRestriction } from "#approve-core/chain/facts";
-import type { SandboxReviewInput } from "../approve-core/host/call-review";
-import type { SandboxBypassReviewInput } from "../approve-core/host/sandbox-bypass-review";
+import type { SandboxReviewInput } from "../host/call-review";
+import type { SandboxBypassReviewInput } from "../host/sandbox-bypass-review";
 import type { PreparedToolElevation } from "./bypass";
 import {
   createHostSandboxToolDefinition,

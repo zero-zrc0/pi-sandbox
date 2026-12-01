@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { reviewerThinking } from "../../../src/approve-core/host/reviewer-thinking";
+import { reviewerThinking } from "../../src/host/reviewer-thinking";
 
 describe("reviewer thinking", () => {
   it("turns thinking off when the model supports it", () => {

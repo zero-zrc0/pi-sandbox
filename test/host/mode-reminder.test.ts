@@ -13,7 +13,7 @@ import {
   MODE_REMINDER_MESSAGE_TYPE,
   createModeReminder,
   type ModeReminderApi,
-} from "#approve-core/host/mode-reminder";
+} from "../../src/host/mode-reminder";
 import type { ReviewerMode } from "#approve-core/context/types";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 

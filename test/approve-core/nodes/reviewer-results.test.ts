@@ -27,7 +27,7 @@ import { createDecisionApproverNode } from "#approve-core/nodes/decision-approve
 import type { DecisionClassifierProfile } from "#approve-core/nodes/decision-approver/model";
 import type { DecisionNodeEvent } from "#approve-core/nodes/decision-approver/types";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver/node";
-import { assembleModelNodes } from "#approve-core/host/model-nodes";
+import { assembleModelNodes } from "../../../src/host/model-nodes";
 import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 import type { LlmReviewerProfile } from "#approve-core/nodes/llm-approver/types";
 import type { StepContext } from "#approve-core/runtime";

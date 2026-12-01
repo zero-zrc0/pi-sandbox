@@ -38,7 +38,7 @@ import {
   type ModelNodeAssembly,
   type ModelNodeEvent,
   type ProjectRulesPort,
-} from "#approve-core/host/model-nodes";
+} from "../../src/host/model-nodes";
 import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 
 // ---------------------------------------------------------------------------

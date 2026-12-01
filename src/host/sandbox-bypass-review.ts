@@ -1,8 +1,8 @@
 import type { ExtensionToolContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { ShellTargetReview } from "#approve-core/context/types";
-import { jsonDigest } from "../../json";
-import { sentenceFor, type Reason } from "../reasons";
-import type { ToolElevation } from "../../elevation";
+import { jsonDigest } from "../json";
+import { sentenceFor, type Reason } from "#approve-core/reasons";
+import type { ToolElevation } from "../elevation";
 import type { CallReviewOptions, ReviewAnswer } from "./call-review";
 import type { HostSession } from "./session-state";
 import { resolveHostPathIdentity } from "#sandbox/path";

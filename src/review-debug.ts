@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "nod
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { homedir } from "node:os";
-import type { AuditEvent, AuditSinkPort } from "#approve-core/host/pi-extension";
+import type { AuditEvent, AuditSinkPort } from "./host/extension-ports";
 import type { Reason } from "#approve-core/contracts";
 import { BUILTIN_REVIEW_DEBUG_NODE } from "#approve-core/node-ids";
 

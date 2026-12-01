@@ -20,7 +20,7 @@ import {
   createStepFacts,
   type StepFactsCapturePort,
   type StepFactsEvent,
-} from "#approve-core/host/step-facts";
+} from "../../src/host/step-facts";
 
 // ---------------------------------------------------------------------------
 // Fixtures

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   createPermissionRequestId,
   isPermissionRequestId,
-} from "#approve-core/host/permission-request-id";
+} from "../../src/host/permission-request-id";
 
 describe("createPermissionRequestId", () => {
   it("builds perm-<uuid> from the injected source", () => {
