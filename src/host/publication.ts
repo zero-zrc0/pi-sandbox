@@ -18,7 +18,7 @@ import type {
   PublicationFactoryInput,
   PublicationFactoryPort,
 } from "./extension-ports";
-import type { PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
+import type { PreparedApprovalNodePublication } from "#approve-core/index";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
 import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver";
 import { isReviewDebugEnabled } from "../review-debug";

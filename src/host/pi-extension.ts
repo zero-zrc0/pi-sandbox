@@ -55,10 +55,7 @@ export { PATH_SESSION_TOOLS } from "./session-commands";
 export { humanPromptFacts } from "./human-approval";
 import { createStepFacts } from "./step-facts";
 import { createStepPreparation } from "./step-preparation";
-import {
-  type StepOutcome,
-  type StepBlockedReason,
-} from "#approve-core/step-runner";
+import type { StepBlockedReason, StepOutcome } from "#approve-core/index";
 import { effectiveMode } from "./session-state";
 import type {
   HostSession,

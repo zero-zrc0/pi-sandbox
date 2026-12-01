@@ -7,8 +7,7 @@
  * parses its calls twice and never mixes two directories.
  */
 import type { StepCapture } from "#approve-core/contracts";
-import { analyzeStep } from "#approve-core/nodes/analysis";
-import type { AnalysisCache } from "#approve-core/analysis-cache";
+import { analyzeStep, type AnalysisCache } from "#approve-core/index";
 import type { AnalysisPort, AnalysisStepInput } from "./extension-ports";
 import type { SessionRuntime } from "./session-runtime";
 

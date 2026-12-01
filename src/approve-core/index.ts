@@ -7,6 +7,11 @@
  */
 export { createAnalysisCache } from "./analysis-cache";
 export { captureStep } from "./contracts";
+export { analyzeStep } from "./nodes/analysis";
+export { shellTargetReview } from "./shell-target-review";
+export {
+  createApprovalNodeHost,
+} from "./node-loader/manager";
 export { runStepChain } from "./runtime";
 export { STEP_RUNNER_LIMITS, createStepRunner } from "./step-runner";
 export type {
@@ -17,6 +22,11 @@ export type {
   StepAnalysis,
 } from "./analysis-cache";
 export type { StepCapture, UnitPreparation } from "./contracts";
+export type {
+  ApprovalNodeHost,
+  ApprovalNodePublication,
+  PreparedApprovalNodePublication,
+} from "./node-loader/manager";
 export type {
   HumanApprover,
   NodeBinding,

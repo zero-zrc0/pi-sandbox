@@ -5,7 +5,7 @@ import type {
   SessionEntry,
   SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import type { StepAnalysis } from "#approve-core/analysis-cache";
+import type { StepAnalysis } from "#approve-core/index";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type {
   CaptureStepResult,
