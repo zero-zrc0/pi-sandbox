@@ -835,6 +835,54 @@ describe("project execution filesystem ceiling", () => {
 /* ------------------------------------------------------------------------- */
 
 describe("execution network", () => {
+  it("keeps global and project invalid filesystem and network issues in source order", () => {
+    const harness = createHarness();
+    harness.writeGlobal({
+      execution: {
+        filesystem: { read: [{ path: "${unknown}/global", granularity: "directory" }], write: [] },
+        network: { mode: "allowlist", allow: [{ host: "bad host" }] },
+      },
+    });
+    harness.writeProject({
+      execution: {
+        filesystem: { read: [{ path: "${unknown}/project", granularity: "directory" }], write: [] },
+        network: { mode: "allowlist", allow: [{ host: "bad host" }] },
+      },
+    });
+
+    const snapshot = ownerFor(harness).snapshot();
+
+    expect(snapshot.issues.map(({ code, file, path, message }) => ({ code, file, path, message }))).toEqual([
+      {
+        code: "execution",
+        file: harness.paths.globalConfigFile,
+        path: "execution.filesystem",
+        message: "The global filesystem permissions contain an invalid host path; the filesystem grants are disabled.",
+      },
+      {
+        code: "network",
+        file: harness.paths.globalConfigFile,
+        path: "execution.network",
+        message: "The global execution network declares a host that is not valid; network access is disabled.",
+      },
+      {
+        code: "network",
+        file: harness.paths.projectConfigFile,
+        path: "execution.network",
+        message: "The project execution network declares a host that is not valid; network access is disabled.",
+      },
+      {
+        code: "execution",
+        file: harness.paths.projectConfigFile,
+        path: "execution.filesystem",
+        message: "The project filesystem permissions contain an invalid host path; the filesystem grants are disabled.",
+      },
+    ]);
+    expect(snapshot.config.execution.network).toEqual({ mode: "none" });
+    expect(snapshot.config.execution.filesystem).toEqual({ read: [], write: [] });
+    expect(snapshot.source).toBe("global");
+  });
+
   it("adopts a declared global network after host normalization", () => {
     const harness = createHarness();
     harness.writeGlobal({

@@ -19,7 +19,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { domainToASCII } from "node:url";
 import {
   describeEffectiveNodes as composeEffectiveNodes,
   type EffectiveNodeConfiguration,
@@ -35,7 +34,16 @@ import {
   type ConfigMessage,
 } from "#config/config-loader";
 import type { ConfigPaths } from "#config/config-paths";
-import { DEFAULT_NETWORK_PORTS } from "#config/execution-source-schema";
+import {
+  isFilesystemSubset,
+  isNetworkSubset,
+  normalizeDenyPaths,
+  normalizeExecutionFilesystem,
+  normalizeExecutionHost,
+  normalizeNetworkScope,
+  resolveExecutionGrantPath,
+} from "#config/execution-policy";
+import type { ShellPathVariables } from "#config/execution-policy";
 import type {
   ExecutionFilesystemPermissions,
   NetworkScope,
@@ -50,6 +58,9 @@ import {
   type ApprovalNodeDeclaration,
   type PermissionModeName,
 } from "#config/schema";
+
+export { normalizeExecutionHost, resolveExecutionGrantPath };
+export type { ShellPathVariables };
 
 /* ------------------------------------------------------------------------- */
 /* Public contracts                                                           */
@@ -103,11 +114,6 @@ export interface ApprovalChainConfigOwnerOptions {
   readonly tempName?: () => string;
   /** Clock port reserved for callers that need time-dependent decisions. */
   readonly now?: () => number;
-}
-
-export interface ShellPathVariables {
-  readonly workspace: string;
-  readonly tempDir: string;
 }
 
 export type ConfigSaveFailureCode = "not-writable" | "invalid-config" | "write-failed";
@@ -222,10 +228,6 @@ function stableDigest(value: unknown): string {
   return createHash("sha256").update(stableSerialize(value)).digest("hex");
 }
 
-function asciiLower(value: string): string {
-  return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
-}
-
 function errorDetail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -244,262 +246,6 @@ function defaultApprovalChainConfig(): ApprovalChainConfig {
   const parsed = parseApprovalChainConfig({});
   if (!parsed.ok) throw new Error("The approval-chain schema defaults are not parseable");
   return parsed.config;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Platform path normalization (exported pure functions)                      */
-/* ------------------------------------------------------------------------- */
-
-function isWindowsPlatform(platform: string): boolean {
-  return platform === "win32";
-}
-
-interface SplitAbsolutePath {
-  readonly kind: "posix" | "drive" | "unc";
-  /** Fixed root segments: `[]` for POSIX, `["C:"]` for a drive, `[server, share]` for UNC. */
-  readonly root: readonly string[];
-  readonly segments: readonly string[];
-}
-
-function splitSeparators(value: string): string[] {
-  return value.split(/[\\/]/u);
-}
-
-function splitAbsolutePath(value: string, windows: boolean): SplitAbsolutePath | undefined {
-  if (!windows) {
-    if (!value.startsWith("/")) return undefined;
-    return { kind: "posix", root: [], segments: splitSeparators(value.slice(1)) };
-  }
-  const drive = /^([A-Za-z]):[\\/]/u.exec(value);
-  if (drive !== null) {
-    return {
-      kind: "drive",
-      root: [`${drive[1]!.toUpperCase()}:`],
-      segments: splitSeparators(value.slice(drive[0].length)),
-    };
-  }
-  const unc = /^[\\/]{2}/u.exec(value);
-  if (unc !== null) {
-    const parts = splitSeparators(value.slice(2)).filter((part) => part.length > 0);
-    if (parts.length < 2) return { kind: "unc", root: [], segments: [] };
-    return { kind: "unc", root: [parts[0]!, parts[1]!], segments: parts.slice(2) };
-  }
-  return undefined;
-}
-
-/**
- * Resolve one declared execution grant to a host path.
- *
- * A relative grant is resolved against `baseDir`; a POSIX absolute path, a
- * Windows drive path or a Windows UNC path is taken as-is. Dot segments are
- * folded and `..` stops at the root instead of escaping it. The separator style
- * follows the injected platform, never the host `process.platform`.
- *
- * Returns `undefined` for an empty, whitespace-only or NUL-containing grant.
- */
-export function resolveExecutionGrantPath(
-  baseDir: string,
-  grantPath: string,
-  platform: NodeJS.Platform | "posix" | "win32" | string = "posix",
-): string | undefined {
-  if (grantPath.length === 0 || grantPath.trim().length === 0) return undefined;
-  if (grantPath.includes("\u0000")) return undefined;
-  const windows = isWindowsPlatform(platform);
-  const grantAbsolute = splitAbsolutePath(grantPath, windows);
-
-  let rootKind: "posix" | "drive" | "unc";
-  let root: readonly string[];
-  let segments: readonly string[];
-  if (grantAbsolute !== undefined) {
-    rootKind = grantAbsolute.kind;
-    root = grantAbsolute.root;
-    segments = grantAbsolute.segments;
-  } else {
-    const baseAbsolute = splitAbsolutePath(baseDir, windows);
-    if (baseAbsolute === undefined) {
-      rootKind = windows ? "drive" : "posix";
-      root = [];
-      segments = [...splitSeparators(baseDir).filter((part) => part.length > 0), ...splitSeparators(grantPath)];
-    } else {
-      rootKind = baseAbsolute.kind;
-      root = baseAbsolute.root;
-      segments = [...baseAbsolute.segments, ...splitSeparators(grantPath)];
-    }
-  }
-
-  // `rootSegments` is the floor a `..` cannot pop past.
-  const rootSegments = root.length;
-  const folded: string[] = [...root];
-  for (const segment of segments) {
-    if (segment.length === 0 || segment === ".") continue;
-    if (segment === "..") {
-      if (folded.length > rootSegments) folded.pop();
-      continue;
-    }
-    folded.push(segment);
-  }
-  const rest = folded.slice(rootSegments);
-  if (rootKind === "posix") {
-    return `/${rest.join("/")}`;
-  }
-  if (rootKind === "drive") {
-    const drive = folded[0] ?? "C:";
-    return rest.length === 0 ? `${drive}\\` : `${drive}\\${rest.join("\\")}`;
-  }
-  // UNC: the server and share are the root and can never be popped.
-  const server = folded[0];
-  const share = folded[1];
-  if (server === undefined || share === undefined) return undefined;
-  return rest.length === 0 ? `\\\\${server}\\${share}` : `\\\\${server}\\${share}\\${rest.join("\\")}`;
-}
-
-const FORBIDDEN_HOST_CHARACTERS = /[*/:@]/u;
-const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u;
-
-function stripTrailingDots(value: string): string {
-  let end = value.length;
-  while (end > 0 && value.charCodeAt(end - 1) === 0x2e) end -= 1;
-  return value.slice(0, end);
-}
-
-/**
- * Normalize one network host to its ASCII lower-case form.
- *
- * Whitespace and the characters `*`, `/`, `:`, `@` are rejected before the
- * IDNA conversion, trailing dots are dropped, and every resulting label must be
- * 1-63 characters of `[a-z0-9-]` starting and ending alphanumeric. IPv4
- * literals pass, IPv6 literals are rejected by the `:` rule.
- */
-export function normalizeExecutionHost(host: string): string | undefined {
-  if (typeof host !== "string") return undefined;
-  if (/\s/u.test(host) || FORBIDDEN_HOST_CHARACTERS.test(host)) return undefined;
-  const trimmed = stripTrailingDots(host);
-  if (trimmed.length === 0) return undefined;
-  const ascii = stripTrailingDots(domainToASCII(trimmed)).toLowerCase();
-  if (ascii.length === 0 || ascii.length > 253) return undefined;
-  for (const label of ascii.split(".")) {
-    if (label.length === 0 || label.length > 63) return undefined;
-    if (!HOST_LABEL.test(label)) return undefined;
-  }
-  return ascii;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Execution normalization                                                    */
-/* ------------------------------------------------------------------------- */
-
-function normalizeNetworkScope(scope: NetworkScope): NetworkScope | undefined {
-  if (scope.mode !== "allowlist") return deepFreeze({ mode: scope.mode });
-  const allow: { host: string; port?: number | "any" }[] = [];
-  for (const destination of scope.allow) {
-    const host = normalizeExecutionHost(destination.host);
-    if (host === undefined) return undefined;
-    if (destination.port === undefined) {
-      for (const port of DEFAULT_NETWORK_PORTS) allow.push({ host, port });
-    } else {
-      allow.push({ host, port: destination.port });
-    }
-  }
-  return deepFreeze({ mode: "allowlist" as const, allow: deepFreeze(allow) });
-}
-
-function normalizeFilesystemGrants(
-  grants: readonly { readonly path: string; readonly granularity: "file" | "directory" }[],
-  baseDir: string,
-  platform: string,
-): { path: string; granularity: "file" | "directory" }[] | undefined {
-  const normalized: { path: string; granularity: "file" | "directory" }[] = [];
-  for (const grant of grants) {
-    const path = resolveExecutionGrantPath(baseDir, grant.path, platform);
-    if (path === undefined) return undefined;
-    normalized.push({ path, granularity: grant.granularity });
-  }
-  return normalized;
-}
-
-function normalizeDenyPaths(paths: readonly string[] | undefined, baseDir: string, platform: string): string[] | undefined {
-  return paths?.map(path => path.startsWith("~") ? path : resolveExecutionGrantPath(baseDir, path, platform) ?? path);
-}
-
-function normalizeExecutionFilesystem(
-  permissions: ExecutionFilesystemPermissions,
-  baseDir: string,
-  platform: string,
-  variables: ShellPathVariables | undefined,
-): ExecutionFilesystemPermissions | undefined {
-  const expand = (grant: ExecutionFilesystemPermissions["read"][number]) => {
-    let unresolved = false;
-    const path = grant.path.replace(/\$\{([^}]+)\}/gu, (placeholder, name: string) => {
-      const value = name === "workspace" ? variables?.workspace
-        : name === "tempDir" ? variables?.tempDir
-          : undefined;
-      if (value === undefined || value.trim().length === 0) {
-        unresolved = true;
-        return placeholder;
-      }
-      return value;
-    });
-    if (unresolved || path.includes("${")) return undefined;
-    return { path, granularity: grant.granularity };
-  };
-  const expandGrants = (grants: ExecutionFilesystemPermissions["read"]) => {
-    const expanded = grants.map(expand);
-    return expanded.some((grant) => grant === undefined)
-      ? undefined
-      : expanded.filter((grant): grant is NonNullable<typeof grant> => grant !== undefined);
-  };
-  const readGrants = expandGrants(permissions.read);
-  const writeGrants = expandGrants(permissions.write);
-  if (readGrants === undefined || writeGrants === undefined) return undefined;
-  const read = normalizeFilesystemGrants(readGrants, baseDir, platform);
-  const write = normalizeFilesystemGrants(writeGrants, baseDir, platform);
-  if (read === undefined || write === undefined) return undefined;
-  return deepFreeze({ read, write });
-}
-
-/* ------------------------------------------------------------------------- */
-/* Execution ceiling checks                                                   */
-/* ------------------------------------------------------------------------- */
-
-function pathsEqual(left: string, right: string, windows: boolean): boolean {
-  return windows ? asciiLower(left) === asciiLower(right) : left === right;
-}
-
-function isPathAtOrInside(child: string, parent: string, windows: boolean): boolean {
-  if (pathsEqual(child, parent, windows)) return true;
-  const separator = windows ? "\\" : "/";
-  const prefix = parent.endsWith(separator) ? parent : `${parent}${separator}`;
-  return windows
-    ? asciiLower(child).startsWith(asciiLower(prefix))
-    : child.startsWith(prefix);
-}
-
-function isFilesystemSubset(
-  project: ExecutionFilesystemPermissions,
-  ceiling: ExecutionFilesystemPermissions,
-  windows: boolean,
-): boolean {
-  for (const direction of ["read", "write"] as const) {
-    for (const grant of project[direction]) {
-      const covered = ceiling[direction].some((limit) =>
-        limit.granularity === "directory"
-          ? isPathAtOrInside(grant.path, limit.path, windows)
-          : grant.granularity === "file" && pathsEqual(grant.path, limit.path, windows));
-      if (!covered) return false;
-    }
-  }
-  return true;
-}
-
-function isNetworkSubset(project: NetworkScope, ceiling: NetworkScope): boolean {
-  if (project.mode === "none") return true;
-  if (ceiling.mode === "all") return true;
-  if (ceiling.mode === "none") return false;
-  if (project.mode !== "allowlist") return false;
-  return project.allow.every((destination) =>
-    ceiling.allow.some((limit) =>
-      limit.host === destination.host
-      && (limit.port === "any" || limit.port === destination.port)));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -641,7 +387,6 @@ export function createApprovalChainConfigOwner(
 ): ApprovalChainConfigOwner {
   const readFile = options.readFile ?? createConfigFileReader();
   const platform = normalizeSandboxPlatform(options.platform);
-  const windows = isWindowsPlatform(platform);
   const tempName = options.tempName ?? (() => `.config.${randomBytes(8).toString("hex")}.tmp`);
   const paths = options.paths;
   const cwd = options.cwd;
@@ -1094,7 +839,7 @@ export function createApprovalChainConfigOwner(
           "execution.filesystem",
           "The project filesystem permissions have no global filesystem ceiling; the filesystem grants are disabled.",
         ));
-      } else if (!isFilesystemSubset(projectFilesystem, globalFilesystem, windows)) {
+      } else if (!isFilesystemSubset(projectFilesystem, globalFilesystem, platform)) {
         effectiveFilesystem = NONE_FILESYSTEM;
         messages.push(displayMessage(
           "execution",
