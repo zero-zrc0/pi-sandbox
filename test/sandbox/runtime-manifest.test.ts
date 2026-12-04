@@ -28,6 +28,19 @@ function manifest(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function windowsManualManifest(files: readonly unknown[] = [
+  { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: hash, executable: true },
+  { role: "mxcManifest", path: "mxc-runtime.json", sha256: hash, executable: false },
+]) {
+  return manifest({
+    platform: "win32",
+    arch: "x64",
+    backendId: "windows-mxc",
+    components: undefined,
+    files,
+  });
+}
+
 describe("parseRuntimeManifest", () => {
   it("accepts a user-trusted manual runtime absent from the automatic release catalog", () => {
     expect(parseRuntimeManifest(manifest())).toMatchObject({
@@ -36,6 +49,22 @@ describe("parseRuntimeManifest", () => {
       arch: "arm64",
       protocolVersion: 3,
     });
+  });
+
+  it("accepts the Windows manual manifest without a catalog-only runtime file", () => {
+    const parsed = parseRuntimeManifest(windowsManualManifest());
+
+    expect(parsed.files).toEqual([
+      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: hash, executable: true },
+      { role: "mxcManifest", path: "mxc-runtime.json", sha256: hash, executable: false },
+    ]);
+    expect(parsed.components).toBeUndefined();
+  });
+
+  it("rejects a Darwin platform before inspecting the manifest files", () => {
+    const unsupported = manifest({ platform: "darwin", files: "invalid" });
+
+    expect(() => parseRuntimeManifest(unsupported)).toThrow("runtime platform is unsupported");
   });
 
   it("rejects missing files, path traversal, and a mismatched backend", () => {
@@ -50,5 +79,15 @@ describe("parseRuntimeManifest", () => {
     ];
 
     for (const item of invalid) expect(() => parseRuntimeManifest(item)).toThrow();
+  });
+
+  it("reports an empty file hash before a fixed-layout mismatch in a Windows manual manifest", () => {
+    const invalid = windowsManualManifest([
+      { role: "windowsExecutable", path: "../pi-sandbox-windows-mxc.exe", sha256: "", executable: true },
+      { role: "mxcManifest", path: "mxc-runtime.json", sha256: hash, executable: false },
+    ]);
+
+    expect(() => parseRuntimeManifest(invalid))
+      .toThrow("runtime file 0 sha256 must be a non-empty string");
   });
 });

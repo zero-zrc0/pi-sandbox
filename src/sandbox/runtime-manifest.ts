@@ -1,5 +1,6 @@
 import type { RuntimeCandidate } from "./runtime-selection";
 import type { RuntimeFileEntry, RuntimeFileRole } from "./runtime-catalog";
+import { RUNTIME_PLATFORM_LAYOUTS } from "./runtime-layout";
 
 export interface RuntimeManifest extends RuntimeCandidate {
   readonly schemaVersion: 1;
@@ -13,19 +14,6 @@ export interface RuntimeManifest extends RuntimeCandidate {
 
 const HASH = /^[0-9a-f]{64}$/u;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
-const REQUIRED_FILES: Readonly<Record<string, Readonly<Partial<Record<RuntimeFileRole, { path: string; executable: boolean }>>>>> = {
-  win32: {
-    windowsExecutable: { path: "pi-sandbox-windows-mxc.exe", executable: true },
-    mxcManifest: { path: "mxc-runtime.json", executable: false },
-  },
-  linux: {
-    linuxLauncher: { path: "linux-sandbox", executable: true },
-    egressBridge: { path: "linux-egress-bridge", executable: true },
-    bubblewrap: { path: "bwrap", executable: true },
-    bubblewrapLicense: { path: "bwrap.LICENSE", executable: false },
-  },
-};
-
 function object(value: unknown, label: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
   return value as Record<string, unknown>;
@@ -67,7 +55,8 @@ export function parseRuntimeManifest(value: unknown): RuntimeManifest {
   if (input.platform !== "win32" && input.platform !== "linux") throw new Error("runtime platform is unsupported");
   if (input.arch !== "x64" && input.arch !== "arm64") throw new Error("runtime architecture is unsupported");
   const targetPlatform = input.platform;
-  const expectedFiles = REQUIRED_FILES[targetPlatform]!;
+  const platformLayout = RUNTIME_PLATFORM_LAYOUTS[targetPlatform];
+  const expectedFiles = platformLayout.payload;
   if (!Array.isArray(input.files)) throw new Error("runtime manifest files must be an array");
   const files = input.files.map((value, index): RuntimeFileEntry => {
     const file = object(value, `runtime file ${index}`);
@@ -85,8 +74,7 @@ export function parseRuntimeManifest(value: unknown): RuntimeManifest {
     throw new Error(`runtime manifest files are incomplete for ${targetPlatform}`);
   }
   const backendId = nonEmptyString(input.backendId, "runtime backendId");
-  if ((targetPlatform === "linux" && backendId !== "linux-bwrap-landlock-seccomp") ||
-      (targetPlatform === "win32" && backendId !== "windows-mxc")) {
+  if (backendId !== platformLayout.backendId) {
     throw new Error("runtime backend does not match its platform");
   }
   let components: RuntimeManifest["components"];

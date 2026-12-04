@@ -1,20 +1,11 @@
 import type { RuntimeCandidate } from "./runtime-selection";
-
-export type RuntimeFileRole =
-  | "runtimeManifest"
-  | "windowsExecutable"
-  | "mxcManifest"
-  | "linuxLauncher"
-  | "egressBridge"
-  | "bubblewrap"
-  | "bubblewrapLicense";
-
-export interface RuntimeFileEntry {
-  readonly role: RuntimeFileRole;
-  readonly path: string;
-  readonly sha256: string;
-  readonly executable: boolean;
-}
+import {
+  RUNTIME_CATALOG_LAYOUTS,
+  RUNTIME_PLATFORM_LAYOUTS,
+  type RuntimeFileEntry,
+  type RuntimeFileRole,
+} from "./runtime-layout";
+export type { RuntimeFileEntry, RuntimeFileRole } from "./runtime-layout";
 
 export interface RuntimeResourceEntry extends RuntimeCandidate {
   readonly backendId: string;
@@ -33,21 +24,6 @@ export interface RuntimeCatalog {
 const HASH = /^[0-9a-f]{64}$/u;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
-const EXPECTED_FILES: Readonly<Record<string, Readonly<Partial<Record<RuntimeFileRole, { path: string; executable: boolean }>>>>> = {
-  win32: {
-    runtimeManifest: { path: "runtime.json", executable: false },
-    windowsExecutable: { path: "pi-sandbox-windows-mxc.exe", executable: true },
-    mxcManifest: { path: "mxc-runtime.json", executable: false },
-  },
-  linux: {
-    runtimeManifest: { path: "runtime.json", executable: false },
-    linuxLauncher: { path: "linux-sandbox", executable: true },
-    egressBridge: { path: "linux-egress-bridge", executable: true },
-    bubblewrap: { path: "bwrap", executable: true },
-    bubblewrapLicense: { path: "bwrap.LICENSE", executable: false },
-  },
-};
-
 function object(value: unknown, label: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} must be an object`);
@@ -120,7 +96,9 @@ export function trustedRuntimeRedirectUrl(value: unknown): string {
 
 function files(value: unknown, targetPlatform: string): readonly RuntimeFileEntry[] {
   if (!Array.isArray(value)) throw new Error("runtime files must be an array");
-  const expected = EXPECTED_FILES[targetPlatform];
+  const expected = targetPlatform === "win32" || targetPlatform === "linux"
+    ? RUNTIME_CATALOG_LAYOUTS[targetPlatform]
+    : undefined;
   if (!expected) throw new Error(`runtime files are unsupported for ${targetPlatform}`);
   const result = value.map((item, index): RuntimeFileEntry => {
     const entry = object(item, `runtime file ${index}`);
@@ -168,8 +146,10 @@ function resource(value: unknown, index: number): RuntimeResourceEntry {
   if (!HASH.test(archiveSha256)) throw new Error(`${label} archiveSha256 is invalid`);
   const runtimeFiles = files(entry.files, targetPlatform);
   const backendId = text(entry.backendId, `${label} backendId`);
-  if ((targetPlatform === "linux" && backendId !== "linux-bwrap-landlock-seccomp") ||
-      (targetPlatform === "win32" && backendId !== "windows-mxc")) {
+  const expectedBackendId = targetPlatform === "linux" || targetPlatform === "win32"
+    ? RUNTIME_PLATFORM_LAYOUTS[targetPlatform].backendId
+    : undefined;
+  if ((targetPlatform === "linux" || targetPlatform === "win32") && backendId !== expectedBackendId) {
     throw new Error(`${label} backendId does not match its platform`);
   }
   return {
