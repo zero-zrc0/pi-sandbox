@@ -759,9 +759,11 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
   /**
    * Re-verify one pending candidate against the final host decision (§10).
    *
-   * Only an allow call whose final unit verdicts are all allow, found under the
-   * same session/step/tool call, may reach the durable transaction. Expiry,
-   * the learning switch and the accepted identity are re-checked first.
+   * Only a call the host finally resolved to `allow`, found under the same
+   * session/step/tool call, may reach the durable transaction. Approval is
+   * call-level and a unit is analysis metadata, so the call decision alone
+   * decides the commit. Expiry, the learning switch and the accepted identity
+   * are re-checked first.
    */
   #validateFinalize(
     entry: PendingEntry,
@@ -786,11 +788,6 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
     ) as Partial<LearningFinalCall> | undefined;
     if (match === undefined) return "not-final-allow";
     if (match.decision !== "allow") return "not-final-allow";
-
-    const units = Array.isArray(match.units) ? match.units : [];
-    for (const unit of units) {
-      if (!isRecord(unit) || unit.decision !== "allow") return "not-final-allow";
-    }
 
     if (match.digest !== entry.call.digest) return "identity-mismatch";
     if (match.argumentsDigest !== entry.call.argumentsDigest) return "identity-mismatch";

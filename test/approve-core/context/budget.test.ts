@@ -602,6 +602,9 @@ describe("selectBudgetedEvidence", () => {
       arguments: { command: "echo" },
       argumentsDigest: "digest",
       digest: "digest",
+      decision: "ask" as const,
+      source: "builtin/policy",
+      history: [],
       units: [],
     };
     const request = (historyEvidence: readonly ApprovalEvidence[], historyOmitted: boolean) => ({
@@ -653,8 +656,10 @@ describe("selectBudgetedEvidence", () => {
       arguments: { path: "/session/tmp/output.txt", content: "x" },
       argumentsDigest: "digest",
       digest: "digest",
+      decision: "escalate" as const,
+      source: "builtin/policy",
+      history: [],
       units: [],
-      askFor: "escalate" as const,
     };
     const material = prepareDecisionMaterial({
       selection: { authorization: [], mode: "full" },
@@ -693,13 +698,12 @@ describe("selectBudgetedEvidence", () => {
       historyOmitted: false,
       calls: [{
         ...call,
-        pendingUnitIds: [],
         hostExecutionRequest,
         shellTargetReview: {
           targets: [{ requestedPath: "/tmp/output.txt", actualPath: "/session/tmp/output.txt", effect: "write" }],
           unknown: true,
         },
-      } as never],
+      }],
     });
     expect(llmMaterial).toContain("WARNING: ELEVATION host");
     expect(llmMaterial).toContain("Host runs once with host permissions outside the OS sandbox");
@@ -721,8 +725,10 @@ describe("selectBudgetedEvidence", () => {
         arguments: { path },
         argumentsDigest: "digest",
         digest: "digest",
+        decision: "escalate",
+        source: "builtin/policy",
+        history: [],
         units: [],
-        askFor: "escalate",
         hostExecutionRequest: { reason: "read the requested image", elevation: { tier: "host" } },
       },
       mode: "auto-review",

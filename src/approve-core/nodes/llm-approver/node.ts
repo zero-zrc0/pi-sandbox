@@ -1,10 +1,10 @@
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import {
   mapCallReview,
+  type CallReviewEntry,
   type CallState,
   type NodeResult,
   type Reason,
-  type UnitReview,
 } from "#approve-core/contracts";
 import { applyBuiltinReviewerResult } from "#approve-core/contracts/apply";
 import type { ChainNode, NodeHost, StepContext } from "#approve-core/runtime";
@@ -18,6 +18,7 @@ import {
   hasUnpairedToolResults,
   historySelectableEvidence,
   measureRequestTokenQuarters,
+  projectCallMaterial,
   selectBudgetedEvidence,
   selectBudgetedEvidenceByCost,
   type ChainCallMaterial,
@@ -72,42 +73,18 @@ export interface LlmApproverNode extends ChainNode {
   dispose(): void;
 }
 
+/**
+ * Project one pending call into the reviewer material. The shared projection
+ * copies the call-level state and the analysis units as facts; it never derives
+ * a per-unit decision or a pending-unit list.
+ */
 function callMaterial(call: CallState, step: StepContext): ChainCallMaterial {
-  const pendingUnitIds = call.units
-    .filter((unit) => unit.decision === "ask")
-    .map((unit) => unit.unitId);
   const targetReview = shellTargetReview({
     call,
     ...(step.bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: step.bashPrograms[call.toolCallId] }),
     ...(step.powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: step.powershellPrograms[call.toolCallId] }),
   });
-  return {
-    toolCallId: call.toolCallId,
-    ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
-    toolName: call.toolName,
-    arguments: call.arguments,
-    ...(call.hostExecutionRequest === undefined
-      ? {}
-      : { hostExecutionRequest: call.hostExecutionRequest }),
-    ...(targetReview === undefined ? {} : { shellTargetReview: targetReview }),
-    askFor: call.askFor ?? "allow",
-    argumentsDigest: call.argumentsDigest,
-    digest: call.digest,
-    units: call.units.map((unit) => ({
-      unitId: unit.unitId,
-      decision: unit.decision,
-      reason: unit.reason,
-      source: unit.source,
-      history: unit.history.map((record) => ({
-        revision: record.revision,
-        nodeId: record.nodeId,
-        priority: record.priority,
-        decision: record.decision,
-        reason: record.reason,
-      })),
-    })),
-    pendingUnitIds,
-  };
+  return projectCallMaterial(call, targetReview);
 }
 
 function reasonFor(item: LlmVerdictItem): Reason | undefined {
@@ -581,7 +558,7 @@ export function createLlmApproverNode(
     for (const item of items) {
       const call = scope.calls.find((candidate) => candidate.toolCallId === item.toolCallId);
       if (call === undefined) continue;
-      if (call.askFor === "escalate" || call.hostExecutionRequest !== undefined) continue;
+      if (call.decision === "escalate" || call.hostExecutionRequest !== undefined) continue;
       const attemptId = deps.learning.beginAttempt();
       let staged = 0;
       if (item.learning !== undefined) {
@@ -651,7 +628,7 @@ export function createLlmApproverNode(
       if (!parsed.ok) throw new Error(parsed.reason);
 
       const node = { id: scope.step.node.id, priority: scope.step.node.priority };
-      const reviews: UnitReview[] = [];
+      const reviews: CallReviewEntry[] = [];
       for (const item of parsed.items) {
         const call = scope.calls.find((candidate) => candidate.toolCallId === item.toolCallId);
         if (call === undefined) throw new Error("llm-unknown-item");

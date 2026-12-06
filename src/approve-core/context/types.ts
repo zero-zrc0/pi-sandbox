@@ -230,28 +230,38 @@ export interface AuthorizationEvidence {
 // ---------------------------------------------------------------------------
 
 export type ChainCallDecision = "allow" | "ask" | "deny" | "escalate";
-export type ChainAskTarget = "allow" | "escalate";
 
+/** One adopted decision of a call's history, as a reviewer sees it. */
 export interface ChainCallHistoryRecord {
   readonly revision: number;
   readonly nodeId: string;
   readonly priority: number | null;
-  readonly decision: ChainCallDecision;
-  readonly askFor?: ChainAskTarget;
+  readonly decision: ChainCallDecision | "unknown";
   readonly reason?: string | Reason;
-}
-
-export interface ChainCallUnit {
-  readonly unitId: string;
-  readonly decision: ChainCallDecision;
-  readonly reason?: string | Reason;
-  readonly source: string;
-  readonly history: readonly ChainCallHistoryRecord[];
 }
 
 /**
- * One pending original call as the reviewer request shows it. The reviewer only
- * ever approves the fixed `askFor` target of this exact call.
+ * One analysis unit of a call: the fragment description only. Units are
+ * analysis metadata and never carry a decision, a review or a history.
+ */
+export interface ChainCallUnit {
+  readonly unitId: string;
+  readonly reason?: string;
+}
+
+/** The one adopted review of a call, as a reviewer sees it. */
+export interface ChainCallReview {
+  readonly revision: number;
+  readonly nodeId: string;
+  readonly decision: "approve" | "deny";
+  readonly reason?: Reason;
+}
+
+/**
+ * One pending original call as the reviewer request shows it. The reviewer
+ * approves or denies this exact call; `decision` is the call's current rule
+ * decision (`ask` or `escalate` for a pending review) and `review` is absent
+ * until a reviewer resolves it.
  */
 export interface ChainCallMaterial {
   readonly toolCallId: string;
@@ -261,10 +271,13 @@ export interface ChainCallMaterial {
   readonly argumentsDigest: string;
   readonly hostExecutionRequest?: ToolElevationRequest;
   readonly shellTargetReview?: ShellTargetReview;
-  readonly askFor: ChainAskTarget;
+  readonly decision: ChainCallDecision | "unknown";
+  readonly source: string;
+  readonly reason?: string | Reason;
+  readonly history: readonly ChainCallHistoryRecord[];
+  readonly review?: ChainCallReview;
   readonly digest: string;
   readonly units: readonly ChainCallUnit[];
-  readonly pendingUnitIds: readonly string[];
 }
 
 export interface ShellTargetReview {
@@ -395,14 +408,14 @@ export interface LearningAcceptInput {
   readonly verdict: "allow" | "deny" | "ask";
 }
 
-/** One call of a final host decision; `decision`/`units` are the final verdicts. */
+/** One call of a final host decision; `decision` is the final verdict. */
 export interface LearningFinalCall extends LearningCallFacts {
   readonly decision: ChainCallDecision;
 }
 
 /**
  * Final host decision for one step. Pending candidates are committed only when
- * the call and every one of its units finally ended allow.
+ * the call itself finally ended allow; its units are analysis metadata.
  */
 export interface LearningFinalizeInput {
   readonly stepKey: string;
