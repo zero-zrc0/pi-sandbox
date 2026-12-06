@@ -6,7 +6,7 @@ import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { BashProgram } from "#approve-core/utils/access-intent/bash/program";
 import { createBashProgramProvider } from "#approve-core/nodes/analysis";
 import { deriveAccessFacts } from "#approve-core/nodes/mode";
-import { createDecisionNode } from "#approve-core/nodes/decision";
+import { createPolicyNode } from "#approve-core/nodes/policy";
 import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
 import { projectRuleFacts } from "#approve-core/chain/facts/rules";
 import type { NodeHost, StepContext } from "#approve-core/runtime";
@@ -134,7 +134,7 @@ describe("completion boundaries", () => {
       .toContainEqual(["/work/result.txt", "write"]);
     const bashPrograms = await collectStepBashFacts({ calls: [call], provider });
     const run = async (mode: "default" | "auto-review" | "read-only") => {
-      const node = createDecisionNode({
+      const node = createPolicyNode({
         mode,
         cwd: "/work/project",
         platform: "linux",
@@ -149,7 +149,7 @@ describe("completion boundaries", () => {
     };
     for (const mode of ["default", "auto-review"] as const) {
       const result = await run(mode);
-      expect(result.decisions).toContainEqual(expect.objectContaining({ decision: "ask", askFor: "escalate" }));
+      expect(result.decisions).toContainEqual(expect.objectContaining({ decision: "escalate" }));
     }
     const readOnly = await run("read-only");
     expect(readOnly.decisions).toContainEqual(expect.objectContaining({ decision: "deny" }));

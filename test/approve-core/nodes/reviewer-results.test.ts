@@ -23,18 +23,24 @@ import type {
   ReviewerSessionFacts,
 } from "#approve-core/context/types";
 import { reviewDigest } from "#approve-core/context/types";
-import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver/node";
+import {
+  CLASSIFIER_APPROVER_NODE_ID,
+  createClassifierApproverNode,
+} from "#approve-core/nodes/decision-approver/node";
 import type { DecisionClassifierProfile } from "#approve-core/nodes/decision-approver/model";
 import type { DecisionNodeEvent } from "#approve-core/nodes/decision-approver/types";
-import { createLlmApproverNode } from "#approve-core/nodes/llm-approver/node";
-import { assembleModelNodes } from "../../../src/host/model-nodes";
+import { LLM_APPROVER_NODE_ID, createLlmApproverNode } from "#approve-core/nodes/llm-approver/node";
 import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 import type { LlmReviewerProfile } from "#approve-core/nodes/llm-approver/types";
 import type { StepContext } from "#approve-core/runtime";
+import type { ToolElevationRequest } from "#approve-core/elevation";
 
 const CALL_ID = "review-call";
 const UNIT_ID = "review-unit";
 const OWNER = "review-owner";
+const POLICY = "builtin/policy";
+const LLM_APPROVER = LLM_APPROVER_NODE_ID;
+const CLASSIFIER_APPROVER = CLASSIFIER_APPROVER_NODE_ID;
 
 const view: ReviewView = {
   owner: OWNER,
@@ -57,6 +63,13 @@ const revisions: ReviewRevisions = {
 };
 
 const facts: ReviewerSessionFacts = { view, revisions, mode: "auto-review" };
+
+const HOST_ELEVATION: ToolElevationRequest = {
+  reason: "write outside the project",
+  elevation: { tier: "host" },
+  toolDescription: "Write the supplied file content.",
+  originalArguments: { path: "/tmp/report.txt", content: "data" },
+};
 
 function contextStore(): ReviewerContextStore {
   const selection: ContextSelection = {
@@ -84,8 +97,20 @@ function contextStore(): ReviewerContextStore {
   };
 }
 
-function pendingStep(nodeId: string): StepContext {
-  const args = { path: "report.txt", content: "data" };
+interface PendingStepOptions {
+  readonly toolCallId?: string;
+  readonly toolName?: string;
+  readonly arguments?: Record<string, unknown>;
+  readonly decision?: "ask" | "escalate";
+  /** Analysis units of the call; they never carry a decision of their own. */
+  readonly units?: readonly { readonly unitId: string; readonly reason: string }[];
+  readonly hostExecutionRequest?: ToolElevationRequest;
+}
+
+/** Capture one call, attach its units and write the call-level ask/escalate. */
+function pendingStep(nodeId: string, options: PendingStepOptions = {}): StepContext {
+  const toolCallId = options.toolCallId ?? CALL_ID;
+  const args = options.arguments ?? { path: "report.txt", content: "data" };
   const captured = captureStep({
     stepKey: "review-step",
     sessionId: view.sessionId,
@@ -93,28 +118,31 @@ function pendingStep(nodeId: string): StepContext {
     manifestRevision: 1,
     complete: true,
     directCalls: [{
-      toolCallId: CALL_ID,
-      toolName: "write",
+      toolCallId,
+      toolName: options.toolName ?? "write",
       arguments: args,
       argumentsDigest: reviewDigest(args),
+      ...(options.hostExecutionRequest === undefined
+        ? {}
+        : { hostExecutionRequest: options.hostExecutionRequest }),
     }],
   });
   if (!captured.ok) throw new Error(captured.reason);
-  const prepared = prepareStep(captured.capture, [{
-    toolCallId: CALL_ID,
-    unitId: UNIT_ID,
+  const units = options.units ?? [{ unitId: UNIT_ID, reason: "test-rule-ask" }];
+  const prepared = prepareStep(captured.capture, units.map((unit) => ({
+    toolCallId,
+    unitId: unit.unitId,
     actionDigest: captured.capture.directCalls[0]!.digest,
-    reason: "test-rule-ask",
-  }]);
+    reason: unit.reason,
+  })));
   if (!prepared.ok) throw new Error(prepared.reason);
   const asked = applyNodeResult(prepared.state, {
-    node: { id: "builtin/decision", priority: null },
+    node: { id: POLICY, priority: null },
     evaluatedRevision: prepared.state.revision,
     result: {
       decisions: [{
-        toolCallId: CALL_ID,
-        unitId: UNIT_ID,
-        decision: "ask",
+        toolCallId,
+        decision: options.decision ?? "ask",
         reason: { code: "RULE_DENIED", detail: "global write rule" },
       }],
     },
@@ -126,6 +154,57 @@ function pendingStep(nodeId: string): StepContext {
     node: { id: nodeId, position: "post", priority: null },
     signal: new AbortController().signal,
     deadlineAt: null,
+  };
+}
+
+/** One pending step with many unreviewed calls, for the batch-request test. */
+function bulkPendingStep(nodeId: string, count: number): { step: StepContext; digests: Map<string, string> } {
+  const directCalls = Array.from({ length: count }, (_, index) => {
+    const args = { path: `file-${index}`, content: "x" };
+    return {
+      toolCallId: `call-${index}`,
+      toolName: "write",
+      arguments: args,
+      argumentsDigest: reviewDigest(args),
+    };
+  });
+  const captured = captureStep({
+    stepKey: "large-review",
+    sessionId: view.sessionId,
+    sourceEntryId: "entry",
+    manifestRevision: 1,
+    complete: true,
+    directCalls,
+  });
+  if (!captured.ok) throw new Error(captured.reason);
+  const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((call) => ({
+    toolCallId: call.toolCallId,
+    unitId: `${call.toolCallId}-unit`,
+    actionDigest: call.digest,
+    reason: "pending",
+  })));
+  if (!prepared.ok) throw new Error(prepared.reason);
+  const asked = applyNodeResult(prepared.state, {
+    node: { id: POLICY, priority: null },
+    evaluatedRevision: prepared.state.revision,
+    result: {
+      decisions: captured.capture.directCalls.map((call) => ({
+        toolCallId: call.toolCallId,
+        decision: "ask" as const,
+        reason: { code: "RULE_DENIED" as const, detail: "batch rule" },
+      })),
+    },
+  });
+  if (!asked.ok) throw new Error(asked.reason);
+  return {
+    step: {
+      capture: captured.capture,
+      state: asked.state,
+      node: { id: nodeId, position: "post", priority: null },
+      signal: new AbortController().signal,
+      deadlineAt: null,
+    },
+    digests: new Map(captured.capture.directCalls.map((call) => [call.toolCallId, call.digest])),
   };
 }
 
@@ -182,7 +261,38 @@ function nodeHost() {
   return { log: () => undefined };
 }
 
-describe("Decision reviewer classifier failures", () => {
+function llmReply(results: readonly { toolCallId: string; actionDigest: string; verdict: string }[]): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text: JSON.stringify({ results }) }],
+    api: llmModel.api,
+    provider: llmModel.provider,
+    model: llmModel.id,
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: 1,
+  } as AssistantMessage;
+}
+
+function classifierReply(choice: "approve" | "deny" | "defer", confidence = 1): ClassifierResult {
+  return {
+    api: classifier.api,
+    provider: classifier.provider,
+    model: classifier.id,
+    answers: { verdict: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } },
+    stopReason: "stop",
+    timestamp: 1,
+  };
+}
+
+describe("classifier reviewer failures", () => {
   function failureResult(overrides: Partial<ClassifierResult> = {}): ClassifierResult {
     return {
       api: classifier.api,
@@ -195,8 +305,8 @@ describe("Decision reviewer classifier failures", () => {
     };
   }
 
-  function decisionNode(classify: () => Promise<ClassifierResult>) {
-    return createDecisionApproverNode({
+  function classifierNode(classify: () => Promise<ClassifierResult>) {
+    return createClassifierApproverNode({
       context: contextStore(),
       contextAcquisition: "decision",
       resolveSession: () => facts,
@@ -207,37 +317,37 @@ describe("Decision reviewer classifier failures", () => {
   }
 
   it("names the failure Pi reports on the classifier result", async () => {
-    const node = decisionNode(async () => failureResult({
+    const node = classifierNode(async () => failureResult({
       errorMessage: "Provider is not configured: opencode",
     }));
-    await expect(node.evaluate(pendingStep("builtin/decision-approver"), nodeHost()))
+    await expect(node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost()))
       .rejects.toThrow("classifier-call-failed: Provider is not configured: opencode");
     node.dispose();
   });
 
   it("names a classifier that throws instead of returning a result", async () => {
-    const node = decisionNode(async () => {
+    const node = classifierNode(async () => {
       throw new Error("classifier transport closed");
     });
-    await expect(node.evaluate(pendingStep("builtin/decision-approver"), nodeHost()))
+    await expect(node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost()))
       .rejects.toThrow("classifier-call-failed: classifier transport closed");
     node.dispose();
   });
 
   it("keeps the bare code when the result carries no message", async () => {
-    const node = decisionNode(async () => failureResult());
-    await expect(node.evaluate(pendingStep("builtin/decision-approver"), nodeHost()))
+    const node = classifierNode(async () => failureResult());
+    await expect(node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost()))
       .rejects.toThrow("classifier-call-failed");
     node.dispose();
   });
 
   it("clips a long or multi-line failure detail", async () => {
-    const node = decisionNode(async () => failureResult({
+    const node = classifierNode(async () => failureResult({
       errorMessage: `first line\n${"x".repeat(600)}`,
     }));
     let failure: unknown;
     try {
-      await node.evaluate(pendingStep("builtin/decision-approver"), nodeHost());
+      await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
     } catch (error) {
       failure = error;
     }
@@ -250,60 +360,48 @@ describe("Decision reviewer classifier failures", () => {
   });
 });
 
-describe("actual model reviewer nodes", () => {
+describe("model reviewer nodes at call granularity", () => {
   it.each([
     { choice: "defer", confidence: 0.95, reason: "model-verdict" },
     { choice: "approve", confidence: 0.7, reason: "low-confidence" },
-  ] as const)("records why the Decision model deferred: $reason", async ({ choice, confidence, reason }) => {
+  ] as const)("records why the classifier deferred: $reason", async ({ choice, confidence, reason }) => {
     const events: DecisionNodeEvent[] = [];
-    const node = createDecisionApproverNode({
+    const node = createClassifierApproverNode({
       context: contextStore(),
       contextAcquisition: "decision",
       resolveSession: () => facts,
       resolveProfile: () => decisionProfile,
-      classify: async () => ({
-        api: classifier.api, provider: classifier.provider, model: classifier.id,
-        answers: { verdict: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } },
-        stopReason: "stop", timestamp: 1,
-      }),
+      classify: async () => classifierReply(choice, confidence),
       verifyFacts: () => true,
       onEvent: event => events.push(event),
     });
-    const result = await node.evaluate(pendingStep("builtin/decision-approver"), nodeHost());
+    const result = await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
     expect(result.reviews).toEqual([]);
     expect(events.filter(event => event.kind === "decision-verdict")).toEqual([{
-      kind: "decision-verdict", nodeId: "builtin/decision-approver", owner: OWNER,
+      kind: "decision-verdict", nodeId: CLASSIFIER_APPROVER, owner: OWNER,
       stepKey: "review-step", toolCallId: CALL_ID, modelVerdict: choice, confidence,
       verdict: "defer", deferReason: reason,
     }]);
     node.dispose();
   });
 
-  it("provides the default approval rules to a Decision classifier assembled by the host", async () => {
+  it("hands the shared review prompt to the classifier as its rubric", async () => {
     let state: unknown;
     let question: ClassifierContext["questions"][string] | undefined;
-    const assembly = assembleModelNodes({
-      generation: 1,
-      effectiveNodes: [{ id: "builtin/decision-approver", source: "builtin", position: "post", enabled: true, priority: null }],
-      approver: { judge: { kind: "pi-classifier", provider: classifier.provider, modelId: classifier.id } },
-      registry: { find: () => undefined, findClassifier: () => classifier },
+    const node = createClassifierApproverNode({
       context: contextStore(),
+      contextAcquisition: "decision",
       resolveSession: () => facts,
-      verifyFacts: () => true,
-      complete: async () => { throw new Error("not used"); },
+      resolveProfile: () => decisionProfile,
+      rubric: REVIEW_PROMPT,
       classify: async (_model, context) => {
         state = context.state;
         question = context.questions.verdict;
-        return {
-          api: classifier.api, provider: classifier.provider, model: classifier.id,
-          answers: { verdict: { type: "choice", choice: "approve", confidence: 1, probabilities: { approve: 1 } } },
-          stopReason: "stop", timestamp: 1,
-        };
+        return classifierReply("approve");
       },
-      createLlmNode: createLlmApproverNode,
-      createDecisionNode: createDecisionApproverNode,
+      verifyFacts: () => true,
     });
-    const result = await assembly.nodes[0]!.node.evaluate(pendingStep("builtin/decision-approver"), nodeHost());
+    const result: NodeResult = await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
     expect(state).toEqual({ rubric: REVIEW_PROMPT, permissionReview: expect.any(String) });
     expect(question).toMatchObject({
       type: "choice",
@@ -315,118 +413,126 @@ describe("actual model reviewer nodes", () => {
       },
     });
     expect(result.reviews).toMatchObject([{ toolCallId: CALL_ID, decision: "approve" }]);
-    assembly.dispose();
+    node.dispose();
   });
 
-  it("sends the shared review prompt as the system rubric to an LLM reviewer assembled by the host", async () => {
+  it("renders the shared review prompt as the LLM system rubric and one call-level record per call", async () => {
     let system: unknown;
     let material: string | undefined;
-    const step = pendingStep("builtin/llm-approver");
+    const step = pendingStep(LLM_APPROVER);
     const call = step.state.calls[0]!;
-    const assembly = assembleModelNodes({
-      generation: 1,
-      effectiveNodes: [{ id: "builtin/llm-approver", source: "builtin", position: "post", enabled: true, priority: null }],
-      approver: { provider: llmModel.provider, modelId: llmModel.id },
-      registry: { find: () => llmModel, findClassifier: () => classifier },
+    const node = createLlmApproverNode({
       context: contextStore(),
       resolveSession: () => facts,
-      verifyFacts: () => true,
+      resolveProfile: () => ({ ...llmProfile, rubric: REVIEW_PROMPT }),
+      resolveModel: () => llmModel,
       complete: async (_model, context) => {
         system = context.messages[0];
         material = String(context.messages[1]?.content ?? "");
-        return {
-          role: "assistant",
-          content: [{
-            type: "text",
-            text: JSON.stringify({ results: [{
-              toolCallId: CALL_ID,
-              actionDigest: call.digest,
-              verdict: "approve",
-            }] }),
-          }],
-          api: llmModel.api,
-          provider: llmModel.provider,
-          model: llmModel.id,
-          usage: {
-            input: 1,
-            output: 1,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 2,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-          },
-          stopReason: "stop",
-          timestamp: 1,
-        } as AssistantMessage;
+        return llmReply([{ toolCallId: CALL_ID, actionDigest: call.digest, verdict: "approve" }]);
       },
-      classify: async () => { throw new Error("not used"); },
-      createLlmNode: createLlmApproverNode,
-      createDecisionNode: createDecisionApproverNode,
+      verifyFacts: () => true,
+      now: () => 1,
+      estimateTokens: () => 1,
     });
-    const result = await assembly.nodes[0]!.node.evaluate(step, nodeHost());
+    const result: NodeResult = await node.evaluate(step, nodeHost());
 
     expect(system).toEqual({ role: "system", content: REVIEW_PROMPT, timestamp: expect.any(Number) });
     const request = JSON.parse(material ?? "");
-    expect(request).toMatchObject({
-      representation: "full",
-      pendingOriginalCalls: [{ toolCallId: CALL_ID, actionDigest: call.digest, askFor: "allow" }],
-    });
-    expect(request.outputRequirement).toContain("results array");
-    expect(result.reviews).toMatchObject([{
+    expect(request.pendingOriginalCalls).toHaveLength(1);
+    const [reviewCall] = request.pendingOriginalCalls;
+    expect(reviewCall).toMatchObject({
       toolCallId: CALL_ID,
-      unitId: UNIT_ID,
+      actionDigest: call.digest,
+      decision: "ask",
+      source: POLICY,
+      reviewTarget: "ALLOW",
+    });
+    // A call is reviewed as a whole: no per-unit verdict and no pending-unit list.
+    expect(reviewCall).not.toHaveProperty("askFor");
+    expect(reviewCall).not.toHaveProperty("pendingUnitIds");
+    expect(reviewCall.units).toEqual([{ unitId: UNIT_ID, reason: "test-rule-ask" }]);
+    expect(reviewCall.history.at(-1)).toMatchObject({ nodeId: POLICY, decision: "ask" });
+    expect(request.outputRequirement).toContain("results array");
+
+    // One review per call, never one per analysis unit.
+    expect(result.decisions).toEqual([]);
+    expect(result.reviews).toEqual([{
+      toolCallId: CALL_ID,
       decision: "approve",
     }]);
-    assembly.dispose();
+    node.dispose();
   });
 
-  it.each(["approve", "deny"] as const)("Decision reviewer returns a separate %s review", async verdict => {
-    const node = createDecisionApproverNode({
-      context: contextStore(),
-      contextAcquisition: "decision",
-      resolveSession: () => facts,
-      resolveProfile: () => decisionProfile,
-      classify: async () => ({
-        api: classifier.api,
-        provider: classifier.provider,
-        model: classifier.id,
-        answers: {
-          verdict: {
-            type: "choice",
-            choice: verdict,
-            confidence: 1,
-            probabilities: { [verdict]: 1 },
-          },
-        },
-        stopReason: "stop",
-        timestamp: 1,
-      }),
-      verifyFacts: () => true,
+  it("submits one review for a call with several analysis units", async () => {
+    const step = pendingStep(LLM_APPROVER, {
+      units: [
+        { unitId: "unit-read", reason: "read inside the project" },
+        { unitId: "unit-write", reason: "write inside the project" },
+        { unitId: "unit-net", reason: "network fetch" },
+      ],
     });
-
-    const step = pendingStep("builtin/decision-approver");
+    const call = step.state.calls[0]!;
+    const node = createLlmApproverNode({
+      context: contextStore(),
+      resolveSession: () => facts,
+      resolveProfile: () => llmProfile,
+      resolveModel: () => llmModel,
+      complete: async () => llmReply([{ toolCallId: CALL_ID, actionDigest: call.digest, verdict: "approve" }]),
+      verifyFacts: () => true,
+      now: () => 1,
+      estimateTokens: () => 1,
+    });
     const result: NodeResult = await node.evaluate(step, nodeHost());
-
-    expect(result.decisions).toEqual([]);
-    expect(result.reviews).toMatchObject([{
-      toolCallId: CALL_ID,
-      unitId: UNIT_ID,
-      decision: verdict,
-    }]);
+    expect(result.reviews).toHaveLength(1);
+    expect(result.reviews?.[0]).not.toHaveProperty("unitId");
     const applied = applyNodeResult(step.state, {
-      node: { id: "builtin/decision-approver", priority: null },
+      node: { id: LLM_APPROVER, priority: null },
       evaluatedRevision: step.state.revision,
       result,
     });
     expect(applied.ok).toBe(true);
     if (!applied.ok) throw new Error(applied.reason);
-    expect(applied.state.calls[0]!.units[0]!.decision).toBe("ask");
+    expect(applied.state.calls[0]!.units).toHaveLength(3);
+    expect(readyCallResults(applied.state)[0]!.decision).toBe("allow");
+    node.dispose();
+  });
+
+  it.each(["approve", "deny"] as const)("classifier reviewer returns a separate %s review", async verdict => {
+    const node = createClassifierApproverNode({
+      context: contextStore(),
+      contextAcquisition: "decision",
+      resolveSession: () => facts,
+      resolveProfile: () => decisionProfile,
+      classify: async () => classifierReply(verdict),
+      verifyFacts: () => true,
+    });
+
+    const step = pendingStep(CLASSIFIER_APPROVER);
+    const result: NodeResult = await node.evaluate(step, nodeHost());
+
+    expect(result.decisions).toEqual([]);
+    expect(result.reviews).toMatchObject([{
+      toolCallId: CALL_ID,
+      decision: verdict,
+    }]);
+    expect(result.reviews?.[0]).not.toHaveProperty("unitId");
+    const applied = applyNodeResult(step.state, {
+      node: { id: CLASSIFIER_APPROVER, priority: null },
+      evaluatedRevision: step.state.revision,
+      result,
+    });
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) throw new Error(applied.reason);
+    // The rule decision stays as it was; the review resolves the call.
+    expect(applied.state.calls[0]!.decision).toBe("ask");
+    expect(applied.state.calls[0]!.review).toMatchObject({ nodeId: CLASSIFIER_APPROVER, decision: verdict });
     expect(readyCallResults(applied.state)[0]!.decision).toBe(verdict === "approve" ? "allow" : "deny");
     node.dispose();
   });
 
   it.each(["approve", "deny"] as const)("LLM reviewer returns a separate %s review", async verdict => {
-    const step = pendingStep("builtin/llm-approver");
+    const step = pendingStep(LLM_APPROVER);
     const call = step.state.calls[0]!;
     let system: unknown;
     const node = createLlmApproverNode({
@@ -436,30 +542,7 @@ describe("actual model reviewer nodes", () => {
       resolveModel: () => llmModel,
       complete: async (_model, context) => {
         system = context.messages[0];
-        return {
-          role: "assistant",
-          content: [{
-            type: "text",
-            text: JSON.stringify({ results: [{
-              toolCallId: CALL_ID,
-              actionDigest: call.digest,
-              verdict,
-            }] }),
-          }],
-          api: llmModel.api,
-          provider: llmModel.provider,
-          model: llmModel.id,
-          usage: {
-            input: 1,
-            output: 1,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 2,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-          },
-          stopReason: "stop",
-          timestamp: 1,
-        } as AssistantMessage;
+        return llmReply([{ toolCallId: CALL_ID, actionDigest: call.digest, verdict }]);
       },
       verifyFacts: () => true,
       now: () => 1,
@@ -473,53 +556,142 @@ describe("actual model reviewer nodes", () => {
     expect(result.decisions).toEqual([]);
     expect(result.reviews).toMatchObject([{
       toolCallId: CALL_ID,
-      unitId: UNIT_ID,
       decision: verdict,
     }]);
     const applied = applyNodeResult(step.state, {
-      node: { id: "builtin/llm-approver", priority: null },
+      node: { id: LLM_APPROVER, priority: null },
       evaluatedRevision: step.state.revision,
       result,
     });
     expect(applied.ok).toBe(true);
     if (!applied.ok) throw new Error(applied.reason);
-    expect(applied.state.calls[0]!.units[0]!.decision).toBe("ask");
+    expect(applied.state.calls[0]!.decision).toBe("ask");
+    expect(applied.state.calls[0]!.review).toMatchObject({ nodeId: LLM_APPROVER, decision: verdict });
     expect(readyCallResults(applied.state)[0]!.decision).toBe(verdict === "approve" ? "allow" : "deny");
     node.dispose();
   });
 
-  it("reviews 512 calls in one LLM request", async () => {
-    const calls = Array.from({ length: 512 }, (_, index) => {
-      const args = { path: `file-${index}`, content: "x" };
-      return { toolCallId: `call-${index}`, toolName: "write", arguments: args, argumentsDigest: reviewDigest(args) };
+  it("defers without submitting a review", async () => {
+    const step = pendingStep(LLM_APPROVER);
+    const call = step.state.calls[0]!;
+    const node = createLlmApproverNode({
+      context: contextStore(),
+      resolveSession: () => facts,
+      resolveProfile: () => llmProfile,
+      resolveModel: () => llmModel,
+      complete: async () => llmReply([{ toolCallId: CALL_ID, actionDigest: call.digest, verdict: "defer" }]),
+      verifyFacts: () => true,
+      now: () => 1,
+      estimateTokens: () => 1,
     });
-    const captured = captureStep({ stepKey: "large-review", sessionId: view.sessionId, sourceEntryId: "entry", manifestRevision: 1,
-      complete: true, directCalls: calls });
-    if (!captured.ok) throw new Error(captured.reason);
-    const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((call) => ({
-      toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending",
-    })));
-    if (!prepared.ok) throw new Error(prepared.reason);
+    const result: NodeResult = await node.evaluate(step, nodeHost());
+    expect(result.reviews).toEqual([]);
+    expect(step.state.calls[0]!.review).toBeUndefined();
+    node.dispose();
+  });
+
+  it.each([
+    { nodeId: LLM_APPROVER, verdict: "approve" },
+    { nodeId: LLM_APPROVER, verdict: "deny" },
+    { nodeId: CLASSIFIER_APPROVER, verdict: "approve" },
+    { nodeId: CLASSIFIER_APPROVER, verdict: "deny" },
+  ] as const)("$nodeId may resolve an escalated call with $verdict", async ({ nodeId, verdict }) => {
+    const step = pendingStep(nodeId, {
+      decision: "escalate",
+      hostExecutionRequest: HOST_ELEVATION,
+    });
+    const call = step.state.calls[0]!;
+    expect(call.decision).toBe("escalate");
+    const isLlm = nodeId === LLM_APPROVER;
+    const node = isLlm
+      ? createLlmApproverNode({
+          context: contextStore(),
+          resolveSession: () => facts,
+          resolveProfile: () => llmProfile,
+          resolveModel: () => llmModel,
+          complete: async () => llmReply([{ toolCallId: CALL_ID, actionDigest: call.digest, verdict }]),
+          verifyFacts: () => true,
+          now: () => 1,
+          estimateTokens: () => 1,
+        })
+      : createClassifierApproverNode({
+          context: contextStore(),
+          contextAcquisition: "decision",
+          resolveSession: () => facts,
+          resolveProfile: () => decisionProfile,
+          classify: async () => classifierReply(verdict),
+          verifyFacts: () => true,
+        });
+
+    const result: NodeResult = await node.evaluate(step, nodeHost());
+    expect(result.reviews).toMatchObject([{ toolCallId: CALL_ID, decision: verdict }]);
+    const applied = applyNodeResult(step.state, {
+      node: { id: nodeId, priority: null },
+      evaluatedRevision: step.state.revision,
+      result,
+    });
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) throw new Error(applied.reason);
+    expect(applied.state.calls[0]!.decision).toBe("escalate");
+    expect(readyCallResults(applied.state)[0]!.decision).toBe(verdict === "approve" ? "allow" : "deny");
+    node.dispose();
+  });
+
+  it("shows the escalation target of a pending escalated call in the LLM material", async () => {
+    const step = pendingStep(LLM_APPROVER, {
+      decision: "escalate",
+      hostExecutionRequest: HOST_ELEVATION,
+    });
+    const call = step.state.calls[0]!;
+    let material: string | undefined;
+    const node = createLlmApproverNode({
+      context: contextStore(),
+      resolveSession: () => facts,
+      resolveProfile: () => llmProfile,
+      resolveModel: () => llmModel,
+      complete: async (_model, context) => {
+        material = String(context.messages[1]?.content ?? "");
+        return llmReply([{ toolCallId: CALL_ID, actionDigest: call.digest, verdict: "defer" }]);
+      },
+      verifyFacts: () => true,
+      now: () => 1,
+      estimateTokens: () => 1,
+    });
+    await node.evaluate(step, nodeHost());
+    const request = JSON.parse(material ?? "");
+    expect(request.pendingOriginalCalls[0]).toMatchObject({
+      toolCallId: CALL_ID,
+      decision: "escalate",
+      reviewTarget: "WARNING: ELEVATION host",
+      hostExecutionRequest: HOST_ELEVATION,
+    });
+    node.dispose();
+  });
+
+  it("reviews 512 calls in one LLM request with one review each", async () => {
+    const { step, digests } = bulkPendingStep(LLM_APPROVER, 512);
     let requests = 0;
     const node = createLlmApproverNode({
-      context: contextStore(), resolveSession: () => facts,
+      context: contextStore(),
+      resolveSession: () => facts,
       resolveProfile: () => ({ ...llmProfile, contextWindowTokens: 1_000_000 }),
       resolveModel: () => ({ ...llmModel, contextWindow: 1_000_000 }),
       complete: async () => {
         requests += 1;
-        return { role: "assistant", content: [{ type: "text", text: JSON.stringify({ results: captured.capture.directCalls.map((call) => ({
-          toolCallId: call.toolCallId, actionDigest: call.digest, verdict: "approve",
-        })) }) }], api: llmModel.api, provider: llmModel.provider, model: llmModel.id,
-        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        stopReason: "stop", timestamp: 1 } as AssistantMessage;
+        return llmReply([...digests].map(([toolCallId, actionDigest]) => ({
+          toolCallId,
+          actionDigest,
+          verdict: "approve",
+        })));
       },
-      verifyFacts: () => true, now: () => 1, estimateTokens: () => 1,
+      verifyFacts: () => true,
+      now: () => 1,
+      estimateTokens: () => 1,
     });
-    const result = await node.evaluate({ capture: captured.capture, state: prepared.state,
-      node: { id: "builtin/llm-approver", position: "post", priority: null }, signal: new AbortController().signal, deadlineAt: null }, nodeHost());
+    const result = await node.evaluate(step, nodeHost());
     expect(requests).toBe(1);
     expect(result.reviews).toHaveLength(512);
+    expect(new Set(result.reviews?.map((review) => review.toolCallId)).size).toBe(512);
     node.dispose();
   });
 });

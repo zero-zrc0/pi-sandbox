@@ -66,10 +66,7 @@ function revisionsOf(overrides: Partial<ReviewRevisions> = {}): ReviewRevisions 
 function unitOf(overrides: Partial<ChainCallUnit> = {}): ChainCallUnit {
   return {
     unitId: "unit-1",
-    decision: "ask",
-    reason: "pending",
-    source: "chain",
-    history: [],
+    reason: "analysis fact",
     ...overrides,
   };
 }
@@ -90,7 +87,6 @@ function callOf(overrides: Partial<LearningCallFacts> = {}): LearningCallFacts {
 function finalCallOf(overrides: Partial<LearningFinalCall> = {}): LearningFinalCall {
   return {
     ...callOf(),
-    units: Object.freeze([unitOf({ decision: "allow" })]),
     decision: "allow",
     ...overrides,
   };
@@ -996,31 +992,21 @@ describe("finalize validation", () => {
     expect(fixture.collector.discardedAttempts).toContain(ids.attemptId);
   });
 
-  it("rejects a final call when any unit is still not allow", async () => {
-    for (const decision of ["ask", "deny", "escalate"] as const) {
-      const fixture = createFixture();
-      fixture.acceptStaged("call-1");
-      expectReason(
-        await fixture.finalize({ calls: [finalCallOf({ units: [unitOf({ decision })] })] }),
-        "not-final-allow",
-      );
-      expect(fixture.commit.callCount).toBe(0);
-    }
-  });
-
-  it("rejects a final call with an allow call but a mixed unit list", async () => {
+  it("commits an allowed call without inspecting its unit metadata", async () => {
     const fixture = createFixture();
     fixture.acceptStaged("call-1");
-    expectReason(
-      await fixture.finalize({
-        calls: [
-          finalCallOf({
-            units: [unitOf({ decision: "allow" }), unitOf({ unitId: "unit-2", decision: "deny" })],
-          }),
-        ],
-      }),
-      "not-final-allow",
-    );
+    const result = await fixture.finalize({
+      calls: [
+        finalCallOf({
+          units: [
+            unitOf({ unitId: "unit-1", reason: "read inside the project" }),
+            unitOf({ unitId: "unit-2", reason: "write inside the project" }),
+          ],
+        }),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(fixture.commit.callCount).toBe(1);
   });
 
   it("rejects when the final decision omits the pending call", async () => {

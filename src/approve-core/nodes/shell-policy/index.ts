@@ -1,4 +1,4 @@
-import type { BashProgramFactsView, CallState, UnitDecision } from "#approve-core/contracts";
+import type { BashProgramFactsView, CallState, Reason } from "#approve-core/contracts";
 import type { StepContext } from "#approve-core/runtime";
 import type { PermissionMode } from "../../../contracts";
 import type { ShellPolicy } from "#config/shell-policy-schema";
@@ -248,8 +248,20 @@ function languageOperations(view: PowerShellProgramFactsView | undefined): reado
   return view?.analysis.operations ?? [];
 }
 
-/**\n * The per-unit shell-policy opinion of one node family (uiltin/powershell or\n * uiltin/external-command). Exported so the responsibility chain can read the\n * configured policy as facts instead of letting a node write final decisions:\n * deny/sk become a restriction, llow becomes a grant.\n */
-export type ShellPolicyUnitOpinion = UnitDecision & { readonly unmatched: boolean };
+/**
+ * The per-unit shell-policy opinion of one node family (`builtin/powershell` or
+ * `builtin/external-command`). Exported so the responsibility chain can read the
+ * configured policy as facts instead of letting a node write final decisions:
+ * deny/ask become a restriction, allow becomes a grant. An opinion is analysis
+ * metadata about a unit; it never writes the call's decision.
+ */
+export interface ShellPolicyUnitOpinion {
+  readonly toolCallId: string;
+  readonly unitId: string;
+  readonly decision: "allow" | "ask" | "deny";
+  readonly reason?: Reason;
+  readonly unmatched: boolean;
+}
 
 export function shellPolicyUnitDecisions(input: {
   readonly node: "builtin/powershell" | "builtin/external-command";
@@ -260,7 +272,8 @@ export function shellPolicyUnitDecisions(input: {
   readonly bashAnalysis?: BashProgramAnalysis;
   readonly options: ShellPolicyNodeOptions;
 }): readonly ShellPolicyUnitOpinion[] {
-  if (input.call.units.some((unit) => unit.decision === "deny")) return [];
+  // A call already denied at the call level needs no shell-policy opinion.
+  if (input.call.decision === "deny") return [];
   const owner = input.node === "builtin/powershell" ? "powershell" : "external-command";
   const bash = input.node === "builtin/external-command" && input.view === undefined
     ? input.bashAnalysis ?? analyzeBashProgramCalls({ call: input.call, view: input.bashView, platform: input.options.platform })

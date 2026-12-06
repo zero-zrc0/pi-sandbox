@@ -13,12 +13,17 @@
  * a full rebuild produce identical transcript entries for the same raw entry.
  */
 import type { SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
+import type { CallState } from "#approve-core/contracts";
 import { canonicalJson } from "../policy/project-rules/types";
 import {
   reviewDigest,
   type ApprovalEvidence,
   type ApprovalEvidenceSource,
   type AuthorizationEvidence,
+  type ChainCallHistoryRecord,
+  type ChainCallMaterial,
+  type ChainCallReview,
+  type ChainCallUnit,
   type ReviewAuthorizationEntry,
   type ReviewManifestCall,
   type ReviewStepManifest,
@@ -26,6 +31,7 @@ import {
   type ReviewTranscriptEntry,
   type ReviewTranscriptKind,
   type ReviewView,
+  type ShellTargetReview,
 } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -805,4 +811,69 @@ export function renderEvidence(evidence: readonly ApprovalEvidence[]): string {
     }
     return `- ${entry.source} ${entry.id}: ${text}`;
   }).join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Pending call material (§7)
+// ---------------------------------------------------------------------------
+
+function callHistoryRecord(record: CallState["history"][number]): ChainCallHistoryRecord {
+  return {
+    revision: record.revision,
+    nodeId: record.nodeId,
+    priority: record.priority,
+    decision: record.decision,
+    ...(record.reason === undefined ? {} : { reason: record.reason }),
+  };
+}
+
+function callReview(record: NonNullable<CallState["review"]>): ChainCallReview {
+  return {
+    revision: record.revision,
+    nodeId: record.nodeId,
+    decision: record.decision,
+    ...(record.reason === undefined ? {} : { reason: record.reason }),
+  };
+}
+
+function callUnit(unit: CallState["units"][number]): ChainCallUnit {
+  return {
+    unitId: unit.unitId,
+    ...(unit.reason === undefined ? {} : { reason: unit.reason }),
+  };
+}
+
+/**
+ * Project one frozen call state into the material a reviewer request renders.
+ *
+ * The projection copies the call-level fields, freezes the copy and keeps the
+ * existing digest discipline (`digest` is the call digest the chain froze,
+ * `argumentsDigest` covers the arguments). Units are projected as analysis
+ * metadata only: a unit id and its description, never a decision, a review or a
+ * history. The one optional extra is the deterministic shell-target review the
+ * caller resolved for this call.
+ */
+export function projectCallMaterial(
+  call: CallState,
+  shellTargetReview?: ShellTargetReview,
+): ChainCallMaterial {
+  const review = call.review;
+  return deepFreeze({
+    toolCallId: call.toolCallId,
+    ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
+    toolName: call.toolName,
+    arguments: call.arguments,
+    argumentsDigest: call.argumentsDigest,
+    ...(call.hostExecutionRequest === undefined
+      ? {}
+      : { hostExecutionRequest: call.hostExecutionRequest }),
+    ...(shellTargetReview === undefined ? {} : { shellTargetReview }),
+    decision: call.decision,
+    source: call.source,
+    ...(call.reason === undefined ? {} : { reason: call.reason }),
+    history: call.history.map(callHistoryRecord),
+    ...(review === undefined ? {} : { review: callReview(review) }),
+    digest: call.digest,
+    units: call.units.map(callUnit),
+  });
 }

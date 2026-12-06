@@ -31,7 +31,7 @@ export interface DecisionGuidanceSelection {
 
 export interface DecisionClassifierEvent {
   readonly kind: "decision";
-  readonly nodeId: "builtin/decision-approver";
+  readonly nodeId: "builtin/classifier-approver";
   readonly owner: string;
   readonly requests: number;
   readonly outcome: "sent" | "failed";
@@ -39,7 +39,7 @@ export interface DecisionClassifierEvent {
 
 export interface DecisionVerdictEvent {
   readonly kind: "decision-verdict";
-  readonly nodeId: "builtin/decision-approver";
+  readonly nodeId: "builtin/classifier-approver";
   readonly owner: string;
   readonly stepKey: string;
   readonly toolCallId: string;

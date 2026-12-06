@@ -1,14 +1,15 @@
 import {
   mapCallReview,
+  type CallReviewEntry,
   type CallState,
   type NodeResult,
   type Reason,
-  type UnitReview,
 } from "#approve-core/contracts";
 import { applyBuiltinReviewerResult } from "#approve-core/contracts/apply";
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
 import type { ChainNode, NodeHost, StepContext } from "#approve-core/runtime";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+import { BUILTIN_CLASSIFIER_APPROVER_NODE } from "#approve-core/node-ids";
 import { pendingCalls } from "#approve-core/nodes/pending-calls";
 import {
   decisionBudget,
@@ -36,9 +37,13 @@ import type {
 } from "#approve-core/nodes/decision-approver/types";
 import type { DecisionClassifierProfile } from "#approve-core/nodes/decision-approver/model";
 
-export const DECISION_APPROVER_NODE_ID = "builtin/decision-approver";
+/**
+ * The classifier reviewer's stable node id. The id is a hard rename of the
+ * former `builtin/decision-approver`; the old id is rejected, with no alias.
+ */
+export const CLASSIFIER_APPROVER_NODE_ID = BUILTIN_CLASSIFIER_APPROVER_NODE;
 
-export interface DecisionApproverNode extends ChainNode {
+export interface ClassifierApproverNode extends ChainNode {
   dispose(): void;
 }
 
@@ -58,7 +63,7 @@ type ClassifyResult =
 const VERDICT_QUESTION: ClassifierContext["questions"][string] = {
   type: "choice",
   instructions:
-    "Review the fixed askFor target using the rubric and user authorization. " +
+    "Review this pending call using the rubric and user authorization. " +
     "Judge the action risk and user authorization separately. " +
     "Do not defer only because the call uses Host or targets a file outside the project.",
   criteria: {
@@ -147,10 +152,11 @@ function outcomeFromClassifier(
 }
 
 /**
- * Build the Decision approval node. Every call that still has an ask at entry
- * gets one Pi classifier call, regardless of how many analysis units it
- * contains. The node maps the call-level answer onto units that are ask at
- * submission time.
+ * Build the classifier approval node. Every pending call (an unreviewed `ask`
+ * or `escalate`) gets one Pi classifier call, and the call-level answer becomes
+ * that call's single review: approve resolves the call to allow (an escalation
+ * included, since this reviewer is in the escalation whitelist), deny rejects
+ * the whole call, and defer submits no review.
  *
  * Context acquisition mirrors the LLM approver's cursor discipline by default
  * (`llm`): a committed read lets later evaluations read only appended
@@ -159,9 +165,9 @@ function outcomeFromClassifier(
  * acquisition mode is experimental and may change; `decision` keeps the legacy
  * behavior of re-reading the full history for every request.
  */
-export function createDecisionApproverNode(
+export function createClassifierApproverNode(
   deps: DecisionApproverNodeDependencies,
-): DecisionApproverNode {
+): ClassifierApproverNode {
   const now = deps.now ?? Date.now;
   const rubric = deps.rubric ?? "";
   const packingContractVersion = deps.packingContractVersion ?? 2;
@@ -314,7 +320,7 @@ export function createDecisionApproverNode(
     try {
       event({
         kind: "decision",
-        nodeId: DECISION_APPROVER_NODE_ID,
+        nodeId: CLASSIFIER_APPROVER_NODE_ID,
         owner,
         requests: 1,
         outcome: "sent",
@@ -356,7 +362,7 @@ export function createDecisionApproverNode(
     }
   }
 
-  return createBuiltinApprovalNode(DECISION_APPROVER_NODE_ID, {
+  return createBuiltinApprovalNode(CLASSIFIER_APPROVER_NODE_ID, {
     async evaluate(step: StepContext, _host: NodeHost): Promise<NodeResult> {
       const calls = pendingCalls(step.state);
       if (calls.length === 0) return { decisions: [] };
@@ -380,7 +386,7 @@ export function createDecisionApproverNode(
         const profile = deps.resolveProfile(facts.view.owner);
         if (profile === undefined) throw new Error("classifier-unavailable");
         const guidance = guidanceFor(facts.view.owner);
-        const consumer = `${DECISION_APPROVER_NODE_ID}\u0000${acquisition}\u0000${decisionClassifierIdentity(profile)}`;
+        const consumer = `${CLASSIFIER_APPROVER_NODE_ID}\u0000${acquisition}\u0000${decisionClassifierIdentity(profile)}`;
         failure.owner = facts.view.owner;
         failure.consumer = consumer;
         const begun = deps.context.begin({
@@ -411,7 +417,7 @@ export function createDecisionApproverNode(
         }
 
         const node = { id: step.node.id, priority: step.node.priority };
-        const reviews: UnitReview[] = [];
+        const reviews: CallReviewEntry[] = [];
         for (const call of calls) {
           const stop = stopReason(step.signal, step.deadlineAt);
           if (stop) throw new Error(stop);
@@ -464,7 +470,7 @@ export function createDecisionApproverNode(
           reviews.push(...(mapped.submission.result.reviews ?? []));
           event({
             kind: "decision-verdict",
-            nodeId: DECISION_APPROVER_NODE_ID,
+            nodeId: CLASSIFIER_APPROVER_NODE_ID,
             owner: facts.view.owner,
             stepKey: step.state.stepKey,
             toolCallId: call.toolCallId,
@@ -505,7 +511,7 @@ export function createDecisionApproverNode(
         }
         event({
           kind: "decision",
-          nodeId: DECISION_APPROVER_NODE_ID,
+          nodeId: CLASSIFIER_APPROVER_NODE_ID,
           owner: "unknown",
           requests,
           outcome: "failed",
