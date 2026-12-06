@@ -1,61 +1,48 @@
 /**
  * Verdict algebra of the approval responsibility chain (v4 §1).
  *
- * Every link of the chain states one opinion about one unit: `pass` (no
- * opinion), `unknown`, `allow`, `ask` or `deny`. The runner composes those opinions once,
- * incrementally, into a single {@link Verdict}; no link writes final state and
- * no link overrides another link's decision.
+ * Every link of the chain states one opinion about one analysis unit: `pass`
+ * (no opinion), `allow`, `ask`, `escalate` or `deny`. The runner composes those
+ * opinions incrementally into a single {@link Verdict}; no link writes final
+ * state.
  *
- * Within one unit, `deny > ask > allow > unknown`:
+ * The composition is **last writer wins**: a later non-`pass` result replaces
+ * the current verdict. There is no ask-sticky rule and no handler kind: the
+ * order of the links alone expresses which opinion is stronger. Two properties
+ * survive:
  *
- * - `deny` terminates the chain — an already denied verdict is never revived.
- * - `ask` is sticky against allow; review outcomes are stored separately.
- * - `allow` can resolve `none` or `unknown`, but it cannot erase `ask`.
+ * - `deny` terminates the chain — the runner short-circuits it, so an already
+ *   denied verdict is never revived.
+ * - `escalate` is never downgraded to `ask`: once a unit needs an escalation
+ *   decision, a later plain ask cannot lower it.
  *
- * `askFor: "escalate"` determines which reviewer may authorize the exact call.
- * It does not change the rule verdict.
+ * `unknown` is the starting state ("no link has spoken yet"). A unit that ends
+ * `unknown` is undecided; the policy node leaves such a call `unknown` and the
+ * publisher maps it (`allow`, or `escalate` for a host-execution request).
  *
- * Two kinds of ask exist (v4 §0.1) and only one of them is a decision: "no
- * opinion yet" is `none`; `unknown` means the mode cannot prove the effect.
- * The fallback turns unresolved unknown into an ask after all configured
- * authorization and sandbox-receipt checks have run.
- *
- * A link that violates its own kind (`restriction` returning allow, `grant`
- * returning deny/ask) is a fault, not an opinion: the outcome fails closed with
- * an escalation ask, so a broken plugin can never widen access.
+ * A link that throws or returns a malformed result is a fault, not an opinion:
+ * the runner stops and the caller fails the step closed, so a broken plugin can
+ * never widen access.
  */
 import type { PermissionMode } from "../../contracts";
 import type { Reason } from "../contracts";
 import { isReasonCode } from "../reasons";
 
-export type Decision = "allow" | "ask" | "deny";
-
-export type AskTarget = "allow" | "escalate";
-
-/**
- * What a link is allowed to say. `base` states the mode's baseline attitude;
- * `base` may state `unknown`; `restriction` may only tighten (`ask`/`deny`);
- * `grant` may resolve `unknown` (`allow`).
- */
-export type HandlerKind = "base" | "restriction" | "grant";
+/** What a link may state about one unit. `unknown` is the initial state only. */
+export type Decision = "allow" | "ask" | "escalate" | "deny";
 
 export type HandlerResult =
   | { readonly action: "pass" }
-  | { readonly action: "unknown"; readonly reason?: Reason }
   | { readonly action: "allow"; readonly reason?: Reason }
-  | { readonly action: "ask"; readonly reason: Reason; readonly askFor?: AskTarget }
+  | { readonly action: "ask"; readonly reason: Reason }
+  | { readonly action: "escalate"; readonly reason: Reason }
   | { readonly action: "deny"; readonly reason: Reason };
 
-/** `none` is "no link has stated an opinion yet", not an ask. */
-export type VerdictState = "none" | "unknown" | Decision;
+export type VerdictState = "unknown" | Decision;
 
 export interface Verdict {
   readonly state: VerdictState;
-  /** Set only for `ask`; `escalate` wins over `allow`. */
-  readonly askFor?: AskTarget;
-  /** Legacy marker for `askFor: "escalate"`; reviewers may authorize the exact call. */
-  readonly locked: boolean;
-  /** Machine-readable reason for unknown, ask and deny outcomes. */
+  /** Machine-readable reason for ask, escalate and deny outcomes. */
   readonly reason?: Reason;
   /** The id of the link that produced the current state. */
   readonly source: string;
@@ -63,62 +50,37 @@ export interface Verdict {
 
 /** The chain's starting point: no link has spoken. */
 export const NO_VERDICT: Verdict = Object.freeze({
-  state: "none",
-  locked: false,
+  state: "unknown",
   source: "",
 });
 
 export function allowVerdict(source: string): Verdict {
-  return Object.freeze({ state: "allow", locked: false, source });
+  return Object.freeze({ state: "allow", source });
 }
 
 export function unknownVerdict(reason: Reason | undefined, source: string): Verdict {
-  return Object.freeze({ state: "unknown", locked: false, ...(reason === undefined ? {} : { reason }), source });
-}
-
-export function askVerdict(
-  reason: Reason,
-  source: string,
-  options: { readonly askFor?: AskTarget } = {},
-): Verdict {
   return Object.freeze({
-    state: "ask",
-    locked: options.askFor === "escalate",
-    reason,
+    state: "unknown",
+    ...(reason === undefined ? {} : { reason }),
     source,
-    ...(options.askFor === undefined ? {} : { askFor: options.askFor }),
   });
 }
 
+export function askVerdict(reason: Reason, source: string): Verdict {
+  return Object.freeze({ state: "ask", reason, source });
+}
+
+export function escalateVerdict(reason: Reason, source: string): Verdict {
+  return Object.freeze({ state: "escalate", reason, source });
+}
+
 export function denyVerdict(reason: Reason, source: string): Verdict {
-  return Object.freeze({ state: "deny", locked: false, reason, source });
+  return Object.freeze({ state: "deny", reason, source });
 }
 
-/**
- * The stricter of two ask targets: an explicit elevation request stays an
- * escalation ask even when another link only wanted an approval.
- */
-export function strongerAskTarget(
-  left: AskTarget | undefined,
-  right: AskTarget | undefined,
-): AskTarget | undefined {
-  if (left === "escalate" || right === "escalate") return "escalate";
-  if (left === "allow" || right === "allow") return "allow";
-  return undefined;
-}
-
-/**
- * Whether a configured reviewer may handle this verdict. Reviewers may assess
- * any ask; `askFor` controls the execution authorization that follows.
- */
+/** Reviewers may assess any pending ask or escalation. */
 export function isResolverEligible(verdict: Verdict): boolean {
-  return verdict.state === "ask";
-}
-
-export interface ComposeOutcome {
-  readonly verdict: Verdict;
-  /** Set when the link violated its kind; the verdict then fails closed. */
-  readonly violation?: string;
+  return verdict.state === "ask" || verdict.state === "escalate";
 }
 
 /**
@@ -128,86 +90,47 @@ export interface ComposeOutcome {
 export function composeVerdict(
   current: Verdict,
   result: HandlerResult,
-  kind: HandlerKind,
   source: string,
-): ComposeOutcome {
-  const failClosed = (reason: string): ComposeOutcome => ({
-    verdict: askVerdict({ code: "APPROVAL_ERROR", detail: `${source}: ${reason}` }, source, {
-      askFor: "escalate",
-    }),
-    violation: reason,
-  });
-
-  if (current.state === "deny") return { verdict: current };
-  if (result.action === "pass") return { verdict: current };
-
-  if (result.action === "unknown") {
-    if (kind !== "base") return failClosed(`${kind}-cannot-mark-unknown`);
-    if (current.state === "none") {
-      return { verdict: unknownVerdict(result.reason ?? current.reason, source) };
-    }
-    return { verdict: current };
+): Verdict {
+  if (current.state === "deny") return current;
+  switch (result.action) {
+    case "pass":
+      return current;
+    case "allow":
+      return allowVerdict(source);
+    case "ask":
+      // No downgrade: an escalation stays an escalation until something
+      // resolves it to allow or deny.
+      return current.state === "escalate" ? current : askVerdict(result.reason, source);
+    case "escalate":
+      return escalateVerdict(result.reason, source);
+    case "deny":
+      return denyVerdict(result.reason, source);
+    default:
+      return current;
   }
-
-  if (result.action === "deny") {
-    // A grant exists to widen, never to narrow.
-    if (kind === "grant") return failClosed("grant-cannot-deny");
-    return { verdict: denyVerdict(result.reason, source) };
-  }
-
-  if (result.action === "allow") {
-    // A restriction may only tighten, so an allow from one is a broken link.
-    if (kind === "restriction") return failClosed("restriction-cannot-allow");
-    if (current.state === "none" || current.state === "unknown") {
-      return { verdict: allowVerdict(source) };
-    }
-    if (current.state === "allow") return { verdict: current };
-    return { verdict: current };
-  }
-
-  // `ask` is allowed from every kind, and it always raises the bar.
-  if (kind === "grant") return failClosed("grant-cannot-ask");
-  const askFor = strongerAskTarget(current.askFor, result.askFor);
-  return {
-    verdict: askVerdict(result.reason ?? current.reason, source, {
-      ...(askFor === undefined ? {} : { askFor }),
-    }),
-  };
 }
+
+const VERDICT_RANK: Readonly<Record<VerdictState, number>> = Object.freeze({
+  deny: 4,
+  escalate: 3,
+  ask: 2,
+  allow: 1,
+  unknown: 0,
+});
 
 /**
- * Fold unit verdicts into one call verdict. An unresolved unit cannot be hidden
- * by an allow from another unit.
- *
- * Among asks the escalation ask outranks a plain ask, so the call-level reason
- * names the decision that actually blocks.
+ * Fold the unit verdicts of one call: `deny > escalate > ask > allow >
+ * unknown`. Units are independent facts, so one unit always keeps the strongest
+ * outcome of the call; this is deliberately stronger than the mutable
+ * node-to-node override, where a later link may replace an earlier opinion.
  */
 export function strongestVerdict(verdicts: readonly Verdict[]): Verdict {
-  if (verdicts.length === 0) return NO_VERDICT;
-  const denied = verdicts.find((verdict) => verdict.state === "deny");
-  if (denied !== undefined) return denied;
-
-  const asks = verdicts.filter((verdict) => verdict.state === "ask");
-  if (asks.length > 0) {
-    const ranked = [...asks].sort((left, right) => askRank(right) - askRank(left));
-    const winner = ranked[0];
-    const askFor = asks.reduce<AskTarget | undefined>(
-      (target, verdict) => strongerAskTarget(target, verdict.askFor),
-      undefined,
-    );
-    return askVerdict(winner.reason ?? { code: "UNKNOWN_DENIED" }, winner.source, {
-      ...(askFor === undefined ? {} : { askFor }),
-    });
+  let strongest = NO_VERDICT;
+  for (const verdict of verdicts) {
+    if (VERDICT_RANK[verdict.state] > VERDICT_RANK[strongest.state]) strongest = verdict;
   }
-
-  const unknown = verdicts.find((verdict) => verdict.state === "unknown");
-  if (unknown !== undefined) return unknown;
-  return verdicts.find((verdict) => verdict.state === "allow") ?? NO_VERDICT;
-}
-
-/** Ranking inside the ask band: an escalation ask comes first. */
-function askRank(verdict: Verdict): number {
-  return verdict.askFor === "escalate" ? 2 : 0;
+  return strongest;
 }
 
 /** Runtime shape check for results that may come from a user handler. */
@@ -216,33 +139,22 @@ export function isHandlerResult(value: unknown): value is HandlerResult {
   const candidate = value as {
     readonly action?: unknown;
     readonly reason?: unknown;
-    readonly askFor?: unknown;
   };
   if (
     candidate.action !== "pass" &&
-    candidate.action !== "unknown" &&
     candidate.action !== "allow" &&
     candidate.action !== "ask" &&
+    candidate.action !== "escalate" &&
     candidate.action !== "deny"
   ) {
     return false;
   }
   if (candidate.action === "pass") {
     // A pass carries no opinion; extra fields would be silently dropped.
-    return candidate.reason === undefined && candidate.askFor === undefined;
+    return candidate.reason === undefined;
   }
   if (candidate.reason !== undefined && !isReason(candidate.reason)) return false;
-  if ((candidate.action === "ask" || candidate.action === "deny") && candidate.reason === undefined) return false;
-  if (
-    candidate.askFor !== undefined &&
-    candidate.askFor !== "allow" &&
-    candidate.askFor !== "escalate"
-  ) {
-    return false;
-  }
-  // `askFor` describes how an ask is satisfied; on any other action it would be
-  // a contradiction the runner must not silently accept.
-  if (candidate.action !== "ask" && candidate.askFor !== undefined) return false;
+  if (candidate.action !== "allow" && candidate.reason === undefined) return false;
   return true;
 }
 
@@ -258,3 +170,4 @@ function isReason(value: unknown): value is Reason {
 
 /** Re-exported for handlers that only need the mode type. */
 export type { PermissionMode };
+

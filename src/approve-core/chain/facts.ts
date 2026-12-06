@@ -49,7 +49,7 @@ export interface UnitAccessFact {
  * opinions: a user rule is evidence of intent, not a mode baseline.
  */
 export interface UnitRuleFact {
-  readonly decision: Decision;
+  readonly decision: Exclude<Decision, "escalate">;
   readonly pattern: string;
   readonly origin: "global" | "project" | "session";
 }

@@ -1,14 +1,17 @@
 import { freezeJson, type JsonValue } from "../../json";
 import {
   STATES,
+  effectiveCallDecision,
   freezeTree,
   hasExactKeys,
   isRecord,
   isSafeInteger,
   nonEmptyString,
-  summaryReason,
+  summaryReasons,
 } from "./shared";
 import type {
+  CallReason,
+  CallState,
   CallSummary,
   FinalCallResult,
   PublishFinalResultsResult,
@@ -22,54 +25,18 @@ import type {
 /**
  * Pure summary of the current frozen state. Readiness is owned by the runtime:
  * a call may be published only after every applicable node has completed.
+ *
+ * The summary applies an adopted review, so a reviewed call already reads as
+ * its resolved decision, while an unreviewed `ask`/`escalate` stays visible as
+ * a pending review.
  */
 export function readyCallResults(state: StepState): readonly CallSummary[] {
   if (!STATES.has(state)) return [];
-  return freezeTree(state.calls.map((call) => {
-    const denied = call.units.filter((unit) => unit.decision === "deny" || unit.review?.decision === "deny");
-    if (denied.length > 0) {
-      return {
-        toolCallId: call.toolCallId,
-        decision: "deny" as const,
-        reasons: denied.map((unit) => unit.review?.decision === "deny"
-          ? { ...summaryReason(unit), decision: "deny" as const }
-          : summaryReason(unit)),
-        pendingUnitIds: call.units
-          .filter((unit) => unit.decision === "ask" && unit.review === undefined)
-          .map((unit) => unit.unitId),
-      };
-    }
-    const pending = call.units.filter((unit) => unit.decision === "ask" && unit.review === undefined);
-    if (pending.length > 0) {
-      return {
-        toolCallId: call.toolCallId,
-        decision: "ask" as const,
-        askFor: call.askFor === "escalate" || pending.some((unit) => unit.askFor === "escalate")
-          ? "escalate" as const
-          : "allow" as const,
-        reasons: pending.map(summaryReason),
-        pendingUnitIds: pending.map((unit) => unit.unitId),
-      };
-    }
-    const escalated = call.units.filter((unit) => unit.decision === "escalate");
-    if (escalated.length > 0 || call.askFor === "escalate" || call.hostExecutionRequest !== undefined) {
-      const reasons = escalated.length > 0
-        ? escalated.map(summaryReason)
-        : call.units.filter((unit) => unit.review?.decision === "approve").map(summaryReason);
-      return {
-        toolCallId: call.toolCallId,
-        decision: "escalate" as const,
-        reasons,
-        pendingUnitIds: [],
-      };
-    }
-    return {
-      toolCallId: call.toolCallId,
-      decision: "allow" as const,
-      reasons: call.units.filter((unit) => unit.review?.decision === "approve").map(summaryReason),
-      pendingUnitIds: [],
-    };
-  }));
+  return freezeTree(state.calls.map((call) => ({
+    toolCallId: call.toolCallId,
+    decision: effectiveCallDecision(call),
+    reasons: summaryReasons(call),
+  })));
 }
 
 /* ------------------------------------------------------------------ */
@@ -78,7 +45,11 @@ export function readyCallResults(state: StepState): readonly CallSummary[] {
 
 const PUBLISH_KEYS = ["toolCallIds", "generation", "nowMs", "ttlMs"] as const;
 
-/** Publish resolved per-call results. A call that still has ask is not final. */
+/**
+ * Publish resolved per-call results. A call that still waits for a reviewer is
+ * not final; an `unknown` call is mapped here and only here: a call carrying a
+ * host-execution request becomes `escalate`, everything else becomes `allow`.
+ */
 export function publishFinalResults(
   state: StepState,
   input: {
@@ -118,7 +89,7 @@ export function publishFinalResults(
   }
 
   const seen = new Set<string>();
-  const summaries = readyCallResults(state);
+  const summaries = new Map(readyCallResults(state).map((summary) => [summary.toolCallId, summary]));
   const results: FinalCallResult[] = [];
   for (const candidate of data.toolCallIds) {
     const toolCallId = nonEmptyString(candidate);
@@ -129,19 +100,21 @@ export function publishFinalResults(
     seen.add(toolCallId);
     const call = state.calls.find((entry) => entry.toolCallId === toolCallId);
     if (!call) return { ok: false, reason: "unknown-tool-call-id" };
-    const summary = summaries.find((entry) => entry.toolCallId === toolCallId);
+    const summary = summaries.get(toolCallId);
     if (!summary) return { ok: false, reason: "unknown-tool-call-id" };
-    if (summary.decision === "ask") {
-      return { ok: false, reason: "unresolved-ask" };
-    }
+    const decision = finalDecision(call, summary);
+    if (decision === undefined) return { ok: false, reason: "unresolved-ask" };
+    const reasons = summary.decision === "unknown"
+      ? Object.freeze([] as CallReason[])
+      : summary.reasons;
     const result = freezeTree({
       stepKey: state.stepKey,
       sessionId: state.sessionId,
       toolCallId,
       revision: state.revision,
       generation: data.generation,
-      decision: summary.decision,
-      reasons: summary.reasons,
+      decision,
+      reasons,
       publishedAt: data.nowMs,
       expiresAt,
     });
@@ -149,3 +122,27 @@ export function publishFinalResults(
   }
   return { ok: true, results };
 }
+
+/**
+ * The final result of one resolved summary. `undefined` means the call still
+ * waits for a reviewer: a plain `ask` never becomes a final result.
+ */
+function finalDecision(
+  call: CallState,
+  summary: CallSummary,
+): FinalResultDecision | undefined {
+  switch (summary.decision) {
+    case "deny":
+      return "deny";
+    case "allow":
+      return "allow";
+    case "escalate":
+      return "escalate";
+    case "ask":
+      return undefined;
+    default:
+      return call.hostExecutionRequest === undefined ? "allow" : "escalate";
+  }
+}
+
+type FinalResultDecision = FinalCallResult["decision"];

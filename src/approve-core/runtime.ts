@@ -1,23 +1,20 @@
 import {
-  MAX_NODE_DECISIONS,
   MAX_REASON_LENGTH,
-  MAX_RESULT_BYTES,
   applyNodeResult,
   mapCallReview,
   prepareStep,
   publishFinalResults,
   readyCallResults,
   type BashProgramFactsView,
-  type CallDecision,
+  type CallDecisionState,
+  type CallReviewEntry,
   type CallState,
   type CallSummary,
-  type Decision,
   type FinalCallResult,
   type Reason,
   type StepCapture,
   type StepState,
-  type UnitDecision,
-  type UnitReview,
+  type CallDecisionEntry,
   type UnitPreparation,
 } from "./contracts";
 import type { PermissionMode } from "../contracts";
@@ -26,16 +23,26 @@ import type { PowerShellProgramFactsView } from "#approve-core/utils/access-inte
 import type { ChainEffectiveBaseline } from "#approve-core/chain/facts";
 import { createStepProgramFacts, type StepProgramFacts } from "./step-facts";
 import { ApprovalNode, isApprovalNode } from "./approval-node";
-import { BUILTIN_DECISION_NODE, BUILTIN_SESSION_REVIEW_NODE, isBuiltinModelNode } from "./node-ids";
+import {
+  BUILTIN_HUMAN_NODE,
+  BUILTIN_POLICY_NODE,
+  BUILTIN_SESSION_MEMORY_NODE,
+  isBuiltinModelNode,
+} from "./node-ids";
 import type { StepDelivery } from "./step-delivery";
 
 /**
  * Chain runtime.
  *
  * The caller supplies a frozen step capture, the analysis units produced by
- * the analysis nodes, and runtime node bindings. The facade owns ordering, propagation,
- * node fault/timeout handling, human fallback, and final publication. It does
- * not analyze commands, load modules, host a Pi session, or execute tools.
+ * the analysis nodes, and runtime node bindings. The facade owns ordering,
+ * propagation, node fault/timeout handling, human fallback, and final
+ * publication. It does not analyze commands, load modules, host a Pi session,
+ * or execute tools.
+ *
+ * Approval is per call: every node runs once per step (node-major), a node
+ * returns at most one decision and one review per call, and there is no
+ * chunking.
  */
 export type ChainPosition = "front" | "user" | "post";
 
@@ -50,7 +57,6 @@ export interface NodeBinding {
   readonly position: ChainPosition;
   readonly priority: number | null;
   readonly timeoutMs?: number;
-  readonly kind?: "restriction" | "grant";
 }
 
 export interface StepContext extends StepProgramFacts {
@@ -60,7 +66,6 @@ export interface StepContext extends StepProgramFacts {
     readonly id: string;
     readonly position: ChainPosition;
     readonly priority: number | null;
-    readonly kind?: "restriction" | "grant";
   };
   readonly signal: AbortSignal;
   readonly deadlineAt: number | null;
@@ -97,23 +102,18 @@ export interface ChainNodeStartEntry {
   readonly revision: number;
 }
 
-/**
- * One unit change the runtime formally adopted, taken directly from the
- * accepted batch instead of scanned from unit history.
- */
-export interface ChainUnitChange {
+/** One call decision the runtime formally adopted, from the accepted submission. */
+export interface ChainCallChange {
   readonly toolCallId: string;
-  readonly unitId: string;
   readonly nodeId: string;
   readonly revision: number;
-  readonly decision: CallDecision;
-  readonly askFor?: "allow" | "escalate";
+  readonly decision: CallDecisionState;
   readonly reason?: string | Reason;
 }
 
+/** One call review the runtime formally adopted, from the accepted submission. */
 export interface ChainReviewChange {
   readonly toolCallId: string;
-  readonly unitId: string;
   readonly nodeId: string;
   readonly revision: number;
   readonly decision: "approve" | "deny";
@@ -128,7 +128,7 @@ export type StepAuditEvent = {
 } & (
   | { readonly kind: "node"; readonly entry: ChainAuditEntry }
   | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
-  | { readonly kind: "unit-change"; readonly changes: readonly ChainUnitChange[] }
+  | { readonly kind: "call-change"; readonly changes: readonly ChainCallChange[] }
   | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] }
 );
 
@@ -168,7 +168,7 @@ export type HumanApprover = (
   request: HumanRequest,
 ) => HumanResponse | Promise<HumanResponse>;
 
-/** Per-call input shared by session review and the host-derived baseline. */
+/** Per-call input shared by session memory and the host-derived baseline. */
 export interface SessionReviewRequest {
   readonly toolCallId: string;
   readonly toolName: string;
@@ -185,9 +185,9 @@ export interface SessionReviewDecision {
 }
 
 /**
- * The host's per-call session input. Returning `undefined` means there is
- * neither a matching review nor a baseline. A memory failure must not decide a
- * call; when a baseline cannot be computed, the host must provide an empty
+ * The host's per-call session memory input. Returning `undefined` means there
+ * is neither a matching review nor a baseline. A memory failure must not decide
+ * a call; when a baseline cannot be computed, the host must provide an empty
  * baseline so known file access remains fail closed.
  */
 export type SessionReviewPort = (
@@ -316,9 +316,6 @@ export function orderChainNodes(
       if (!Number.isSafeInteger(binding.priority)) {
         return { ok: false, reason: "invalid-priority" };
       }
-      if (binding.kind !== undefined && binding.kind !== "restriction" && binding.kind !== "grant") {
-        return { ok: false, reason: "invalid-node" };
-      }
     } else if (binding.priority !== null) {
       return { ok: false, reason: "invalid-priority" };
     }
@@ -328,7 +325,6 @@ export function orderChainNodes(
     position: binding.position,
     priority: binding.priority,
     ...(binding.timeoutMs === undefined ? {} : { timeoutMs: binding.timeoutMs }),
-    ...(binding.position !== "user" ? {} : { kind: binding.kind ?? "restriction" }),
     node: binding.node,
   }));
 
@@ -346,18 +342,17 @@ export function orderChainNodes(
   return { ok: true, nodes: Object.freeze([...front, ...user, ...post]) };
 }
 
-const HUMAN_NODE = Object.freeze({ id: "builtin/human", priority: null });
+const HUMAN_NODE = Object.freeze({ id: BUILTIN_HUMAN_NODE, priority: null });
 const FAULT_NODE = Object.freeze({ id: "runtime/node-fault", priority: null });
 
 function isModelReviewer(binding: NodeBinding): boolean {
   return isBuiltinModelNode(binding.node.id);
 }
 
-/**
- * The nodeId of the initial ask history record prepareStep writes for every
- * prepared unit. The initial audit batch uses the same identity.
- */
-const INITIAL_UNIT_NODE_ID = "structure-analysis";
+/** A call still waits for a reviewer while it is an unreviewed ask/escalate. */
+function isPendingReview(summary: CallSummary): boolean {
+  return summary.decision === "ask" || summary.decision === "escalate";
+}
 
 function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -371,34 +366,30 @@ function boundedReason(code: Reason["code"], detail: string): Reason {
 }
 
 /**
- * Map one adopted batch onto the audit unit changes: the applied
- * decisions of the batch plus the revision it produced. Nothing is read back
- * from unit history.
+ * Map one adopted submission onto the audit call changes: exactly the applied
+ * decisions of the submission plus the revision it produced.
  */
-function unitChanges(
+function callChanges(
   nodeId: string,
-  applied: readonly UnitDecision[],
+  applied: readonly CallDecisionEntry[],
   revision: number,
-): ChainUnitChange[] {
+): ChainCallChange[] {
   return applied.map((decision) => ({
     toolCallId: decision.toolCallId,
-    unitId: decision.unitId,
     nodeId,
     revision,
     decision: decision.decision,
-    ...(decision.askFor === undefined ? {} : { askFor: decision.askFor }),
     ...(decision.reason === undefined ? {} : { reason: decision.reason }),
   }));
 }
 
 function reviewChanges(
   nodeId: string,
-  applied: readonly UnitReview[],
+  applied: readonly CallReviewEntry[],
   revision: number,
 ): ChainReviewChange[] {
   return applied.map((review) => ({
     toolCallId: review.toolCallId,
-    unitId: review.unitId,
     nodeId,
     revision,
     decision: review.decision,
@@ -406,66 +397,47 @@ function reviewChanges(
   }));
 }
 
-function faultAskBatches(decisions: readonly UnitDecision[]): UnitDecision[][] {
-  const batches: UnitDecision[][] = [];
-  let current: UnitDecision[] = [];
-  for (const decision of decisions) {
-    const candidate = [...current, decision];
-    const tooMany = candidate.length > MAX_NODE_DECISIONS;
-    const tooLarge = jsonBytes({ decisions: candidate }) > MAX_RESULT_BYTES;
-    if (current.length > 0 && (tooMany || tooLarge)) {
-      batches.push(current);
-      current = [decision];
-    } else {
-      current = candidate;
-    }
-  }
-  if (current.length > 0) batches.push(current);
-  return batches;
-}
-
 /**
- * Reset every still-ask unit to ask under the fault node. The helper returns
- * the changes of every applied batch with its own revision; the caller adopts
- * the whole result and only then records them. A failed batch
- * discards the intermediate states, so no partial change can be observed.
+ * Apply the call-level fault fallback. The mapping stays fail closed and works
+ * per call: a policy or session-memory fault, a call carrying a host-execution
+ * request and an already escalated call become deny; every other target becomes
+ * ask. All changes are one submission and one revision.
  */
-function applyFaultAsk(
+function applyFaultFallback(
   state: StepState,
   reason: Reason,
   targets: ReadonlySet<string>,
-  denyOnFault: boolean,
+  denyAll: boolean,
 ):
   | {
       readonly ok: true;
       readonly state: StepState;
-      readonly changes: readonly ChainUnitChange[];
+      readonly changes: readonly ChainCallChange[];
     }
   | { readonly ok: false; readonly reason: string } {
-  // One denied unit terminates a call; later batches cannot alter that call.
-  const decisions = state.calls
-    .filter((call) => targets.has(call.toolCallId) && !call.units.some((unit) => unit.decision === "deny" || unit.review?.decision === "deny"))
-    .flatMap((call) => (denyOnFault || call.hostExecutionRequest !== undefined ? call.units.slice(0, 1) : call.units).map((unit) => ({
+  const decisions: CallDecisionEntry[] = state.calls
+    .filter((call) => targets.has(call.toolCallId) && call.decision !== "deny" &&
+      call.review?.decision !== "deny")
+    .map((call) => ({
       toolCallId: call.toolCallId,
-      unitId: unit.unitId,
-      decision: denyOnFault || call.hostExecutionRequest !== undefined ? "deny" as const : "ask" as const,
+      decision: denyAll || call.hostExecutionRequest !== undefined || call.decision === "escalate"
+        ? "deny" as const
+        : "ask" as const,
       reason,
-    })));
+    }));
   if (decisions.length === 0) return { ok: true, state, changes: [] };
 
-  let next = state;
-  const changes: ChainUnitChange[] = [];
-  for (const decisionsBatch of faultAskBatches(decisions)) {
-    const applied = applyNodeResult(next, {
-      node: FAULT_NODE,
-      evaluatedRevision: next.revision,
-      result: { decisions: decisionsBatch },
-    });
-    if (!applied.ok) return { ok: false, reason: applied.reason };
-    next = applied.state;
-    changes.push(...unitChanges(FAULT_NODE.id, applied.applied, next.revision));
-  }
-  return { ok: true, state: next, changes };
+  const applied = applyNodeResult(state, {
+    node: FAULT_NODE,
+    evaluatedRevision: state.revision,
+    result: { decisions },
+  });
+  if (!applied.ok) return { ok: false, reason: applied.reason };
+  return {
+    ok: true,
+    state: applied.state,
+    changes: callChanges(FAULT_NODE.id, applied.applied, applied.state.revision),
+  };
 }
 
 function validHumanResponse(value: unknown): HumanResponse | null {
@@ -491,9 +463,8 @@ function validHumanResponse(value: unknown): HumanResponse | null {
 }
 
 /**
- * Apply one human response to its call. The helper returns the accepted batch
- * with the revision it produced; the runtime records the changes only after it
- * formally adopts the new state.
+ * Apply one human response to its call. Approve and deny are stored as reviews;
+ * the call's rule decision is never rewritten by the human stage.
  */
 function applyHumanResponse(
   state: StepState,
@@ -503,7 +474,6 @@ function applyHumanResponse(
   | {
       readonly ok: true;
       readonly state: StepState;
-      readonly changes: readonly ChainUnitChange[];
       readonly reviews: readonly ChainReviewChange[];
     }
   | { readonly ok: false; readonly reason: string } {
@@ -518,7 +488,6 @@ function applyHumanResponse(
     return {
       ok: true,
       state: applied.state,
-      changes: unitChanges(HUMAN_NODE.id, applied.applied, applied.state.revision),
       reviews: reviewChanges(HUMAN_NODE.id, applied.appliedReviews ?? [], applied.state.revision),
     };
   }
@@ -530,21 +499,17 @@ function applyHumanResponse(
     evaluatedRevision: state.revision,
     result: {
       decisions: [],
-      reviews: call.units
-        .filter((unit) => unit.decision === "ask" && unit.review === undefined)
-        .map((unit) => ({
-          toolCallId,
-          unitId: unit.unitId,
-          decision: "deny" as const,
-          reason: response.reason ?? { code: "HUMAN_DENIED" },
-        })),
+      reviews: [{
+        toolCallId,
+        decision: "deny" as const,
+        reason: response.reason ?? { code: "HUMAN_DENIED" },
+      }],
     },
   });
   if (!applied.ok) return { ok: false, reason: applied.reason };
   return {
     ok: true,
     state: applied.state,
-    changes: unitChanges(HUMAN_NODE.id, applied.applied, applied.state.revision),
     reviews: reviewChanges(HUMAN_NODE.id, applied.appliedReviews ?? [], applied.state.revision),
   };
 }
@@ -614,19 +579,28 @@ function prepareChainRun(input: RunStepChainInput): PreparedChainRun {
   };
 }
 
+/** The summary decisions that still wait for a node or the human stage. */
+function pendingSummaries(
+  state: StepState,
+  policyCompleted: boolean,
+): readonly CallSummary[] {
+  return readyCallResults(state).filter((summary) =>
+    isPendingReview(summary) || (summary.decision === "unknown" && !policyCompleted));
+}
+
 function finishChainRun(
   state: StepState,
   results: readonly FinalCallResult[],
   runs: readonly NodeRunRecord[],
   faults: readonly ChainFault[],
   status: ChainRunStatus,
+  policyCompleted: boolean,
 ): RunStepChainResult {
   return {
     ok: true,
     state,
     results,
-    pendingToolCallIds: readyCallResults(state)
-      .filter((summary) => summary.decision === "ask")
+    pendingToolCallIds: pendingSummaries(state, policyCompleted)
       .map((summary) => summary.toolCallId),
     runs,
     faults,
@@ -636,7 +610,8 @@ function finishChainRun(
 
 /**
  * Run one prepared step through an ordered node chain, resolve final asks
- * through the injected human adapter, and publish final allow/deny results.
+ * through the injected human adapter, and publish final allow/deny/escalate
+ * results per call.
  */
 export async function runStepChain(input: RunStepChainInput): Promise<RunStepChainResult> {
   const prepared = prepareChainRun(input);
@@ -646,7 +621,7 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
   const identity = { sessionId: capture.sessionId, generation, stepKey: capture.stepKey, captureDigest: capture.digest };
   const audit = (event: Omit<Extract<StepAuditEvent, { kind: "node" }>, keyof typeof identity> |
     Omit<Extract<StepAuditEvent, { kind: "node-start" }>, keyof typeof identity> |
-    Omit<Extract<StepAuditEvent, { kind: "unit-change" }>, keyof typeof identity> |
+    Omit<Extract<StepAuditEvent, { kind: "call-change" }>, keyof typeof identity> |
     Omit<Extract<StepAuditEvent, { kind: "review-change" }>, keyof typeof identity>): void => {
     notifyObserver(() => input.onAudit?.({ ...identity, ...event }));
   };
@@ -657,9 +632,12 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
   const faults: ChainFault[] = [];
   const readyResults: FinalCallResult[] = [];
   const publishedIds = new Set<string>();
+  // A chain without a policy node cannot resolve `unknown`; the initial state
+  // then counts as resolved so such a chain still publishes its calls.
+  let policyCompleted = !nodes.some((binding) => binding.node.id === BUILTIN_POLICY_NODE);
 
   const stopped = (status: "cancelled" | "deadline"): RunStepChainResult =>
-    finishChainRun(state, readyResults, runs, faults, status);
+    finishChainRun(state, readyResults, runs, faults, status, policyCompleted);
 
   const publishReady = (
     publishState: StepState,
@@ -672,7 +650,9 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
         readonly detail?: string;
       } => {
     const toolCallIds = readyCallResults(publishState)
-      .filter((summary) => summary.decision !== "ask" && !publishedIds.has(summary.toolCallId) && eligible(summary))
+      .filter((summary) => !isPendingReview(summary) &&
+        !(summary.decision === "unknown" && !policyCompleted) &&
+        !publishedIds.has(summary.toolCallId) && eligible(summary))
       .map((summary) => summary.toolCallId);
     if (toolCallIds.length === 0) return { ok: true };
     if (signal.aborted) return { ok: false, reason: "cancelled" };
@@ -697,24 +677,20 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
     return { ok: true };
   };
 
-  // After structural preparation succeeded, record the initial ask
-  // events for this batch of prepared units only. This is the run's first
-  // audit batch; every later batch comes from an adopted node result.
-  const initialChanges = prepared.state.calls.flatMap((call) =>
-    call.units.map((unit) => ({
-      toolCallId: call.toolCallId,
-      unitId: unit.unitId,
-      nodeId: INITIAL_UNIT_NODE_ID,
-      revision: prepared.state.revision,
-      decision: unit.decision,
-      reason: unit.reason,
-    })));
+  // Record the initial call state as the run's first audit batch: every call
+  // starts unknown with the analysis description.
+  const initialChanges: ChainCallChange[] = prepared.state.calls.map((call) => ({
+    toolCallId: call.toolCallId,
+    nodeId: "structure-analysis",
+    revision: prepared.state.revision,
+    decision: call.decision,
+    ...(call.reason === undefined ? {} : { reason: call.reason }),
+  }));
   if (initialChanges.length > 0) {
-    audit({ kind: "unit-change", changes: initialChanges });
+    audit({ kind: "call-change", changes: initialChanges });
   }
 
   const executeNodes = async (): Promise<RunStepChainResult | undefined> => {
-    const processedByNode = new Map<string, Set<string>>();
     for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
       const currentNodeIndex = nodeIndex;
       const binding = nodes[currentNodeIndex]!;
@@ -722,29 +698,12 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
       if (current.length > 0 && current.every((summary) => summary.decision === "deny")) {
         break;
       }
-      const policy = binding.position === "front" && binding.node.id === BUILTIN_DECISION_NODE;
-      const sessionReview = binding.position === "post" && binding.node.id === BUILTIN_SESSION_REVIEW_NODE;
-      const batched = policy || sessionReview;
-      const processed = batched ? processedByNode.get(binding.node.id) ?? new Set<string>() : undefined;
-      if (processed !== undefined) processedByNode.set(binding.node.id, processed);
       const candidates = current.filter((summary) => summary.decision !== "deny" &&
-        !publishedIds.has(summary.toolCallId) && (!isModelReviewer(binding) || summary.decision === "ask") &&
-        (processed === undefined || !processed.has(summary.toolCallId)));
-      const targets = new Set<string>();
-      let unitCount = 0;
-      for (const summary of candidates) {
-        const count = state.calls.find((call) => call.toolCallId === summary.toolCallId)?.units.length ?? 0;
-        if (batched && targets.size > 0 && unitCount + count > MAX_NODE_DECISIONS) break;
-        targets.add(summary.toolCallId);
-        unitCount += count;
-      }
+        !publishedIds.has(summary.toolCallId) &&
+        (!isModelReviewer(binding) || isPendingReview(summary)));
+      const targets = new Set(candidates.map((summary) => summary.toolCallId));
       if (targets.size === 0) continue;
-      if (processed !== undefined) {
-        for (const id of targets) processed.add(id);
-        if (targets.size < candidates.length) nodeIndex -= 1;
-      }
       const publishAfterNode = (): ReturnType<typeof publishReady> => publishReady(state, (summary) => {
-        if (processed !== undefined && !processed.has(summary.toolCallId)) return false;
         if (summary.decision === "deny") return true;
         return nodes.slice(currentNodeIndex + 1).every(isModelReviewer);
       });
@@ -797,7 +756,6 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
               id: binding.node.id,
               position: binding.position,
               priority: binding.priority,
-              ...(binding.kind === undefined ? {} : { kind: binding.kind }),
             },
             signal: nodeController.signal,
             deadlineAt,
@@ -810,11 +768,11 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
         const applied = await Promise.race([evaluation, aborted]);
         if (applied.ok) {
           state = applied.state;
-          // The batch is formally adopted here — record exactly the
-          // accepted decisions with the revision it produced. A noop records no
-          // unit events.
+          if (binding.node.id === BUILTIN_POLICY_NODE) policyCompleted = true;
+          // The submission is formally adopted here — record exactly the
+          // accepted decisions with the revision it produced.
           if (applied.applied.length > 0) {
-            audit({ kind: "unit-change", changes: unitChanges(binding.node.id, applied.applied, state.revision) });
+            audit({ kind: "call-change", changes: callChanges(binding.node.id, applied.applied, state.revision) });
           }
           if ((applied.appliedReviews?.length ?? 0) > 0) {
             audit({ kind: "review-change", changes: reviewChanges(binding.node.id, applied.appliedReviews ?? [], state.revision) });
@@ -881,7 +839,9 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
         `${binding.node.id}: ${faultDetail ?? "unknown failure"}`,
       );
       faults.push({ nodeId: binding.node.id, reason: faultReason });
-      const fallback = applyFaultAsk(state, faultReason, targets, batched);
+      const denyOnFault = binding.node.id === BUILTIN_POLICY_NODE ||
+        binding.node.id === BUILTIN_SESSION_MEMORY_NODE;
+      const fallback = applyFaultFallback(state, faultReason, targets, denyOnFault);
       if (!fallback.ok) {
         return {
           ok: false,
@@ -890,11 +850,9 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
         };
       }
       state = fallback.state;
-      // The fallback batches are formally adopted here. A multi-batch
-      // fallback keeps each batch's revision and order; nothing was recorded
-      // while the outcome was still uncertain.
+      if (binding.node.id === BUILTIN_POLICY_NODE) policyCompleted = true;
       if (fallback.changes.length > 0) {
-        audit({ kind: "unit-change", changes: fallback.changes });
+        audit({ kind: "call-change", changes: fallback.changes });
       }
       const run: NodeRunRecord = {
         nodeId: binding.node.id,
@@ -944,7 +902,7 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
   }
 
   let summaries = readyCallResults(state);
-  let pending = summaries.filter((summary) => summary.decision === "ask");
+  let pending = pendingSummaries(state, policyCompleted);
 
   const confirmHuman = async (): Promise<RunStepChainResult | undefined> => {
     if (pending.length > 0 && human) {
@@ -1048,11 +1006,8 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
           break;
         }
         state = applied.state;
-        // The human decision is formally accepted here; only now are
-        // its unit changes recorded, before any final delivery.
-        if (applied.changes.length > 0) {
-          audit({ kind: "unit-change", changes: applied.changes });
-        }
+        // The human review is formally accepted here; only now are its call
+        // changes recorded, before any final delivery.
         if (applied.reviews.length > 0) {
           audit({ kind: "review-change", changes: applied.reviews });
         }
@@ -1066,7 +1021,7 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
         }
       }
       summaries = readyCallResults(state);
-      pending = summaries.filter((summary) => summary.decision === "ask");
+      pending = pendingSummaries(state, policyCompleted);
     }
     return undefined;
   };
@@ -1083,5 +1038,12 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
     return { ok: false, reason: "publish-failed", detail: finalReady.detail };
   }
 
-  return finishChainRun(state, readyResults, runs, faults, pending.length > 0 ? "pending" : "completed");
+  return finishChainRun(
+    state,
+    readyResults,
+    runs,
+    faults,
+    pending.length > 0 ? "pending" : "completed",
+    policyCompleted,
+  );
 }

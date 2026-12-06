@@ -2,7 +2,10 @@ import { freezeJson, jsonDigest, type JsonObject, type JsonValue } from "../json
 import {
   BUILTIN_FRONT_NODES,
   BUILTIN_FRONT_PREFIX_NODES,
-  BUILTIN_DECISION_NODE,
+  BUILTIN_POLICY_NODE,
+  BUILTIN_LLM_APPROVER_NODE,
+  BUILTIN_CLASSIFIER_APPROVER_NODE,
+  BUILTIN_HUMAN_NODE,
   BUILTIN_MODEL_NODES,
   BUILTIN_OBSERVER_NODES,
   BUILTIN_OPTIONAL_FRONT_NODES,
@@ -10,9 +13,9 @@ import {
 
 /**
  * Ids the configuration may name but the composition never publishes.
- * uiltin/human is the runtime's human stage, so it has no EffectiveNode.
+ * builtin/human is the runtime's human stage, so it has no EffectiveNode.
  */
-const BUILTIN_CONFIG_ONLY_IDS = ["builtin/human"] as const;
+const BUILTIN_CONFIG_ONLY_IDS = [BUILTIN_HUMAN_NODE] as const;
 
 const MAX_OPTIONS_BYTES = 64 * 1024;
 export const MAX_NODE_ID_LENGTH = 200;
@@ -30,15 +33,13 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
 const MODEL_IDS: ReadonlySet<string> = new Set(BUILTIN_MODEL_NODES);
 const OPTIONAL_FRONT_IDS: ReadonlySet<string> = new Set(BUILTIN_OPTIONAL_FRONT_NODES);
 const OBSERVER_IDS: ReadonlySet<string> = new Set(BUILTIN_OBSERVER_NODES);
-const USER_NODE_KEYS = ["id", "path", "enabled", "priority", "kind", "options", "description"] as const;
+const USER_NODE_KEYS = ["id", "path", "enabled", "priority", "options", "description"] as const;
 
 export interface NodeConfigEntry {
   readonly id: string;
   readonly path?: string;
   readonly enabled?: boolean;
   readonly priority?: number;
-  /** The link kind the user declared; absent means `restriction` (v4 §4). */
-  readonly kind?: "restriction" | "grant";
   readonly options?: JsonObject;
   readonly description?: string;
 }
@@ -50,8 +51,6 @@ export interface EffectiveNode {
   readonly enabled: boolean;
   readonly path?: string;
   readonly priority: number | null;
-  /** `null` for built-in nodes, which carry their kind in code. */
-  readonly handlerKind?: "restriction" | "grant" | null;
   readonly options?: JsonObject;
   readonly description?: string;
 }
@@ -85,8 +84,6 @@ interface ParsedUserNode {
   readonly path: string;
   readonly enabled: boolean;
   readonly priority: number;
-  /** The declared link kind; `restriction` is the default (v4 §4). */
-  readonly handlerKind: "restriction" | "grant";
   readonly options?: JsonObject;
   readonly description?: string;
   readonly declaredOrder: number;
@@ -162,11 +159,6 @@ function parseNodeEntry(
   if (typeof enabled !== "boolean") return { ok: false, reason: "invalid-user-node" };
   const priority = value.priority === undefined ? 0 : value.priority;
   if (!isSafeInteger(priority)) return { ok: false, reason: "invalid-user-node" };
-  const declaredKind = value.kind;
-  if (declaredKind !== undefined && declaredKind !== "restriction" && declaredKind !== "grant") {
-    return { ok: false, reason: "invalid-user-node" };
-  }
-  const handlerKind = declaredKind === "grant" ? "grant" as const : "restriction" as const;
   let options: JsonObject | undefined;
   if (value.options !== undefined) {
     if (!isRecord(value.options)) return { ok: false, reason: "invalid-user-node" };
@@ -191,7 +183,6 @@ function parseNodeEntry(
       path,
       enabled,
       priority,
-      handlerKind,
       ...(options === undefined ? {} : { options }),
       ...(description === undefined ? {} : { description }),
       declaredOrder,
@@ -262,14 +253,13 @@ function composeEffectiveNodes(
     position,
     enabled,
     priority: null,
-    handlerKind: null,
   });
   const ordered: EffectiveNode[] = [
     ...BUILTIN_FRONT_PREFIX_NODES.map((id) => builtinNode(id, "front", true)),
     ...BUILTIN_OPTIONAL_FRONT_NODES
       .filter((id) => globalBuiltins.has(id))
       .map((id) => builtinNode(id, "front", globalBuiltins.get(id) === true)),
-    builtinNode(BUILTIN_DECISION_NODE, "front", true),
+    builtinNode(BUILTIN_POLICY_NODE, "front", true),
     ...users.map(({ node, source }) => freezeTree({
       id: node.id,
       source,
@@ -277,7 +267,6 @@ function composeEffectiveNodes(
       enabled: node.enabled,
       path: node.path,
       priority: node.priority,
-      handlerKind: node.handlerKind,
       ...(node.options === undefined ? {} : { options: node.options }),
       ...(node.description === undefined ? {} : { description: node.description }),
     })),
@@ -285,7 +274,7 @@ function composeEffectiveNodes(
       id,
       "post",
       globalBuiltins.get(id) ?? (
-        id === "builtin/llm-approver" && globalBuiltins.get("builtin/decision-approver") !== true
+        id === BUILTIN_LLM_APPROVER_NODE && globalBuiltins.get(BUILTIN_CLASSIFIER_APPROVER_NODE) !== true
       ),
     )),
     ...BUILTIN_OBSERVER_NODES

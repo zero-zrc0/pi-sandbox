@@ -1,12 +1,11 @@
 /**
- * The decision node — the one front node that decides (v4 §9.2).
+ * The policy node — the one front node that decides (v4 §9.2).
  *
  * It replaces the separate rules / assessment / shell-policy / mode decision
  * nodes: the facts are projected once per call, the responsibility chain runs
- * over them, and exactly one batch of unit decisions is submitted. No later
- * front node can overwrite those decisions, which is why the old
- * "don't override an explicit ask" heuristics are gone — the ordering and the
- * composition rules now carry that meaning.
+ * over them, and exactly one decision per call is submitted. No later front
+ * node can overwrite those decisions; user nodes may still replace them within
+ * the call state machine.
  *
  * What it does not do: it does not analyze the step (the structure-analysis node
  * already did), does not execute anything, and does not resolve asks (the model
@@ -14,7 +13,7 @@
  *
  * Sources and where their opinion went:
  *
- * | source | chain kind |
+ * | source | chain link |
  * |---|---|
  * | mode | `mode-base`, plus `mode-override` for the configured `uncertain`/`unmatched` attitudes |
  * | explicit rules | `explicit-rules-restrict` / `explicit-rules-grant` |
@@ -22,13 +21,21 @@
  * | tool assessment | `block` → restriction, `run` → grant, `review`/`defer` → no opinion |
  * | danger families | `danger-intent` |
  * | sensitive paths | `sensitive-paths` |
- * | nothing | `fallback` |
+ * | nothing | the call stays `unknown`; the publisher maps it to `allow` |
  *
- * Assessment `review`/`defer` deliberately carry no opinion. The mode records
- * `unknown`; the configured sandbox receipt or final fallback resolves it.
+ * The node owns the two call-level facts the chain cannot derive:
+ *
+ * - an incomplete shell parse is an ask, because the facts cannot prove what the
+ *   command does;
+ * - the host-execution upgrade (ask → escalate) is applied by the contract, so
+ *   the node does not need to special-case it.
  */
-import type { CallState, Reason, UnitDecision, UnitReview } from "#approve-core/contracts";
-import { isInitialUnit } from "#approve-core/contracts/shared";
+import type {
+  CallDecisionEntry,
+  CallState,
+  Reason,
+  UnitState,
+} from "#approve-core/contracts";
 import type { ChainNode, SessionReviewPort, StepContext } from "#approve-core/runtime";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import type { PermissionMode } from "../../../contracts";
@@ -63,11 +70,13 @@ import { projectRuleFacts } from "#approve-core/chain/facts/rules";
 import { projectSensitiveFacts } from "#approve-core/chain/facts/sensitive";
 import { projectShellFacts } from "#approve-core/chain/facts/shell";
 import { isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
-import { BUILTIN_SESSION_REVIEW_NODE } from "#approve-core/node-ids";
+import { BUILTIN_POLICY_NODE } from "#approve-core/node-ids";
 
-export const DECISION_NODE_ID = "builtin/decision";
+export const POLICY_NODE_ID = BUILTIN_POLICY_NODE;
 
-export interface DecisionNodeOptions {
+const BASH_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", "shell"]);
+
+export interface PolicyNodeOptions {
   readonly mode: PermissionMode;
   readonly cwd?: string;
   readonly platform?: NodeJS.Platform;
@@ -86,17 +95,11 @@ export interface DecisionNodeOptions {
   readonly workspaceRoot?: string;
   readonly workspaceBulkDeleteAction?: "deny" | "ask";
   /**
-   * Links the host appends after the built-ins: user approval nodes (P2) and
-   * the C2 sandbox default run (P3). A user link must never outrank a built-in
-   * deny, which `orderHandlers` plus the deny short-circuit enforce.
-   */
-  readonly extraHandlers?: readonly Handler[];
-  /**
-   * The host's session memory. Its deny is stored as a review that can reject an
-   * allow; approve resolves asks. Absent in `full-access`.
+   * The host's session memory. Its deny is stored as a review in the
+   * session-memory node; the policy node only reads the effective filesystem
+   * baseline the same port computes. Absent in `full-access`.
    */
   readonly sessionReviews?: SessionReviewPort;
-  readonly unresolvedReasons?: Map<string, Reason>;
   /**
    * C2: what the execution layer can confine. Present only when the host holds a
    * live sandbox session; the mode's `shellPolicy.modes.<mode>.defaultPolicy`
@@ -116,27 +119,25 @@ export interface SandboxRunCapability {
 }
 
 /**
- * The fixed front decision node. Its position is the caller's responsibility:
+ * The fixed front policy node. Its position is the caller's responsibility:
  * the host binds it after `builtin/identity`, so user priority cannot move it.
  */
-export function createDecisionNode(options: DecisionNodeOptions): ChainNode {
+export function createPolicyNode(options: PolicyNodeOptions): ChainNode {
   const platform = options.platform ?? process.platform;
   const cwd = options.cwd ?? process.cwd();
-  return createBuiltinApprovalNode(DECISION_NODE_ID, {
+  return createBuiltinApprovalNode(POLICY_NODE_ID, {
     evaluate: async (context: StepContext) => {
-      const decisions: UnitDecision[] = [];
-      const reviews: UnitReview[] = [];
+      const decisions: CallDecisionEntry[] = [];
       for (const call of context.state.calls) {
-        if (call.units.some((unit) => unit.decision === "deny")) continue;
-        const evaluated = await decideOneCall(call, context, options, {
+        if (call.decision === "deny") continue;
+        const decision = await decideOneCall(call, context, options, {
           platform,
           cwd,
           workspaceRoot: options.workspaceRoot ?? cwd,
         });
-        decisions.push(...evaluated.decisions);
-        reviews.push(...evaluated.reviews);
+        if (decision !== undefined) decisions.push(decision);
       }
-      return { decisions, ...(reviews.length === 0 ? {} : { reviews }) };
+      return { decisions };
     },
   });
 }
@@ -150,19 +151,12 @@ interface DerivedContext {
 async function decideOneCall(
   call: CallState,
   context: StepContext,
-  options: DecisionNodeOptions,
+  options: PolicyNodeOptions,
   derived: DerivedContext,
-): Promise<{ readonly decisions: readonly UnitDecision[]; readonly reviews: readonly UnitReview[] }> {
+): Promise<CallDecisionEntry | undefined> {
   if (options.mcpDiscovery === true && call.hostExecutionRequest === undefined &&
     isMcpDiscoveryCall(call.toolName, call.arguments)) {
-    return {
-      decisions: call.units.map(({ unitId }) => ({
-        toolCallId: call.toolCallId,
-        unitId,
-        decision: "allow",
-      })),
-      reviews: [],
-    };
+    return { toolCallId: call.toolCallId, decision: "allow" };
   }
   const shell = await projectShellFacts({
     call,
@@ -230,15 +224,15 @@ async function decideOneCall(
     };
   });
 
-  const sessionReview = await sessionReviewForCall(call, options);
+  const sessionMemory = await sessionMemoryForCall(call, options);
   const callFacts: ChainCallFacts = {
     toolCallId: call.toolCallId,
     toolName: call.toolName,
     ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
     units,
-    ...(sessionReview?.effectiveBaseline === undefined
+    ...(sessionMemory?.effectiveBaseline === undefined
       ? {}
-      : { effectiveBaseline: sessionReview.effectiveBaseline }),
+      : { effectiveBaseline: sessionMemory.effectiveBaseline }),
     ...(call.hostExecutionRequest === undefined
       ? {}
       : { hostExecutionRequest: call.hostExecutionRequest }),
@@ -253,45 +247,43 @@ async function decideOneCall(
   const result = await decideCall(callFacts, {
     mode: options.mode,
     channel,
-    handlers: buildHandlers(
-      policyOpinions,
-      modeOverrides,
-      assessment,
-      options,
-      sandboxHandler,
-    ),
+    handlers: buildHandlers(policyOpinions, modeOverrides, assessment, options, sandboxHandler),
     signal: context.signal,
   });
 
   if (result.fault !== undefined) {
-    // The runtime turns this into its step-level fault fallback, which is the
+    // The runtime turns this into its call-level fault fallback, which is the
     // existing fail-closed behavior for a broken node.
     throw new Error(`${result.fault.handlerId}: ${result.fault.reason}`);
   }
 
-  const decisions = result.units.flatMap((unit): UnitDecision[] => {
-    const verdict = unit.verdict;
-    if (verdict.state === "none" || verdict.state === "unknown") {
-      if (verdict.reason !== undefined) options.unresolvedReasons?.set(JSON.stringify([call.toolCallId, unit.unitId]), verdict.reason);
-      return [];
-    }
-    const decision = verdict.state;
-    const identity = {
+  const verdict = result.verdict;
+  if (verdict.state === "deny") {
+    return {
       toolCallId: call.toolCallId,
-      unitId: unit.unitId,
-      ...(decision === "ask" && verdict.askFor !== undefined
-        ? { askFor: verdict.askFor }
-        : {}),
+      decision: "deny",
+      reason: verdict.reason ?? { code: "UNKNOWN_DENIED", detail: "no handler supplied a denial reason" },
     };
-    return [decision === "allow"
-      ? { ...identity, decision }
-      : {
-          ...identity,
-          decision,
-          reason: verdict.reason ?? { code: "UNKNOWN_DENIED", detail: "no handler supplied a denial reason" },
-        }];
-  });
-  return { decisions, reviews: [] };
+  }
+  const parseFailure = await parseFailureReason(call, context, options);
+  if (parseFailure !== undefined && (verdict.state === "allow" || verdict.state === "unknown")) {
+    // An incomplete parse cannot prove what the command does. The ask is a
+    // normal decision: a user node may still replace it.
+    return { toolCallId: call.toolCallId, decision: "ask", reason: parseFailure };
+  }
+  if (verdict.state === "allow") {
+    return { toolCallId: call.toolCallId, decision: "allow" };
+  }
+  if (verdict.state === "ask" || verdict.state === "escalate") {
+    return {
+      toolCallId: call.toolCallId,
+      decision: verdict.state,
+      reason: verdict.reason ?? { code: "UNKNOWN_DENIED", detail: "no handler supplied a decision reason" },
+    };
+  }
+  // Still unknown: no rule matched and no failure. The publisher maps it to
+  // allow, or to escalate when the call carries a host-execution request.
+  return undefined;
 }
 
 const UNKNOWN_ONLY: readonly UnitAccessFact[] = Object.freeze([Object.freeze({ kind: "unknown" })]);
@@ -299,7 +291,7 @@ const UNKNOWN_ONLY: readonly UnitAccessFact[] = Object.freeze([Object.freeze({ k
 /** Path tools and shell calls without a parsed view fall back to the old derivation. */
 async function legacyAccessByUnit(
   call: CallState,
-  options: DecisionNodeOptions,
+  options: PolicyNodeOptions,
   derived: DerivedContext,
 ): Promise<ReadonlyMap<string, readonly UnitAccessFact[]>> {
   const facts = await deriveAccessFacts(call, {
@@ -316,7 +308,7 @@ async function legacyAccessByUnit(
 function shellPolicyOpinions(
   call: CallState,
   context: StepContext,
-  options: DecisionNodeOptions,
+  options: PolicyNodeOptions,
   platform: NodeJS.Platform,
   bashAnalysis?: BashProgramAnalysis,
 ): ReadonlyMap<string, UnitOpinion> {
@@ -367,20 +359,20 @@ function shellPolicyOpinions(
   return opinions;
 }
 
-function rank(decision: UnitDecision["decision"]): number {
+function rank(decision: UnitOpinion["decision"]): number {
   return decision === "deny" ? 2 : decision === "ask" ? 1 : 0;
 }
 
 /**
  * The mode's configured `uncertain`/`unmatched` attitude. `uncertain` means the
  * facts do not prove the effect; `unmatched` means no shell-policy rule covered
- * the unit, which is the same situation the mode node used the unit history for.
+ * the unit.
  */
 function modeOverrideOpinions(
   mode: PermissionMode,
   units: readonly ChainUnitFacts[],
   policyOpinions: ReadonlyMap<string, UnitOpinion>,
-  options: DecisionNodeOptions,
+  options: PolicyNodeOptions,
 ): ReadonlyMap<string, UnitOpinion> {
   const modePolicy = mode === "full-access" ? undefined : options.shellPolicy?.modes?.[mode];
   const overrides = new Map<string, UnitOpinion>();
@@ -411,7 +403,7 @@ function modeOverrideOpinions(
 async function assessmentOpinions(
   call: CallState,
   context: StepContext,
-  options: DecisionNodeOptions,
+  options: PolicyNodeOptions,
 ): Promise<ReadonlyMap<string, UnitOpinion>> {
   const opinions = new Map<string, UnitOpinion>();
   if (options.resolveAssessment === undefined) return opinions;
@@ -444,7 +436,7 @@ async function assessmentOpinions(
   return opinions;
 }
 
-function isStrictApproval(options: DecisionNodeOptions): boolean {
+function isStrictApproval(options: PolicyNodeOptions): boolean {
   return (options.mode === "default" || options.mode === "auto-review") &&
     options.shellPolicy?.modes?.[options.mode]?.defaultPolicy === "ask";
 }
@@ -453,7 +445,7 @@ function buildHandlers(
   policyOpinions: ReadonlyMap<string, UnitOpinion>,
   modeOverrides: ReadonlyMap<string, UnitOpinion>,
   assessment: ReadonlyMap<string, UnitOpinion>,
-  options: DecisionNodeOptions,
+  options: PolicyNodeOptions,
   sandboxHandler: Handler | undefined,
 ): readonly Handler[] {
   const strictApproval = isStrictApproval(options);
@@ -465,7 +457,7 @@ function buildHandlers(
       platform: options.platform ?? process.platform,
     }),
     ...createDefaultChainHandlers().filter((handler) =>
-      handler.id !== "builtin/mode-base" && handler.id !== "builtin/fallback"),
+      handler.id !== "builtin/mode-base"),
     createOpinionRestrictionHandler({
       id: "builtin/shell-policy-restrict",
       priority: SHELL_POLICY_RESTRICTION_PRIORITY,
@@ -487,46 +479,16 @@ function buildHandlers(
       opinions: assessment,
     }),
     ...(sandboxHandler === undefined ? [] : [sandboxHandler]),
-    ...(options.extraHandlers ?? []),
   ];
-}
-
-export function createSessionFallbackNode(options: Pick<DecisionNodeOptions, "mode" | "sessionReviews" | "unresolvedReasons">): ChainNode {
-  return createBuiltinApprovalNode(BUILTIN_SESSION_REVIEW_NODE, {
-    async evaluate(context) {
-      const decisions: UnitDecision[] = [];
-      const reviews: UnitReview[] = [];
-      for (const call of context.state.calls) {
-        const remembered = await sessionReviewForCall(call, options);
-        for (const unit of call.units) {
-          if (isInitialUnit(unit)) {
-            decisions.push({ toolCallId: call.toolCallId, unitId: unit.unitId, decision: "ask",
-              reason: options.unresolvedReasons?.get(JSON.stringify([call.toolCallId, unit.unitId])) ??
-                { code: "UNKNOWN_DENIED", detail: "no policy handler supplied a verdict" } });
-          }
-          if (unit.review !== undefined) continue;
-          if (remembered?.decision === "deny") {
-            reviews.push({ toolCallId: call.toolCallId, unitId: unit.unitId, decision: "deny",
-              reason: remembered.reason ?? { code: "HUMAN_DENIED" } });
-          } else if (remembered?.decision === "approve" && unit.decision === "ask" &&
-              unit.askFor !== "escalate" && call.askFor !== "escalate") {
-            reviews.push({ toolCallId: call.toolCallId, unitId: unit.unitId, decision: "approve" });
-          }
-        }
-      }
-      return { decisions, ...(reviews.length === 0 ? {} : { reviews }) };
-    },
-  });
 }
 
 /**
  * The host's session memory, read once per call. A memory failure never decides
- * a call: an exception or a missing answer is "no opinion", and the chain's own
- * fallback keeps the ask.
+ * a call: an exception or a missing answer is "no opinion".
  */
-async function sessionReviewForCall(
+async function sessionMemoryForCall(
   call: CallState,
-  options: Pick<DecisionNodeOptions, "mode" | "sessionReviews">,
+  options: Pick<PolicyNodeOptions, "mode" | "sessionReviews">,
 ): Promise<Awaited<ReturnType<SessionReviewPort>> | undefined> {
   if (options.mode === "full-access") return undefined;
   const port = options.sessionReviews;
@@ -545,19 +507,71 @@ async function sessionReviewForCall(
   return decision;
 }
 
+/**
+ * Whether this call's shell parse is incomplete. Parse failure, partial parse
+ * and path-resolution failure are all treated as parse failure: the policy node
+ * asks instead of trusting facts it could not derive.
+ */
+async function parseFailureReason(
+  call: CallState,
+  context: StepContext,
+  options: PolicyNodeOptions,
+): Promise<Reason | undefined> {
+  if (call.toolName === "powershell") {
+    const view = context.powershellPrograms?.[call.toolCallId];
+    if (view === undefined) {
+      return { code: "UNKNOWN_DENIED", detail: "the PowerShell command could not be parsed" };
+    }
+    if (!view.result.ok) {
+      return { code: "UNKNOWN_DENIED", detail: "the PowerShell command could not be parsed" };
+    }
+    if (view.result.summary.completeness !== "complete") {
+      return { code: "UNKNOWN_DENIED", detail: "the PowerShell command was only partially parsed" };
+    }
+    return undefined;
+  }
+  if (!BASH_TOOL_NAMES.has(call.toolName)) return undefined;
+
+  const view = context.bashPrograms?.[call.toolCallId];
+  if (view !== undefined) {
+    if (!view.parsed) {
+      return { code: "UNKNOWN_DENIED", detail: "the shell command could not be parsed" };
+    }
+    if (view.parseUnresolved) {
+      return { code: "UNKNOWN_DENIED", detail: "the shell command was only partially parsed" };
+    }
+    return undefined;
+  }
+  if (options.getBashProgram === undefined) return undefined;
+  try {
+    const program = await options.getBashProgram(call);
+    if (program === undefined) return undefined;
+    if (!program.parsed) {
+      return { code: "UNKNOWN_DENIED", detail: "the shell command could not be parsed" };
+    }
+    if (program.parseUnresolved) {
+      return { code: "UNKNOWN_DENIED", detail: "the shell command was only partially parsed" };
+    }
+  } catch {
+    return { code: "UNKNOWN_DENIED", detail: "the shell command could not be parsed" };
+  }
+  return undefined;
+}
+
 /** How long a C2 receipt stays valid; it is issued and checked in one decision. */
 const SANDBOX_RECEIPT_TTL_MS = 60_000;
 
 /**
  * C2 (`sandbox-default-run`, priority 60): when strict approval is off and the
  * host reports a working backend, the chain binds this call to a sandbox receipt
- * that may resolve a clean unknown. Existing asks and denies remain unchanged.
+ * that may resolve a clean unknown. Existing asks, escalations and denies remain
+ * unchanged.
  */
 async function sandboxDefaultRunHandler(
   call: ChainCallFacts,
   sourceCall: CallState,
   context: StepContext,
-  options: DecisionNodeOptions,
+  options: PolicyNodeOptions,
 ): Promise<Handler | undefined> {
   const capability = options.sandboxRun;
   if (capability === undefined || !capability.available) return undefined;
@@ -597,3 +611,6 @@ async function sandboxDefaultRunHandler(
     workspaceRoot: capability.workspaceRoot,
   });
 }
+
+/** The unit state is analysis metadata only; kept for callers that read it. */
+export type PolicyUnitState = UnitState;

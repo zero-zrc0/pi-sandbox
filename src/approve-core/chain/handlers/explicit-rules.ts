@@ -24,7 +24,6 @@ export function createExplicitRuleRestrictionHandler(): Handler {
   return Object.freeze({
     id: "builtin/explicit-rules-restrict",
     priority: EXPLICIT_RULE_RESTRICTION_PRIORITY,
-    kind: "restriction" as const,
     evaluate: (context: ApprovalContext): HandlerResult => {
       const rule = context.unit.rule;
       if (rule === undefined || rule.decision === "allow") return { action: "pass" };
@@ -39,7 +38,6 @@ export function createExplicitRuleGrantHandler(): Handler {
   return Object.freeze({
     id: "builtin/explicit-rules-grant",
     priority: EXPLICIT_RULE_GRANT_PRIORITY,
-    kind: "grant" as const,
     evaluate: (context: ApprovalContext): HandlerResult => {
       const rule = context.unit.rule;
       if (rule === undefined || rule.decision !== "allow") return { action: "pass" };

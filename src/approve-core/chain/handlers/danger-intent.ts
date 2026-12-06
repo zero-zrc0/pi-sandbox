@@ -27,30 +27,23 @@ export function createDangerIntentHandler(): Handler {
   return Object.freeze({
     id: "builtin/danger-intent",
     priority: DANGER_INTENT_PRIORITY,
-    kind: "restriction" as const,
     evaluate: (context: ApprovalContext): HandlerResult => {
       const hits = context.unit.dangers ?? [];
       if (hits.length === 0) return { action: "pass" };
-      return dangerOpinion(hits[0], context.channel === "elevation");
+      return dangerOpinion(hits[0]);
     },
   });
 }
 
-function dangerOpinion(hit: DangerHit, elevation: boolean): HandlerResult {
+function dangerOpinion(hit: DangerHit): HandlerResult {
   const reason = { code: "DANGER_DENIED" as const, detail: hit.reason };
   if (hit.action === "deny") {
     return { action: "deny", reason };
   }
-  if (elevation) {
-    return {
-      action: "ask",
-      askFor: "escalate",
-      reason,
-    };
-  }
+  // A danger that only asks is an escalation: a destructive shape is not
+  // something a plain approval should clear.
   return {
-    action: "ask",
-    askFor: "escalate",
+    action: "escalate",
     reason,
   };
 }

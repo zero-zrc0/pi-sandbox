@@ -3,19 +3,17 @@
  *
  * This link answers one question only: "given this mode, what does the mode
  * itself think about this unit?" It never looks at danger rules, sensitive
- * paths or explicit rules — those are later restrictions that tighten this
- * baseline, and that is why `full-access` can no longer disable them:
- * `full-access` stops at "no prompt for ordinary work", it does not make the
- * chain skip its restrictions.
+ * paths or explicit rules — those are later links that tighten or replace this
+ * baseline, and that is why `full-access` can no longer disable them.
  *
- * The access facts are the ones the analysis already proved. An empty list is
- * `unknown`, never `allow`: a unit whose effect nobody can state is exactly what
- * the fallback, the model resolver and C2 exist for.
+ * The access facts are the ones the analysis already proved. An unproven effect
+ * is no opinion: the `policy` node turns an incomplete parse into an ask, and a
+ * call whose links all abstain stays `unknown` (the publisher maps it to
+ * `allow`, or `escalate` for a host-execution request).
  *
- * An explicit one-time elevation is an `escalate` ask, so later grants cannot
- * replace approval of its selected tier. Default requests fail closed on
- * unproven effects; Host requests stay reviewable because a human approves
- * the exact command.
+ * An explicit one-time elevation is an `escalate`: later grants cannot erase
+ * that escalation, so the approval of its selected tier always goes through a
+ * reviewer that may approve an escalation.
  */
 import type { PermissionMode } from "../../../contracts";
 import type { ApprovalContext, UnitAccessFact } from "../facts";
@@ -32,7 +30,6 @@ export function createModeBaseHandler(options: ModeBaseOptions = {}): Handler {
   return Object.freeze({
     id: "builtin/mode-base",
     priority: MODE_BASE_PRIORITY,
-    kind: "base" as const,
     evaluate: (context: ApprovalContext): HandlerResult => baseOpinion(context, options.strictApproval === true),
   });
 }
@@ -55,11 +52,10 @@ function baseOpinion(context: ApprovalContext, strictApproval: boolean): Handler
         return { action: "deny", reason: { code: "MODE_ELEVATION_DENIED", detail: "default elevation does not cover this scope" } };
       }
     }
-    // A Host request is always human-gated: even unproven or unsafe facts stay
-    // reviewable, because the reviewer approves the exact command text.
+    // A Host request is always reviewer-gated: even unproven or unsafe facts
+    // stay reviewable, because the reviewer approves the exact command text.
     return {
-      action: "ask",
-      askFor: "escalate",
+      action: "escalate",
       reason: { code: "MODE_ELEVATION_DENIED", detail: `one-time ${elevation.tier} execution was requested in ${mode} mode` },
     };
   }
@@ -80,7 +76,7 @@ function baseOpinion(context: ApprovalContext, strictApproval: boolean): Handler
   return defaultOpinion(mode, facts, strictApproval);
 }
 
-/** No proven access is `unknown`, not "nothing to see". */
+/** No proven access is unproven, not "nothing to see". */
 function provenAccess(facts: readonly UnitAccessFact[]): readonly UnitAccessFact[] {
   return facts.length === 0 ? [{ kind: "unknown" }] : facts;
 }
@@ -109,8 +105,7 @@ function defaultOpinion(
 ): HandlerResult {
   if (facts.some((fact) => fact.externalDelete === true)) {
     return {
-      action: "ask",
-      askFor: "escalate",
+      action: "escalate",
       reason: { code: "MODE_ELEVATION_DENIED", detail: "external deletion needs approval" },
     };
   }
@@ -119,8 +114,7 @@ function defaultOpinion(
   }
   if (facts.some((fact) => fact.kind === "write" && fact.external === true)) {
     return {
-      action: "ask",
-      askFor: "escalate",
+      action: "escalate",
       reason: { code: "MODE_ELEVATION_DENIED", detail: "external writes need approval" },
     };
   }
@@ -128,13 +122,18 @@ function defaultOpinion(
     return { action: "ask", reason: { code: "MODE_ELEVATION_DENIED", detail: "destructive work needs approval" } };
   }
   if (facts.some((fact) => fact.kind === "unknown")) {
-    return { action: "unknown", reason: { code: "UNKNOWN_DENIED", detail: "the effect could not be proven" } };
+    // The policy node owns the incomplete-parse ask; an unproven effect on a
+    // complete parse is no opinion, not a second guess at the same facts.
+    return { action: "pass" };
   }
   if (isProvenLocal(facts)) {
-    if (strictApproval) return { action: "unknown", reason: { code: "MODE_ELEVATION_DENIED", detail: "strict approval is required" } };
+    if (strictApproval) {
+      return { action: "ask", reason: { code: "MODE_ELEVATION_DENIED", detail: "strict approval is required" } };
+    }
     return { action: "allow" };
   }
-  return { action: "unknown", reason: { code: "UNKNOWN_DENIED", detail: "the effect could not be proven" } };
+  void mode;
+  return { action: "pass" };
 }
 
 /**

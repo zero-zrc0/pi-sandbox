@@ -20,7 +20,6 @@ export function createSensitivePathsHandler(): Handler {
   return Object.freeze({
     id: "builtin/sensitive-paths",
     priority: SENSITIVE_PATHS_PRIORITY,
-    kind: "restriction" as const,
     evaluate: (context: ApprovalContext): HandlerResult => {
       const refs = context.unit.sensitive ?? [];
       if (refs.length === 0) return { action: "pass" };

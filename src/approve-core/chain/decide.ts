@@ -6,10 +6,10 @@
  * same ordered chain for every unit, so two units of one call can never see
  * different rule sets, different modes or a partially updated state.
  *
- * A handler fault (throw, malformed result, kind violation) is not converted
- * into a verdict here: it is returned as `fault` so the caller fails the step
- * closed, which keeps the existing runtime semantics (one node fault = the step's
- * fault fallback) without inventing a second fail-closed policy.
+ * A handler fault (throw or malformed result) is not converted into a verdict
+ * here: it is returned as `fault` so the caller fails the step closed, which
+ * keeps the runtime semantics (one node fault = the step's fault fallback)
+ * without inventing a second fail-closed policy.
  */
 import type { PermissionMode } from "../../contracts";
 import type { ApprovalContext, ChainCallFacts, ChainChannel, ChainUnitFacts } from "./facts";
@@ -22,7 +22,7 @@ import {
   type OrderHandlersFailure,
   type UnitVerdict,
 } from "./run";
-import { askVerdict, NO_VERDICT, type Verdict } from "./verdict";
+import { escalateVerdict, NO_VERDICT, type Verdict } from "./verdict";
 
 export interface DecideOptions {
   readonly mode: PermissionMode;
@@ -47,9 +47,7 @@ export async function decideCall(
   const ordered = orderHandlers(options.handlers);
   if (!ordered.ok) {
     return {
-      verdict: askVerdict({ code: "APPROVAL_ERROR", detail: ordered.reason }, "chain", {
-        askFor: "escalate",
-      }),
+      verdict: escalateVerdict({ code: "APPROVAL_ERROR", detail: ordered.reason }, "chain"),
       units: [],
       ordering: ordered.reason,
     };
@@ -62,10 +60,9 @@ export async function decideCall(
     units.push({ unitId: unit.unitId, verdict: outcome.verdict, steps: outcome.steps });
     if (outcome.fault !== undefined) {
       return {
-        verdict: askVerdict(
+        verdict: escalateVerdict(
           { code: "APPROVAL_ERROR", detail: `${outcome.fault.handlerId}: ${outcome.fault.reason}` },
           outcome.fault.handlerId,
-          { askFor: "escalate" },
         ),
         units,
         fault: outcome.fault,

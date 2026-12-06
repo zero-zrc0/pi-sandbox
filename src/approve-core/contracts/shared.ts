@@ -12,11 +12,12 @@ import type { JsonValue } from "../../json";
 import { isReasonCode, type Reason } from "../reasons";
 import {
   MAX_REASON_LENGTH,
-  type CallDecision,
+  type CallDecisionEntry,
+  type CallDecisionState,
   type CallReason,
   type CallState,
   type Decision,
-  type UnitState,
+  type ReviewDecision,
 } from "./types";
 
 /** Capture objects created by `captureStep` in this process. */
@@ -32,12 +33,22 @@ export function isSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
 }
 
+/** A decision a node may write; `unknown` is not one of them. */
 export function isDecision(value: unknown): value is Decision {
-  return value === "allow" || value === "ask" || value === "deny";
+  return value === "allow" || value === "ask" || value === "escalate" || value === "deny";
 }
 
-export function isCallDecision(value: unknown): value is CallDecision {
-  return isDecision(value) || value === "escalate";
+export function isCallDecisionState(value: unknown): value is CallDecisionState {
+  return value === "unknown" || isDecision(value);
+}
+
+export function isCallDecisionEntry(value: unknown): value is CallDecisionEntry {
+  return isRecord(value) && isDecision(value.decision) &&
+    typeof value.toolCallId === "string";
+}
+
+export function isReviewDecision(value: unknown): value is ReviewDecision {
+  return value === "approve" || value === "deny" || value === "defer";
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,27 +92,76 @@ export function jsonBytes(value: JsonValue): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
 }
 
-export function summaryReason(unit: UnitState): CallReason {
-  return freezeTree({
-    unitId: unit.unitId,
-    decision: unit.decision,
-    ...(unit.decision === "deny" ? { nodeId: unit.source } : {}),
-    ...(unit.askFor === undefined ? {} : { askFor: unit.askFor }),
-    ...(unit.reason === undefined ? {} : { reason: unit.reason }),
-    ...(unit.review === undefined ? {} : {
+/**
+ * The call decision state machine. `unknown` is the initial state only, `deny`
+ * is terminal, and `escalate` never downgrades to `ask`.
+ */
+const TRANSITIONS: Readonly<Record<CallDecisionState, readonly CallDecisionState[]>> = Object.freeze({
+  unknown: Object.freeze(["allow", "ask", "escalate", "deny"] as const),
+  allow: Object.freeze(["ask", "escalate", "deny"] as const),
+  ask: Object.freeze(["allow", "escalate", "deny"] as const),
+  escalate: Object.freeze(["allow", "deny"] as const),
+  deny: Object.freeze([] as const),
+});
+
+/** Whether one adopted decision may replace the call's current state. */
+export function canTransitionCall(
+  from: CallDecisionState,
+  to: CallDecisionState,
+): boolean {
+  return (TRANSITIONS[from] as readonly CallDecisionState[]).includes(to);
+}
+
+/**
+ * The host-execution upgrade: a call carrying a one-time execution request can
+ * never stop at a plain ask, because the request itself is the escalation.
+ */
+export function upgradeForHostExecution(
+  call: CallState,
+  decision: Decision,
+): Decision {
+  return decision === "ask" && call.hostExecutionRequest !== undefined ? "escalate" : decision;
+}
+
+/**
+ * The decision the call would resolve to if it were published now: an adopted
+ * review overrides the rule decision, otherwise the rule decision stands.
+ */
+export function effectiveCallDecision(call: CallState): CallDecisionState {
+  if (call.review !== undefined) {
+    return call.review.decision === "approve" ? "allow" : "deny";
+  }
+  return call.decision;
+}
+
+/** A call is denied when its rule decision is deny or a review denied it. */
+export function callDenied(call: CallState): boolean {
+  return call.decision === "deny" || call.review?.decision === "deny";
+}
+
+/** A call still waits for a reviewer while it is an unreviewed ask/escalate. */
+export function callPendingReview(call: CallState): boolean {
+  return call.review === undefined && (call.decision === "ask" || call.decision === "escalate");
+}
+
+/** The call-level reason list of the current frozen state, for summaries. */
+export function summaryReasons(call: CallState): readonly CallReason[] {
+  const current = {
+    decision: call.decision,
+    ...(call.source.length === 0 ? {} : { nodeId: call.source }),
+    ...(call.reason === undefined ? {} : { reason: call.reason }),
+    ...(call.review === undefined ? {} : {
       review: {
-        decision: unit.review.decision,
-        nodeId: unit.review.nodeId,
-        ...(unit.review.reason === undefined ? {} : { reason: unit.review.reason }),
+        decision: call.review.decision,
+        nodeId: call.review.nodeId,
+        ...(call.review.reason === undefined ? {} : { reason: call.review.reason }),
       },
     }),
-  });
+  };
+  return Object.freeze([freezeTree(current)]);
 }
 
-export function callDenied(call: CallState): boolean {
-  return call.units.some((unit) => unit.decision === "deny" || unit.review?.decision === "deny");
-}
-
-export function isInitialUnit(unit: UnitState): boolean {
-  return unit.history.length === 1 && unit.history[0]?.nodeId === "structure-analysis";
+/** True for the initial call history record `prepareStep` writes. */
+export function isInitialCall(call: CallState): boolean {
+  return call.history.length === 1 && call.history[0]?.nodeId === "structure-analysis";
 }

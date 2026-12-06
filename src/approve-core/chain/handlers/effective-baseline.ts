@@ -19,7 +19,6 @@ export function createEffectiveBaselineHandler(options: {
   return Object.freeze({
     id: "builtin/effective-baseline",
     priority: EFFECTIVE_BASELINE_PRIORITY,
-    kind: "base" as const,
     evaluate: (context: ApprovalContext): HandlerResult => {
       if (context.channel === "normal" && context.call.parentToolCallId !== undefined) {
         return { action: "pass" };

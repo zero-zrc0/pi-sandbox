@@ -7,7 +7,9 @@
  *
  * 1. `deny` ends the chain immediately — later links never execute, so they can
  *    never revive the call.
- * 2. An ask remains the rule verdict; reviewers record an exact-call outcome separately.
+ * 2. The last non-`pass` opinion wins; there is no ask-sticky rule and no
+ *    handler kind. The link order alone expresses strength, and `escalate` is
+ *    never downgraded to `ask`.
  * 3. A link that throws or returns a malformed result is a **fault**, not an
  *    opinion: the runner stops and reports it, so the caller fails the step
  *    closed instead of guessing what the link meant.
@@ -20,16 +22,14 @@ import {
   composeVerdict,
   isHandlerResult,
   strongestVerdict,
-  type HandlerKind,
   type HandlerResult,
   type Verdict,
 } from "./verdict";
 
 export interface Handler {
   readonly id: string;
-  /** Lower runs first. Built-ins use 0/10/20/30/40/50/60, users 70-990. */
+  /** Lower runs first. Built-ins use 0/5/10/20/25/27/30/40/60, users 70-990. */
   readonly priority: number;
-  readonly kind: HandlerKind;
   evaluate(context: ApprovalContext): HandlerResult | Promise<HandlerResult>;
 }
 
@@ -37,8 +37,7 @@ export type OrderHandlersFailure =
   | "invalid-handlers"
   | "invalid-handler"
   | "duplicate-handler-id"
-  | "invalid-priority"
-  | "invalid-kind";
+  | "invalid-priority";
 
 export type OrderHandlersResult =
   | { readonly ok: true; readonly handlers: readonly Handler[] }
@@ -47,11 +46,8 @@ export type OrderHandlersResult =
 /** One link's contribution, kept for the audit trail. */
 export interface ChainStep {
   readonly handlerId: string;
-  readonly kind: HandlerKind;
   readonly priority: number;
   readonly result: HandlerResult;
-  /** Set when the link violated its kind or returned nothing usable. */
-  readonly violation?: string;
   /** Set when `evaluate` threw; the runner then stops. */
   readonly fault?: string;
 }
@@ -70,8 +66,8 @@ export interface ChainFault {
 
 /**
  * A handler list is data, not code: it must never silently drop a link. Ids are
- * unique (they appear in the audit trail), priorities are safe integers so the
- * order is total, and only the three documented kinds exist.
+ * unique (they appear in the audit trail) and priorities are safe integers so
+ * the order is total.
  */
 export function orderHandlers(handlers: readonly Handler[]): OrderHandlersResult {
   if (!Array.isArray(handlers)) return { ok: false, reason: "invalid-handlers" };
@@ -90,13 +86,6 @@ export function orderHandlers(handlers: readonly Handler[]): OrderHandlersResult
     seen.add(handler.id);
     if (!Number.isSafeInteger(handler.priority)) {
       return { ok: false, reason: "invalid-priority" };
-    }
-    if (
-      handler.kind !== "base" &&
-      handler.kind !== "restriction" &&
-      handler.kind !== "grant"
-    ) {
-      return { ok: false, reason: "invalid-kind" };
     }
   }
   const ordered = handlers
@@ -124,7 +113,6 @@ export async function runChain(
       const reason = error instanceof Error ? error.message : "threw";
       steps.push({
         handlerId: handler.id,
-        kind: handler.kind,
         priority: handler.priority,
         result: { action: "pass" },
         fault: reason,
@@ -139,10 +127,9 @@ export async function runChain(
     if (!isHandlerResult(raw)) {
       steps.push({
         handlerId: handler.id,
-        kind: handler.kind,
         priority: handler.priority,
         result: { action: "pass" },
-        violation: "invalid-handler-result",
+        fault: "invalid-handler-result",
       });
       return {
         verdict,
@@ -151,22 +138,12 @@ export async function runChain(
       };
     }
 
-    const composed = composeVerdict(verdict, raw, handler.kind, handler.id);
-    verdict = composed.verdict;
+    verdict = composeVerdict(verdict, raw, handler.id);
     steps.push({
       handlerId: handler.id,
-      kind: handler.kind,
       priority: handler.priority,
       result: raw,
-      ...(composed.violation === undefined ? {} : { violation: composed.violation }),
     });
-    if (composed.violation !== undefined) {
-      return {
-        verdict,
-        steps,
-        fault: { handlerId: handler.id, reason: composed.violation },
-      };
-    }
     // Deny short-circuits: the remaining links must not run at all.
     if (verdict.state === "deny") return { verdict, steps };
   }
@@ -181,19 +158,17 @@ export interface UnitVerdict {
 }
 
 export interface CallVerdict {
-  /** The call-level verdict: any deny wins, then any ask, else allow. */
+  /** The call-level verdict: any deny wins, then escalate, ask, allow. */
   readonly verdict: Verdict;
   readonly units: readonly UnitVerdict[];
 }
 
 /**
- * Fold unit verdicts into one call verdict (v4 §3 combine): `deny > ask >
- * allow`. A call whose asking units include an escalation ask stays escalated as
- * a whole, so no resolver may auto-approve the rest of it.
+ * Fold unit verdicts into one call verdict (v4 §3 combine): `deny > escalate >
+ * ask > allow > unknown`. A call whose units include an escalation stays
+ * escalated as a whole, so no resolver may auto-approve the rest of it.
  */
 export function combineCall(units: readonly UnitVerdict[]): Verdict {
-  if (units.length === 0) {
-    return strongestVerdict([]);
-  }
+  if (units.length === 0) return strongestVerdict([]);
   return strongestVerdict(units.map((unit) => unit.verdict));
 }

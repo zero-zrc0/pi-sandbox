@@ -18,8 +18,10 @@ import {
 } from "./types";
 
 /**
- * Freeze the analysis result. Every unit starts at ask; the analysis node
- * cannot decide a unit, rewrite the original call or create a new tool call.
+ * Freeze the analysis result. Every call starts `unknown`; the units are
+ * analysis metadata (the fragments the structure analysis found), never a
+ * decision, a review or a history of their own. The analysis cannot decide a
+ * call, rewrite the original call or create a new tool call.
  */
 export function prepareStep(
   capture: StepCapture,
@@ -43,9 +45,6 @@ export function prepareStep(
 
   for (const candidate of data) {
     if (!isRecord(candidate)) return { ok: false, reason: "invalid-unit" };
-    if (Object.prototype.hasOwnProperty.call(candidate, "decision")) {
-      return { ok: false, reason: "initial-state-not-ask" };
-    }
     if (!hasExactKeys(candidate, ["toolCallId", "unitId", "actionDigest", "reason"])) {
       return { ok: false, reason: "invalid-unit" };
     }
@@ -83,17 +82,11 @@ export function prepareStep(
     const callUnits = grouped.get(call.toolCallId)!;
     const unitStates = callUnits.map((unit) => freezeTree({
       unitId: unit.unitId,
-      decision: "ask" as const,
       reason: unit.reason,
-      source: "structure-analysis",
-      history: [{
-        revision: 1,
-        nodeId: "structure-analysis",
-        priority: null,
-        decision: "ask" as const,
-        reason: unit.reason,
-      }],
     }));
+    // The call starts undecided. The analysis reason is kept as the initial
+    // history description only; it is not a decision.
+    const analysisReason = clipAnalysisReason(callUnits.map((unit) => unit.reason).join("; "));
     return freezeTree({
       toolCallId: call.toolCallId,
       ...(call.parentToolCallId === undefined
@@ -105,8 +98,17 @@ export function prepareStep(
       ...(call.hostExecutionRequest === undefined
         ? {}
         : { hostExecutionRequest: call.hostExecutionRequest }),
-      ...(call.hostExecutionRequest === undefined ? {} : { askFor: "escalate" as const }),
       digest: call.digest,
+      decision: "unknown" as const,
+      source: "structure-analysis",
+      reason: analysisReason,
+      history: [{
+        revision: 1,
+        nodeId: "structure-analysis",
+        priority: null,
+        decision: "unknown" as const,
+        reason: analysisReason,
+      }],
       units: unitStates,
     });
   });
@@ -122,4 +124,11 @@ export function prepareStep(
   const state = freezeTree({ ...facts, digest: jsonDigest(facts) });
   STATES.add(state);
   return { ok: true, state };
+}
+
+/** Keep the initial analysis description bounded; it is display metadata. */
+function clipAnalysisReason(reason: string): string {
+  return reason.length > MAX_REASON_LENGTH
+    ? `${reason.slice(0, MAX_REASON_LENGTH - 3)}...`
+    : reason;
 }

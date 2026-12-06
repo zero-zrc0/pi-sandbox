@@ -52,7 +52,6 @@ export function createSandboxDefaultRunHandler(options: SandboxDefaultRunOptions
   const handler: Handler = {
     id: SANDBOX_DEFAULT_RUN_ID,
     priority: SANDBOX_DEFAULT_RUN_PRIORITY,
-    kind: "base",
     evaluate: (context: ApprovalContext): HandlerResult => sandboxDefaultRun(context, options),
   };
   return Object.freeze(handler);

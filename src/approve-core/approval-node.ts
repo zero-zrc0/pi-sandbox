@@ -2,12 +2,18 @@ import { applyNodeResult, type ApplyNodeResultResult, type NodeResult } from "./
 import { applyBuiltinPolicyResult, applyBuiltinReviewerResult } from "./contracts/apply";
 import type { NodeHost, StepContext } from "./runtime";
 import type { ApprovalNodeContext } from "../sdk";
-import { callDenied, isInitialUnit, STATES } from "./contracts/shared";
+import { callDenied, STATES } from "./contracts/shared";
 import { jsonDigest } from "../json";
-import { BUILTIN_DECISION_NODE, BUILTIN_SESSION_REVIEW_NODE, isBuiltinModelNode } from "./node-ids";
+import { BUILTIN_POLICY_NODE, BUILTIN_SESSION_MEMORY_NODE, isBuiltinModelNode } from "./node-ids";
 
 export const APPROVAL_NODE_BRAND = Symbol.for("@sirzero/pi-sandbox/approval-node/v1");
 
+/**
+ * The one node base class. A node may write one decision per call and, when it
+ * is a reviewer, one review per call; the contract validates the transition,
+ * the reviewer whitelist and the limits. There is no handler kind: any node may
+ * state allow, ask, escalate or deny.
+ */
 export abstract class ApprovalNode {
   readonly id: string;
 
@@ -33,21 +39,12 @@ export abstract class ApprovalNode {
       result?.reviews?.some((review) => !targets.has(review.toolCallId)))) {
       return { ok: false, reason: "unknown-tool-call-id" };
     }
-    if (context.node.kind !== undefined && Array.isArray(result?.decisions)) {
-      const invalid = result.decisions.some((decision) => {
-        if (context.node.kind === "restriction") return decision.decision === "allow" || decision.decision === "escalate";
-        if (decision.decision !== "allow") return true;
-        const unit = context.state.calls.find((call) => call.toolCallId === decision.toolCallId)
-          ?.units.find((entry) => entry.unitId === decision.unitId);
-        return unit === undefined || unit.decision !== "ask" || !isInitialUnit(unit);
-      });
-      if (invalid) return { ok: false, reason: "node-permission-denied" };
-    }
-    const apply = context.node.position === "post" && isBuiltinModelNode(this.id)
-      ? applyBuiltinReviewerResult
-      : (context.node.position === "front" && this.id === BUILTIN_DECISION_NODE) ||
-          (context.node.position === "post" && this.id === BUILTIN_SESSION_REVIEW_NODE)
-        ? applyBuiltinPolicyResult : applyNodeResult;
+    const apply = (context.node.position === "front" && this.id === BUILTIN_POLICY_NODE) ||
+        (context.node.position === "post" && this.id === BUILTIN_SESSION_MEMORY_NODE)
+      ? applyBuiltinPolicyResult
+      : context.node.position === "post" && isBuiltinModelNode(this.id)
+        ? applyBuiltinReviewerResult
+        : applyNodeResult;
     return apply(context.state, {
       node: { id: this.id, priority: context.node.priority },
       evaluatedRevision: context.state.revision,

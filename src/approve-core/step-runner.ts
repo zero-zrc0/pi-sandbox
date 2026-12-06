@@ -16,7 +16,7 @@ import type {
   ChainAuditEntry,
   ChainReviewChange,
   ChainRunStatus,
-  ChainUnitChange,
+  ChainCallChange,
   HumanApprover,
   NodeBinding,
   RunStepChainInput,
@@ -248,7 +248,7 @@ function sanitizeNodeAudit(entry: ChainAuditEntry): ChainAuditEntry {
   return Object.freeze({ ...entry, reason: sanitizeAuditReason(entry.reason) });
 }
 
-function sanitizeUnitChanges(changes: readonly ChainUnitChange[]): readonly ChainUnitChange[] {
+function sanitizeCallChanges(changes: readonly ChainCallChange[]): readonly ChainCallChange[] {
   return Object.freeze(changes.map((change) =>
     Object.freeze({
       ...change,
@@ -578,7 +578,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       selectedFilePaths: input.selectedFilePaths,
       onAudit: (event) => {
         if (event.kind === "node") notifyAudit({ ...event, entry: sanitizeNodeAudit(event.entry) });
-        else if (event.kind === "unit-change") notifyAudit({ ...event, changes: sanitizeUnitChanges(event.changes) });
+        else if (event.kind === "call-change") notifyAudit({ ...event, changes: sanitizeCallChanges(event.changes) });
         else if (event.kind === "review-change") notifyAudit({ ...event, changes: sanitizeReviewChanges(event.changes) });
         else notifyAudit(event);
       },

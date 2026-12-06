@@ -10,18 +10,15 @@ export {
   askVerdict,
   composeVerdict,
   denyVerdict,
+  escalateVerdict,
   isHandlerResult,
   isResolverEligible,
   NO_VERDICT,
-  strongerAskTarget,
   strongestVerdict,
   unknownVerdict,
 } from "./verdict";
 export type {
-  AskTarget,
-  ComposeOutcome,
   Decision,
-  HandlerKind,
   HandlerResult,
   Verdict,
   VerdictState,
@@ -63,6 +60,5 @@ export {
   EXPLICIT_RULE_GRANT_PRIORITY,
   EXPLICIT_RULE_RESTRICTION_PRIORITY,
 } from "./handlers/explicit-rules";
-export { createFallbackHandler, FALLBACK_PRIORITY } from "./handlers/fallback";
 export { createModeBaseHandler, MODE_BASE_PRIORITY } from "./handlers/mode-base";
 export { createSensitivePathsHandler, SENSITIVE_PATHS_PRIORITY } from "./handlers/sensitive-paths";
