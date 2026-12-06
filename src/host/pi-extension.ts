@@ -26,7 +26,6 @@ import type {
 import { formatPiSandboxError } from "../error-format";
 import { sentenceFor } from "#approve-core/reasons";
 import type {
-  CallReason,
   StepCapture,
   Reason,
   ReasonCode,
@@ -484,35 +483,41 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   // Outcome mapping (§6 result mapping)
   // -------------------------------------------------------------------------
 
+  /**
+   * Map one published step outcome onto the host answer.
+   *
+   * The host executes a tool by itself only for an approved elevation: a final
+   * `allow` on a call that carries a host-execution request. Every unresolved
+   * `escalate` is a block — an elevation request that no approver resolved
+   * cannot cross the sandbox boundary, and an ordinary call may never receive
+   * host execution in the first place.
+   */
   function answerFor(
     outcome: StepOutcome | { readonly decision: "reason"; readonly reason: Reason },
-    allowHostExecution: boolean,
     executionRequest?: ToolElevationRequest,
   ): ReviewAnswer {
     if (outcome.decision === "reason") {
       return blockedWithReason(outcome.reason);
     }
-    if (outcome.decision === "allow") return undefined;
     if (outcome.decision === "blocked") {
       return blockedWithReason(reasonForBlockedOutcome(outcome.reason));
     }
-    const reviewDenial = outcome.result.reasons.find((entry) => entry.review?.decision === "deny")?.review?.reason;
-    const deniedReason = outcome.result.reasons.find((entry) => entry.decision === "deny")?.reason;
     if (outcome.decision === "deny") {
+      const reviewDenial = outcome.result.reasons.find((entry) => entry.review?.decision === "deny")?.review?.reason;
+      const deniedReason = outcome.result.reasons.find((entry) => entry.decision === "deny")?.reason;
       const reason = reviewDenial ?? deniedReason;
       return typeof reason === "object" && reason !== null
         ? blockedWithReason(reason)
         : { block: true, reason: sentenceFor("UNKNOWN_DENIED") };
     }
-    const dangerConfirmation = (entry: CallReason) =>
-      (entry.decision === "ask" || entry.decision === "escalate") && entry.reason !== undefined &&
-      typeof entry.reason === "object" && entry.reason.code === "DANGER_DENIED";
-    const sandboxReview = executionRequest === undefined && outcome.result.reasons.some(dangerConfirmation) &&
-      outcome.result.reasons.every((entry) => entry.decision === "allow" || dangerConfirmation(entry));
-    if (sandboxReview) return undefined;
-    return allowHostExecution
-      ? { kind: "host-execution", reason: executionRequest?.reason ?? sentenceFor("APPROVAL_ERROR") }
-      : { block: true, reason: sentenceFor("ORDINARY_HOST_FORBIDDEN"), reasonCode: "ORDINARY_HOST_FORBIDDEN" };
+    if (outcome.decision === "escalate") {
+      return blockedAnswer(
+        executionRequest === undefined ? "ORDINARY_HOST_FORBIDDEN" : "HOST_EXECUTION_UNAVAILABLE",
+      );
+    }
+    return executionRequest === undefined
+      ? undefined
+      : { kind: "host-execution", reason: executionRequest.reason };
   }
 
   /** Keep the structured code beside the sentence so the deny audit can name it. */
@@ -795,7 +800,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       const review = reason.review?.decision === "deny" ? reason.review : undefined;
       const nodeId = review?.nodeId ?? reason.nodeId;
       const detail = review?.reason ?? reason.reason;
-      return nodeId === undefined ? [] : [{ unitId: reason.unitId, nodeId,
+      return nodeId === undefined ? [] : [{ nodeId,
         ...(detail === undefined ? {} : { reason: sanitizeAuditReason(detail) }) }];
     }) : [];
     audit({
@@ -891,7 +896,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         ? { requestedPath: input.requestedPath, resolvedPath: input.resolvedPath }
         : undefined;
       if (selectedFileTarget !== undefined) session.reviewPaths.set(event.toolCallId, selectedFileTarget);
-      return resolveApproval(session, ctx, event, { allowHostExecution: false }).finally(() => {
+      return resolveApproval(session, ctx, event, {}).finally(() => {
         if (selectedFileTarget !== undefined && session.reviewPaths.get(event.toolCallId) === selectedFileTarget) {
           session.reviewPaths.delete(event.toolCallId);
         }

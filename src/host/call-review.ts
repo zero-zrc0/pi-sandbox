@@ -55,7 +55,6 @@ export interface SandboxPort {
 
 export interface CallReviewOptions {
   readonly hostExecutionRequest?: ToolElevationRequest;
-  readonly allowHostExecution: boolean;
   readonly recordCallInMemory?: boolean;
   readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
 }
@@ -212,7 +211,6 @@ export interface CallReviewResolverDependencies {
   ) => void;
   readonly answerFor: (
     outcome: StepOutcome | { readonly decision: "reason"; readonly reason: Reason },
-    allowHostExecution: boolean,
     executionRequest?: ToolElevationRequest,
   ) => ReviewAnswer;
 }
@@ -257,7 +255,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
       try {
         const outcome = await prepared.handle.join(event.toolCallId, { cwd: ctx.cwd });
         auditStep(session, requestId, prepared, event, outcome);
-        return answerFor(outcome, input.allowHostExecution, input.hostExecutionRequest);
+        return answerFor(outcome, input.hostExecutionRequest);
       } finally {
         releasePreparedCall(session, prepared, event.toolCallId);
       }

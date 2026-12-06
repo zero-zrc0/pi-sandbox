@@ -160,7 +160,7 @@ export function formatPermissionStatus(snapshot: PermissionCommandSnapshot): str
 function formatApproverModel(snapshot: PermissionCommandSnapshot): string {
   const approver = snapshot.config.approver;
   const decision = snapshot.nodeConfig.nodes.some(
-    (node) => node.id === "builtin/decision-approver" && node.enabled,
+    (node) => node.id === "builtin/classifier-approver" && node.enabled,
   );
   if (decision) {
     if (approver.judge?.type === "custom") return `custom/${approver.judge.model}`;

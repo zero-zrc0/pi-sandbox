@@ -12,13 +12,14 @@
  * Every failure is a plain reason string; the caller decides which reasons are
  * fatal, keeps the audit line and owns the preparation's lifecycle.
  */
-import type { BashProgramFactsView, Reason, StepCapture, UnitPreparation } from "#approve-core/contracts";
+import type { BashProgramFactsView, StepCapture, UnitPreparation } from "#approve-core/contracts";
 import type { NodeBinding, SessionReviewPort } from "#approve-core/runtime";
 import type { ReviewerMode, ShellTargetReview } from "#approve-core/context/types";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
 import type { StepAnalysis } from "#approve-core/index";
-import { createSessionFallbackNode, type SandboxRunCapability } from "#approve-core/nodes/decision";
-import { createChainFrontBindings } from "#approve-core/nodes/decision/bindings";
+import { createSessionMemoryNode } from "#approve-core/nodes/session-memory";
+import type { SandboxRunCapability } from "#approve-core/nodes/policy";
+import { createChainFrontBindings } from "#approve-core/nodes/policy/bindings";
 import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
 import { normalizeToolTargets } from "#approve-core/utils/access-intent/input-normalizer";
 import { shellTargetReview } from "#approve-core/index";
@@ -115,7 +116,6 @@ function assembleNodes(
   const userBindings = ordered.filter((binding) => binding.position === "user");
   const postBindings = ordered.filter((binding) => binding.position !== "user");
   const reviewCache = new Map<string, ReturnType<SessionReviewPort>>();
-  const unresolvedReasons = new Map<string, Reason>();
   const sessionReviews: SessionReviewPort | undefined = input.sessionReviews === undefined ? undefined : (request) => {
     const existing = reviewCache.get(request.toolCallId);
     if (existing !== undefined) return existing;
@@ -132,9 +132,8 @@ function assembleNodes(
     workspaceRoot: input.cwd,
   });
   const front = createChainFrontBindings({
-    decision: {
+    policy: {
       mode: input.mode,
-      unresolvedReasons,
       cwd: input.cwd,
       rules: judgment.rules,
       evaluator: shared.evaluator,
@@ -163,8 +162,15 @@ function assembleNodes(
   });
   return Object.freeze([
     ...front,
-    ...userBindings.map((binding) => ({ ...binding, kind: judgment.userNodeKinds.get(binding.node.id) ?? "restriction" as const })),
-    { node: createSessionFallbackNode({ mode: input.mode, unresolvedReasons, ...(sessionReviews === undefined ? {} : { sessionReviews }) }), position: "post", priority: null },
+    ...userBindings,
+    {
+      node: createSessionMemoryNode({
+        mode: input.mode,
+        ...(sessionReviews === undefined ? {} : { sessionReviews }),
+      }),
+      position: "post",
+      priority: null,
+    },
     ...postBindings,
   ]);
 }

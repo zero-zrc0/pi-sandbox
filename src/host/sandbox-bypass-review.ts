@@ -64,7 +64,6 @@ export function createSandboxBypassReviewer(dependencies: {
             ? {}
             : { originalArguments: (input.originalArguments ?? input.arguments) as Record<string, unknown> }),
         },
-        allowHostExecution: true,
         recordCallInMemory: false,
         ...(input.selectedFileTarget === undefined ? {} : {
           selectedFileTargets: { [input.toolCallId]: input.selectedFileTarget },

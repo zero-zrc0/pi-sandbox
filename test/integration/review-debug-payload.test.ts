@@ -18,7 +18,7 @@ it("records the reviewer request and response JSON in the debug log", { timeout:
     mode: "auto-review",
     experimental: { sandboxEnabled: true },
     approver: { provider: "faux", model: "faux-1" },
-    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/decision-approver": { enabled: false } } },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } },
   }));
   const loader = new DefaultResourceLoader({
     cwd: layout.workspace, agentDir: layout.agent, noExtensions: true,

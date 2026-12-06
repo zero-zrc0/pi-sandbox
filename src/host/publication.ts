@@ -20,7 +20,7 @@ import type {
 } from "./extension-ports";
 import type { PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
-import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver";
+import { createClassifierApproverNode } from "#approve-core/nodes/decision-approver";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { isReviewDebugEnabled } from "../review-debug";
 import { boundedDebugPayload } from "../review-debug";
@@ -158,7 +158,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
           const startedAt = new Date().toISOString();
           const started = Date.now();
           if (debugEnabled) reviewDebug({ event: "review_request", sessionId: runtime.id,
-            node: "builtin/decision-approver", kind: "classifier",
+            node: "builtin/classifier-approver", kind: "classifier",
             provider: model.provider, modelId: model.id, startedAt,
             request: boundedDebugPayload({
               provider: model.provider,
@@ -167,7 +167,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
             }) });
           const result = await input.ctx.modelRegistry.classify(model, context, options);
           if (debugEnabled) reviewDebug({ event: "review_response", sessionId: runtime.id,
-            node: "builtin/decision-approver", kind: "classifier",
+            node: "builtin/classifier-approver", kind: "classifier",
             provider: model.provider, modelId: model.id, startedAt,
             endedAt: new Date().toISOString(), durationMs: Date.now() - started,
             stopReason: result.stopReason, response: boundedDebugPayload(result) });
@@ -182,7 +182,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         },
         now: Date.now,
         createLlmNode: createLlmApproverNode,
-        createDecisionNode: createDecisionApproverNode,
+        createClassifierNode: createClassifierApproverNode,
         ...(input.ctx.model === undefined
           ? {}
           : { currentModel: { provider: input.ctx.model.provider, modelId: input.ctx.model.id } }),

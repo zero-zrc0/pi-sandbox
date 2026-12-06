@@ -767,13 +767,6 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "restriction",
-                  "grant"
-                ]
-              },
               "options": {
                 "type": "object",
                 "propertyNames": {

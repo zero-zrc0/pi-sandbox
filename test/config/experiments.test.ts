@@ -21,7 +21,7 @@ describe("applyExperiments", () => {
   it("enabling the Decision reviewer disables the LLM approver", () => {
     const next = applyExperiments(buildConfig(), { decision: true });
 
-    expect(next.approval.nodes["builtin/decision-approver"]).toEqual({ enabled: true });
+    expect(next.approval.nodes["builtin/classifier-approver"]).toEqual({ enabled: true });
     expect(next.approval.nodes["builtin/llm-approver"]).toEqual({ enabled: false });
   });
 
@@ -29,7 +29,7 @@ describe("applyExperiments", () => {
     const current = applyExperiments(buildConfig(), { decision: true });
     const next = applyExperiments(current, { decision: false });
 
-    expect(next.approval.nodes["builtin/decision-approver"]).toEqual({ enabled: false });
+    expect(next.approval.nodes["builtin/classifier-approver"]).toEqual({ enabled: false });
     expect(next.approval.nodes["builtin/llm-approver"]).toEqual({ enabled: true });
   });
 
@@ -125,7 +125,7 @@ describe("applyExperiments", () => {
     const next = applyExperiments(current, { decision: true });
 
     expect(next.approver.judge).toEqual(current.approver.judge);
-    expect(next.approval.nodes["builtin/decision-approver"]).toEqual({ enabled: true });
+    expect(next.approval.nodes["builtin/classifier-approver"]).toEqual({ enabled: true });
   });
 
   it("leaves unrelated configuration sections unchanged", () => {

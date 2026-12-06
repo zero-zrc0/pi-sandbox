@@ -52,7 +52,6 @@ function node(overrides: Partial<EffectiveNode> & Pick<EffectiveNode, "id">): Ef
     position: "front",
     enabled: true,
     priority: null,
-    handlerKind: null,
     ...overrides,
   };
 }
@@ -60,13 +59,12 @@ function node(overrides: Partial<EffectiveNode> & Pick<EffectiveNode, "id">): Ef
 const NODES: readonly EffectiveNode[] = Object.freeze([
   node({ id: "builtin/powershell", enabled: true }),
   node({ id: "builtin/external-command", enabled: false }),
-  node({ id: "builtin/decision" }),
+  node({ id: "builtin/policy" }),
   node({
     id: "user/grant-node",
     source: "global",
     position: "user",
     priority: 3,
-    handlerKind: "grant",
     path: "/plugins/grant.js",
   }),
   node({
@@ -74,7 +72,6 @@ const NODES: readonly EffectiveNode[] = Object.freeze([
     source: "project",
     position: "user",
     priority: 1,
-    handlerKind: "restriction",
     path: "/plugins/restriction.js",
   }),
   node({ id: "builtin/llm-approver", position: "post" }),
@@ -170,16 +167,14 @@ describe("compileJudgmentInputs", () => {
     expect(compile().inputs.enabledShellNodes).toEqual(["builtin/powershell"]);
   });
 
-  it("binds each loaded user node to its declared link kind", () => {
-    expect([...compile().inputs.userNodeKinds]).toEqual([
-      ["user/grant-node", "grant"],
-      ["user/restriction-node", "restriction"],
-    ]);
-  });
-
-  it("leaves built-in nodes out of the user node kinds", () => {
-    const { inputs } = compile({ nodes: [node({ id: "builtin/decision" })] });
-    expect(inputs.userNodeKinds.size).toBe(0);
+  it("leaves user nodes and non-shell built-ins out of the shell node list", () => {
+    const { inputs } = compile({
+      nodes: [
+        node({ id: "builtin/policy" }),
+        node({ id: "user/grant-node", source: "global", position: "user", priority: 3, path: "/plugins/grant.js" }),
+      ],
+    });
+    expect(inputs.enabledShellNodes).toEqual([]);
   });
 
   // -------------------------------------------------------------------------

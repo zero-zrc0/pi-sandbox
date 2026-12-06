@@ -310,7 +310,7 @@ it("reviews one Pi batch once and delivers each call's own result", { timeout: 3
     mode: "auto-review",
     policy: { tool: { write: "ask" } },
     approver: { provider: "faux", model: "faux-1" },
-    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/decision-approver": { enabled: false } } },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } },
   });
   t.onTestFinished(() => session.dispose());
   const allowed = join(layout.workspace, "approved.txt");
@@ -352,7 +352,7 @@ it("reviews one Pi batch even when its calls contain more than 256 units", { tim
   const { session, model, errors } = await openSession(layout, {
     mode: "auto-review", policy: { tool: { write: "ask", bash: "ask" } },
     approver: { provider: "faux", model: "faux-1" },
-    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/decision-approver": { enabled: false } } },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } },
   });
   t.onTestFinished(() => session.dispose());
   const target = join(layout.workspace, "approved.txt");
@@ -399,14 +399,14 @@ it("loads an ApprovalNode from a separate SDK copy through a real Pi session", {
     "import { appendFileSync } from 'node:fs';",
     "export default class Restriction extends ApprovalNode {",
     `  constructor(context) { super(context); this.options = context.options; appendFileSync(${JSON.stringify(tracePath)}, context.id + ':' + context.options.reason + '\\n'); }`,
-    `  evaluate(step) { appendFileSync(${JSON.stringify(tracePath)}, 'called\\n'); return { decisions: step.state.calls.flatMap(call => call.units.map(unit => ({`,
-    "    toolCallId: call.toolCallId, unitId: unit.unitId, decision: 'deny',",
+    `  evaluate(step) { appendFileSync(${JSON.stringify(tracePath)}, 'called\\n'); return { decisions: step.state.calls.map(call => ({`,
+    "    toolCallId: call.toolCallId, decision: 'deny',",
     "    reason: { code: 'RULE_DENIED', detail: this.options.reason },",
-    "  }))) }; }",
+    "  })) }; }",
     "}",
   ].join("\n"));
   const { session, model, errors } = await openSession(layout, {
-    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction", options: { reason: "custom restriction" } } } },
+    mode: "default", approval: { nodes: { custom: { path: modulePath, options: { reason: "custom restriction" } } } },
   });
   t.onTestFinished(() => session.dispose());
   const target = join(layout.workspace, "blocked.txt");
@@ -433,7 +433,7 @@ it("blocks an invalid node and resumes after the module is corrected and reloade
   const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../src/sdk/index.ts", import.meta.url))).href;
   writeFileSync(modulePath, `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(tracePath)}, 'old\\n'); export default {};\n`);
   const { session, model, runner } = await openSession(layout, {
-    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction" } } },
+    mode: "default", approval: { nodes: { custom: { path: modulePath } } },
   });
   t.onTestFinished(() => session.dispose());
   const target = join(layout.workspace, "after-reload.txt");
@@ -480,7 +480,7 @@ it.for(["mjs", "js", "cjs", "json"] as const)("reloads a corrected local %s depe
     ? `const { appendFileSync } = require('node:fs'); appendFileSync(${JSON.stringify(tracePath)}, 'invalid\\n'); module.exports = {};\n`
     : `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(tracePath)}, 'invalid\\n'); export default {};\n`);
   const { session, model, runner } = await openSession(layout, {
-    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction" } } },
+    mode: "default", approval: { nodes: { custom: { path: modulePath } } },
   });
   t.onTestFinished(() => session.dispose());
   const target = join(layout.workspace, "dependency.txt");
@@ -496,7 +496,7 @@ it.for(["mjs", "js", "cjs", "json"] as const)("reloads a corrected local %s depe
   if (commonjs) {
     const jitiPath = createRequire(import.meta.url).resolve("jiti");
     writeFileSync(policyPath, extension === "json" ? '\uFEFF{"deny":false}\n' : "module.exports = false;\n");
-    writeFileSync(dependencyPath, `const deny = require('./policy.${policyExtension}')${extension === "json" ? ".deny" : ""}; const { createJiti } = require(${JSON.stringify(jitiPath)}); const { ApprovalNode } = createJiti(__filename)(${JSON.stringify(sdkPath)}); const { appendFileSync } = require('node:fs'); appendFileSync(${JSON.stringify(tracePath)}, deny ? 'restricted\\n' : 'valid\\n'); module.exports = class extends ApprovalNode { evaluate(step) { return { decisions: deny ? step.state.calls.flatMap(call => call.units.map(unit => ({ toolCallId: call.toolCallId, unitId: unit.unitId, decision: 'deny', reason: { code: 'RULE_DENIED' } }))) : [] }; } };\n`);
+    writeFileSync(dependencyPath, `const deny = require('./policy.${policyExtension}')${extension === "json" ? ".deny" : ""}; const { createJiti } = require(${JSON.stringify(jitiPath)}); const { ApprovalNode } = createJiti(__filename)(${JSON.stringify(sdkPath)}); const { appendFileSync } = require('node:fs'); appendFileSync(${JSON.stringify(tracePath)}, deny ? 'restricted\\n' : 'valid\\n'); module.exports = class extends ApprovalNode { evaluate(step) { return { decisions: deny ? step.state.calls.map(call => ({ toolCallId: call.toolCallId, decision: 'deny', reason: { code: 'RULE_DENIED' } })) : [] }; } };\n`);
   } else {
     writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'valid\\n'); export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } }\n`);
   }
@@ -504,7 +504,7 @@ it.for(["mjs", "js", "cjs", "json"] as const)("reloads a corrected local %s depe
   expect(await attemptWrite("allowed")).toMatchObject({ isError: false });
   expect(readFileSync(target, "utf8")).toBe("allowed");
   if (commonjs) writeFileSync(policyPath, extension === "json" ? '\uFEFF{"deny":true}\n' : "module.exports = true;\n");
-  else writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'restricted\\n'); export default class extends ApprovalNode { evaluate(step) { return { decisions: step.state.calls.flatMap(call => call.units.map(unit => ({ toolCallId: call.toolCallId, unitId: unit.unitId, decision: 'deny', reason: { code: 'RULE_DENIED' } }))) }; } }\n`);
+  else writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'restricted\\n'); export default class extends ApprovalNode { evaluate(step) { return { decisions: step.state.calls.map(call => ({ toolCallId: call.toolCallId, decision: 'deny', reason: { code: 'RULE_DENIED' } })) }; } }\n`);
   await runner.emitResourcesDiscover(layout.workspace, "reload");
   expect(await attemptWrite("denied")).toMatchObject({ isError: true, content: [{ text: "Danger denied." }] });
   expect(readFileSync(target, "utf8")).toBe("allowed");
@@ -521,7 +521,7 @@ it("disposes the previous node when a reload fails", { timeout: 30_000 }, async 
   const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../src/sdk/index.ts", import.meta.url))).href;
   writeFileSync(modulePath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } dispose() { appendFileSync(${JSON.stringify(tracePath)}, 'disposed\\n'); } }\n`);
   const { session, model, runner } = await openSession(layout, {
-    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction" } } },
+    mode: "default", approval: { nodes: { custom: { path: modulePath } } },
   });
   t.onTestFinished(() => session.dispose());
   const target = join(layout.workspace, "before-failure.txt");
@@ -1038,13 +1038,17 @@ it("does not let a remembered path allow cover an uncovered directory", { timeou
   // The remembered rule covers the project directory only, so the uncovered
   // root has to ask again instead of riding on the earlier session decision.
   expect(rendered).toHaveLength(2);
+  // The uncovered root is an escalation, and no session-level choice may
+  // resolve an escalation: the prompt offers only one-shot approve and deny.
+  expect(rendered[1]).not.toContain("本会话允许");
+  expect(rendered[1]).toContain("普通审批不能授予宿主权限");
   const writeResults = session.messages.filter(message => message.role === "toolResult");
   expect(writeResults).toMatchObject([
     { toolName: "write", isError: false },
-    // Outside the project there is no session approval to give: Default mode
-    // treats it as an escalation, and a session allow never approves one.
-    { toolName: "write", isError: true },
+    // The one-shot approval of the escalation is what writes this call; the
+    // remembered project scope never covered it.
+    { toolName: "write", isError: false },
   ]);
   expect(readFileSync(first, "utf8")).toBe("one");
-  expect(existsSync(other)).toBe(false);
+  expect(readFileSync(other, "utf8")).toBe("two");
 });

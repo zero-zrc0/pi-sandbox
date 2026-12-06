@@ -8,8 +8,7 @@
  * same inputs and never re-reads the live config owner.
  *
  * The compiler only shapes data. Rules and the default rule stay whatever
- * `PermissionManager.configSnapshot` synthesized for this agent, and the user
- * node kinds stay attached to the ids the node loader actually loaded.
+ * `PermissionManager.configSnapshot` synthesized for this agent.
  */
 import type { EffectiveNode } from "#approve-core/effective-nodes";
 import type { Rule } from "#approve-core/policy/rule";
@@ -21,9 +20,6 @@ import type { ApprovalChainConfig } from "./schema";
 
 /** Shell nodes whose enabled state decides whether their facts are collected. */
 const SHELL_NODE_IDS = ["builtin/powershell", "builtin/external-command"] as const;
-
-/** A user node's declared link kind; absent means `restriction`. */
-export type UserNodeKind = "restriction" | "grant";
 
 export interface JudgmentInputs {
   /** Config rules for the current agent; session rules stay per step. */
@@ -40,8 +36,6 @@ export interface JudgmentInputs {
   readonly mcpServerNames: readonly string[];
   /** Whether this generation grants the session workspace as a local path. */
   readonly sandboxEnabled: boolean;
-  /** Link kind per loaded user node id. */
-  readonly userNodeKinds: ReadonlyMap<string, UserNodeKind>;
 }
 
 /** The rule synthesis a compiled candidate reads; `PermissionManager` provides it. */
@@ -65,12 +59,8 @@ export interface JudgmentInputsInput {
 
 export function compileJudgmentInputs(input: JudgmentInputsInput): JudgmentInputs {
   const { rules, defaultRule } = input.ruleSource.configSnapshot(input.policy, input.agent);
-  const userNodeKinds = new Map<string, UserNodeKind>();
   const enabledShellNodes: string[] = [];
   for (const node of input.effectiveNodes) {
-    if (node.position === "user" && node.handlerKind !== null && node.handlerKind !== undefined) {
-      userNodeKinds.set(node.id, node.handlerKind);
-    }
     if (node.enabled && (SHELL_NODE_IDS as readonly string[]).includes(node.id)) {
       enabledShellNodes.push(node.id);
     }
@@ -87,6 +77,5 @@ export function compileJudgmentInputs(input: JudgmentInputsInput): JudgmentInput
     enabledShellNodes: Object.freeze(enabledShellNodes),
     mcpServerNames: Object.freeze([...input.policy.mcpServerNames]),
     sandboxEnabled: input.configuration.experimental.sandboxEnabled,
-    userNodeKinds,
   });
 }

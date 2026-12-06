@@ -721,6 +721,21 @@ describe("effective approval nodes", () => {
     const third = owner.reload();
     expect(third.nodeConfig.digest).not.toBe(first.nodeConfig.digest);
   });
+
+  it("rejects a renamed built-in id and names its replacement", () => {
+    const harness = createHarness();
+    harness.writeGlobal({
+      approval: { nodes: { "builtin/session-review": { enabled: true } } },
+    });
+
+    const snapshot = ownerFor(harness).snapshot();
+
+    expect(codes(snapshot)).toEqual(["node-config", "node-config"]);
+    const messages = snapshot.issues.map((issue) => issue.message).join("\n");
+    expect(messages).toContain("unknown-builtin-node");
+    expect(messages).toContain("builtin/session-review is now builtin/session-memory");
+    expect(snapshot.config.approval.nodes).toEqual({});
+  });
 });
 
 /* ------------------------------------------------------------------------- */
@@ -1163,13 +1178,13 @@ describe("global writes", () => {
       approval: {
         nodes: {
           "builtin/llm-approver": { enabled: true },
-          "builtin/decision-approver": { enabled: false },
+          "builtin/classifier-approver": { enabled: false },
         },
       },
     });
     const owner = ownerFor(harness);
     const decisionEnabled = (candidate: ApprovalChainConfigOwner): boolean | undefined =>
-      candidate.snapshot().nodeConfig.nodes.find((node) => node.id === "builtin/decision-approver")?.enabled;
+      candidate.snapshot().nodeConfig.nodes.find((node) => node.id === "builtin/classifier-approver")?.enabled;
     expect(decisionEnabled(owner)).toBe(false);
 
     expectSaveSuccess(owner.update(
@@ -1180,7 +1195,7 @@ describe("global writes", () => {
       ),
     ));
     const onDisk = JSON.parse(harness.globalFileContent());
-    expect(onDisk.approval.nodes["builtin/decision-approver"]).toEqual({ enabled: true });
+    expect(onDisk.approval.nodes["builtin/classifier-approver"]).toEqual({ enabled: true });
     expect(onDisk.approval.nodes["builtin/llm-approver"]).toEqual({ enabled: false });
     expect(onDisk.approver.judge).toMatchObject({ type: "pi-classifier", provider: "typesafe", model: "jev" });
     expect(decisionEnabled(ownerFor(harness))).toBe(true);

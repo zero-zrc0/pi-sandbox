@@ -317,7 +317,7 @@ function makeResult(
     revision: 2,
     generation,
     decision,
-    reasons: decision === "allow" ? [] : [{ unitId: `${toolCallId}:whole`, decision, askFor: decision === "escalate" ? "escalate" : undefined, reason: deniedReason }],
+    reasons: decision === "allow" ? [] : [{ decision, reason: deniedReason }],
     publishedAt,
     expiresAt: publishedAt + 300_000,
   } as unknown as FinalCallResult;
@@ -341,13 +341,11 @@ function chainState(
         arguments: call.arguments,
         argumentsDigest: call.argumentsDigest,
         digest: call.digest,
-        units: [{
-          unitId: `${call.toolCallId}:whole`,
-          decision,
-          reason: "worked-example unit",
-          source: "structure-analysis",
-          history: [],
-        }],
+        decision,
+        source: decision === "ask" ? "structure-analysis" : "builtin/policy",
+        reason: "worked-example call",
+        history: [],
+        units: [{ unitId: `${call.toolCallId}:whole`, reason: "worked-example unit" }],
       };
     }),
     digest: "state-digest",
@@ -421,7 +419,6 @@ function makeJudgmentInputs(overrides: Partial<JudgmentInputs> = {}): JudgmentIn
     enabledShellNodes: Object.freeze([]),
     mcpServerNames: Object.freeze([]),
     sandboxEnabled: false,
-    userNodeKinds: new Map(),
     ...overrides,
   }) as JudgmentInputs;
 }
@@ -997,24 +994,18 @@ describe("host tool call processing (§6)", () => {
     expect(observed).toEqual([["read"]]);
   });
 
-  it("allows an external grant to resolve a truly undecided call before fallback", async () => {
+  it("lets a user node allow a call the policy left undecided", async () => {
     const { runStepChain } = await import("#approve-core/runtime");
     const { captureStep } = await import("#approve-core/contracts");
     const grant: NodeBinding = {
       node: createBuiltinApprovalNode("user/grant", { evaluate: (step) => ({
-        decisions: step.state.calls.flatMap((call) => call.units.map((unit) => ({
-          toolCallId: call.toolCallId, unitId: unit.unitId, decision: "allow" as const,
-        }))),
+        decisions: step.state.calls.map((call) => ({
+          toolCallId: call.toolCallId, decision: "allow" as const,
+        })),
       }) }),
       position: "user", priority: 1,
     };
-    const publications: PublicationFactoryPort = {
-      async publish(input) {
-        return { ...makePublication(input.generation, "default", [grant]),
-          judgmentInputs: makeJudgmentInputs({ userNodeKinds: new Map([["user/grant", "grant"]]) }) };
-      },
-    };
-    const h = await harness({ publications, tools: [{ name: "bash" }], captureStep, runChain: runStepChain });
+    const h = await harness({ nodes: [grant], tools: [{ name: "bash" }], captureStep, runChain: runStepChain });
     expect(await h.toolCall("grant-call", "bash", { command: "unknown-command" })).toBeUndefined();
   });
 
@@ -1085,6 +1076,20 @@ describe("host tool call processing (§6)", () => {
     await waitFor(() => h.chain.calls.length === 1, "escalation chain run");
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-3", "escalate", 1));
     expect(await call).toMatchObject({
+      block: true,
+      reason: "This call cannot run with host permissions. Try to use request_tool_elevation.",
+    });
+  });
+
+  it("blocks an unresolved danger escalation instead of treating it as a sandbox review", async () => {
+    // The old `sandboxReview` special case let a DANGER_DENIED ask/escalate
+    // through; an escalation now stays unresolved until a reviewer approves it.
+    const h = await harness();
+    const call = h.toolCall("danger-call", "bash", { command: "rm -rf build" });
+    await waitFor(() => h.chain.calls.length === 1, "danger escalation chain run");
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "danger-call", "escalate", 1,
+      { code: "DANGER_DENIED", detail: "workspace-bulk-delete needs-confirmation recursive-delete" }));
+    expect(await call).toEqual({
       block: true,
       reason: "This call cannot run with host permissions. Try to use request_tool_elevation.",
     });
@@ -1412,7 +1417,7 @@ describe("host tool call processing (§6)", () => {
     ], 1);
     if (!results.ok) throw new Error("expected a successful chain result");
     h.chain.resolve({ ...results, results: results.results.map((result) => result.toolCallId === "call-b"
-      ? { ...result, reasons: result.reasons.map((reason) => ({ ...reason, nodeId: "builtin/decision" })) }
+      ? { ...result, reasons: result.reasons.map((reason) => ({ ...reason, nodeId: "builtin/policy" })) }
       : result) });
     expect(await first).toBeUndefined();
     h.memory.setManifest(undefined);
@@ -1426,7 +1431,7 @@ describe("host tool call processing (§6)", () => {
     expect(await second).toMatchObject({ block: true });
     expect(h.audit).toContainEqual(expect.objectContaining({
       kind: "step", toolCallId: "call-b", decision: "deny",
-      denials: [expect.objectContaining({ unitId: "call-b:whole", nodeId: "builtin/decision" })],
+      denials: [expect.objectContaining({ nodeId: "builtin/policy" })],
     }));
   });
 
@@ -1438,8 +1443,8 @@ describe("host tool call processing (§6)", () => {
     if (!result.ok) throw new Error("expected a successful chain result");
     const reason = { code: "RULE_DENIED" as const, detail: "command: secret-value" };
     h.chain.resolve({ ...result, results: result.results.map((entry) => ({ ...entry, reasons: [{
-      unitId: "unit-redacted", decision: "deny" as const,
-      ...(kind === "rule" ? { nodeId: "builtin/decision", reason }
+      decision: "deny" as const,
+      ...(kind === "rule" ? { nodeId: "builtin/policy", reason }
         : { review: { decision: "deny" as const, nodeId: "builtin/llm-approver", reason } }),
     }] })) });
     expect(await call).toMatchObject({ block: true });
@@ -1574,7 +1579,7 @@ describe("host tool call processing (§6)", () => {
         digest: "c",
         units: [],
       } as never,
-      summary: { toolCallId: "call-5", decision: "ask", askFor: "allow", reasons: [], pendingUnitIds: [] } as never,
+      summary: { toolCallId: "call-5", decision: "ask", reasons: [] } as never,
       state: {} as never,
       signal: new AbortController().signal,
     });
@@ -1601,12 +1606,12 @@ describe("host sandbox bypass channel (§6)", () => {
     const first = h.extension.reviewSandboxBypass(request, h.ctx as never);
     await waitFor(() => h.chain.calls.length === 1, "bypass chain run");
     const changed = h.extension.reviewSandboxBypass({ ...request, reason: "second" }, h.ctx as never);
-    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, request.toolCallId, "escalate", 1));
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, request.toolCallId, "allow", 1));
     expect(await changed).toEqual({ block: true, reason: "Host check failed." });
     expect(await first).toBeUndefined();
   });
 
-  it("answers an escalation in the dedicated bypass channel with a host-execution result", async () => {
+  it("answers an approved elevation in the dedicated bypass channel with a host-execution result", async () => {
     const h = await harness();
     const answerPromise = h.extension.reviewSandboxBypass(
       {
@@ -1619,10 +1624,32 @@ describe("host sandbox bypass channel (§6)", () => {
       h.ctx as never,
     );
     await waitFor(() => h.chain.calls.length === 1, "bypass chain run");
-    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6", "escalate", 1,
-      { code: "MODE_ELEVATION_DENIED", detail: "need host access" }));
+    // An approved elevation is a final `allow` on a call that carries the
+    // host-execution request; `escalate` would still be unresolved.
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6", "allow", 1));
     const answer = await answerPromise;
     expect(answer).toBeUndefined();
+  });
+
+  it("blocks an unresolved escalation in the dedicated bypass channel", async () => {
+    const h = await harness();
+    const answerPromise = h.extension.reviewSandboxBypass(
+      {
+        toolCallId: "call-6u",
+        targetToolName: "write",
+        arguments: { path: "a.txt", content: "x" },
+        reason: "need host access",
+        elevation: { tier: "host" },
+      },
+      h.ctx as never,
+    );
+    await waitFor(() => h.chain.calls.length === 1, "unresolved elevation chain run");
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-6u", "escalate", 1,
+      { code: "MODE_ELEVATION_DENIED", detail: "need host access" }));
+    expect(await answerPromise).toEqual({
+      block: true,
+      reason: "Host execution is not available for this call.",
+    });
   });
 
   it("refuses a bypass elevation when the approval chain denies it", async () => {
@@ -1674,7 +1701,7 @@ describe("host sandbox bypass channel (§6)", () => {
   it("shows classifier faults as the fixed approval error sentence", async () => {
     const { runStepChain } = await import("#approve-core/runtime");
     const { captureStep } = await import("#approve-core/contracts");
-    const binding = nodeBinding("builtin/decision-approver", "post", null);
+    const binding = nodeBinding("builtin/classifier-approver", "post", null);
     const faultingBinding: NodeBinding = {
       ...binding,
       node: createBuiltinApprovalNode(binding.node.id, {
@@ -1827,8 +1854,10 @@ describe("default human selector facts (§9)", () => {
   it("keeps a human-approved recursive deletion in the sandbox", async () => {
     const h = await harness({
       sandbox: { guard: async (_event, _ctx, review) => review({ ask: true }) },
+      // The danger ask was escalated, and the human approval resolved it to a
+      // final allow: the command runs inside the sandbox, never as host execution.
       runChain: async input => chainResult(input.capture, input.capture.directCalls[0]!.toolCallId,
-        "escalate", input.generation, { code: "DANGER_DENIED", detail: "workspace-bulk-delete needs-confirmation recursive-delete" }),
+        "allow", input.generation),
     });
     expect(await h.toolCall("delete-build", "bash", { command: "rm -rf build" })).toBeUndefined();
   });
@@ -1838,16 +1867,13 @@ describe("default human selector facts (§9)", () => {
       call: { toolCallId: "call-9", toolName: "write", arguments: { path: "a.txt", content: "secret" } } as never,
       summary: {
         toolCallId: "call-9",
-        decision: "ask",
-        askFor: escalation ? "escalate" : "allow",
+        decision: escalation ? "escalate" : "ask",
         reasons: [{
-          unitId: "u",
-          decision: "ask",
+          decision: escalation ? "escalate" : "ask",
           reason: escalation
-            ? { code: "SANDBOX_DENIED_OUTSIDE", detail: "sandbox blocked the write" }
+            ? { code: "DANGER_DENIED", detail: "sandbox blocked the write" }
             : { code: "SENSITIVE_PATH_DENIED", detail: "write outside workspace" },
         }],
-        pendingUnitIds: [],
       } as never,
       state: {} as never,
       signal: new AbortController().signal,
@@ -1991,15 +2017,14 @@ describe("host spec-conformance fixes", () => {
     expect(learning.finalized[0]?.calls.map((entry) => entry.decision)).toEqual(["allow"]);
   });
 
-  it("audits accepted unit decisions with the step identity", async () => {
+  it("audits accepted call decisions with the step identity", async () => {
     const h = await harness({
       onChainInput: (input) => {
-        input.onAudit?.({ kind: "unit-change", sessionId: input.capture.sessionId,
+        input.onAudit?.({ kind: "call-change", sessionId: input.capture.sessionId,
           generation: input.generation, stepKey: input.capture.stepKey, captureDigest: input.capture.digest, changes: [
           {
             toolCallId: "call-unit",
-            unitId: "call-unit:whole",
-            nodeId: "builtin/rules",
+            nodeId: "builtin/policy",
             revision: 2,
             decision: "deny",
             reason: "rules:bash:deny:pattern:value",
@@ -2008,19 +2033,19 @@ describe("host spec-conformance fixes", () => {
       },
     });
     const call = h.toolCall("call-unit");
-    await waitFor(() => h.chain.calls.length === 1, "unit audit chain run");
+    await waitFor(() => h.chain.calls.length === 1, "call audit chain run");
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-unit", "allow", 1));
     expect(await call).toBeUndefined();
-    const unitAudit = h.audit.find((event) => event.kind === "unit-change");
-    expect(unitAudit).toEqual(expect.objectContaining({
+    const callAudit = h.audit.find((event) => event.kind === "call-change");
+    expect(callAudit).toEqual(expect.objectContaining({
       sessionId: SESSION_ID,
       generation: 1,
       stepKey: "call:call-unit",
       changes: [
         expect.objectContaining({
           toolCallId: "call-unit",
-          unitId: "call-unit:whole",
-          nodeId: "builtin/rules",
+          nodeId: "builtin/policy",
+          revision: 2,
           decision: "deny",
         }),
       ],
@@ -2030,12 +2055,11 @@ describe("host spec-conformance fixes", () => {
   it("audits one deny line naming the tool, its arguments and the blocking reason", async () => {
     const h = await harness({
       onChainInput: (input) => {
-        input.onAudit?.({ kind: "unit-change", sessionId: input.capture.sessionId,
+        input.onAudit?.({ kind: "call-change", sessionId: input.capture.sessionId,
           generation: input.generation, stepKey: input.capture.stepKey, captureDigest: input.capture.digest, changes: [
           {
             toolCallId: "call-denied",
-            unitId: "call-denied:whole",
-            nodeId: "builtin/decision",
+            nodeId: "builtin/policy",
             revision: 2,
             decision: "deny",
             reason: "structure:path:0 protected",
@@ -2129,7 +2153,7 @@ describe("host spec-conformance fixes", () => {
     ]);
   });
 
-  it("assembles builtin front, user, session review and published nodes", async () => {
+  it("assembles builtin front, user, session memory and published nodes", async () => {
     const h = await harness({
       nodes: [
         nodeBinding("post-node", "post", null),
@@ -2143,10 +2167,10 @@ describe("host spec-conformance fixes", () => {
     expect(h.chain.calls[0]?.nodes.map((binding) => binding.node.id)).toEqual([
       "builtin/structure-analysis",
       "builtin/identity",
-      "builtin/decision",
+      "builtin/policy",
       "custom-a",
       "custom-b",
-      "builtin/session-review",
+      "builtin/session-memory",
       "front-node",
       "post-node",
     ]);
@@ -2158,12 +2182,12 @@ describe("host spec-conformance fixes", () => {
     const { runStepChain } = await import("#approve-core/runtime");
     const { mapCallReview, captureStep } = await import("#approve-core/contracts");
     const events: string[] = [];
-    const reviewer = nodeBinding("builtin/decision-approver", "post", null);
+    const reviewer = nodeBinding("builtin/classifier-approver", "post", null);
     const human = nodeBinding("builtin/human", "post", null);
     const makeReview = (binding: NodeBinding, decision: "approve" | "deny" | "defer"): NodeBinding => ({ ...binding,
       node: createBuiltinApprovalNode(binding.node.id, { evaluate: async step => {
-        if (!step.state.calls.some(call => call.units.some(unit =>
-          unit.decision === "ask" && unit.review === undefined))) return { decisions: [] };
+        if (!step.state.calls.some(call =>
+          (call.decision === "ask" || call.decision === "escalate") && call.review === undefined)) return { decisions: [] };
         events.push(binding.node.id);
         const reviewInput = decision === "deny"
           ? { toolCallId: step.state.calls[0]!.toolCallId, decision, reason: { code: "HUMAN_DENIED" as const, detail: "safe exact Host call" } }
@@ -2272,17 +2296,17 @@ describe("session-scoped ask decisions (§5.6)", () => {
         } as never,
         summary: {
           toolCallId: call.toolCallId,
-          decision: "ask",
-          askFor: call.hostExecutionRequest === undefined && reason === undefined ? "allow" : "escalate",
-          reasons: reason === undefined ? [] : [{ unitId: "u", decision: "ask", reason }],
-          pendingUnitIds: [],
+          // A host-execution request and a danger escalation both stay
+          // escalated until a reviewer resolves them.
+          decision: call.hostExecutionRequest === undefined && reason === undefined ? "ask" : "escalate",
+          reasons: reason === undefined ? [] : [{ decision: "ask", reason }],
         } as never,
         state: {} as never,
         signal: input.signal ?? new AbortController().signal,
       });
-      const decision = response.decision === "approve"
-        ? call.hostExecutionRequest === undefined ? "allow" as const : "escalate" as const
-        : "deny" as const;
+      // An approval resolves a pending ask or escalation to a final allow; a
+      // host-execution request travels on the call, not on the decision.
+      const decision = response.decision === "approve" ? "allow" as const : "deny" as const;
       return chainResult(input.capture, call.toolCallId, decision, input.generation);
     };
   }

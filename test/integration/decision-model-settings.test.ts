@@ -18,7 +18,7 @@ it("adds, selects, and reselects decision models in a Pi session", { timeout: 30
   writeFileSync(join(configDir, "config.json"), JSON.stringify({
     experimental: { sandboxEnabled: false },
     approver: { judge: { type: "pi-classifier", provider: "typesafe", model: "jev-latest" } },
-    approval: { nodes: { "builtin/llm-approver": { enabled: false }, "builtin/decision-approver": { enabled: true } } },
+    approval: { nodes: { "builtin/llm-approver": { enabled: false }, "builtin/classifier-approver": { enabled: true } } },
   }));
   const actions = [
     "\r", "\r", "custom-provider", "decision-model", "https://classifier.example/v1", "test-key",
@@ -150,7 +150,7 @@ it("uses the full Decision URL and records why a Pi approval defers", { timeout:
     policy: { path_write: { [first]: "ask", [second]: "ask" } },
     experimental: { sandboxEnabled: false },
     approver: { judge: { type: "custom", model: "decision-model", url: endpoint, apiKey: "test-secret", sendModel: true } },
-    approval: { nodes: { "builtin/llm-approver": { enabled: false }, "builtin/decision-approver": { enabled: true } } },
+    approval: { nodes: { "builtin/llm-approver": { enabled: false }, "builtin/classifier-approver": { enabled: true } } },
   }));
   const requests: Array<{ url: string; rubric: unknown }> = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -220,7 +220,7 @@ it("reviews and executes one Host shell request through the approval chain", { t
     mode: "auto-review",
     experimental: { sandboxEnabled: true },
     approver: { judge: { type: "custom", model: "decision-model", url: endpoint, sendModel: true } },
-    approval: { nodes: { "builtin/llm-approver": { enabled: false }, "builtin/decision-approver": { enabled: true } } },
+    approval: { nodes: { "builtin/llm-approver": { enabled: false }, "builtin/classifier-approver": { enabled: true } } },
   }));
   const loader = new DefaultResourceLoader({
     cwd: layout.workspace, agentDir: layout.agent, noExtensions: true,

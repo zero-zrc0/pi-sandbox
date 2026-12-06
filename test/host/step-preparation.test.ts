@@ -76,7 +76,6 @@ function judgment(overrides: Partial<JudgmentInputs> = {}): JudgmentInputs {
     enabledShellNodes: Object.freeze([]),
     mcpServerNames: Object.freeze([]),
     sandboxEnabled: false,
-    userNodeKinds: new Map(),
     ...overrides,
   }) as JudgmentInputs;
 }
@@ -234,14 +233,14 @@ describe("step preparation", () => {
     expect(result.value.nodes.map((binding) => binding.node.id)).toEqual([
       "builtin/structure-analysis",
       "builtin/identity",
-      "builtin/decision",
+      "builtin/policy",
       "user/one",
-      "builtin/session-review",
+      "builtin/session-memory",
       "builtin/llm-approver",
     ]);
   });
 
-  it("passes the session reviews to the decision node", async () => {
+  it("passes the session reviews to the policy and memory nodes", async () => {
     const analysis = recordingAnalysis();
     const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
     const reviews: SessionReviewPort = async () => undefined;

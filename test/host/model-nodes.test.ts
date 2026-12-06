@@ -150,16 +150,16 @@ interface Harness {
   readonly llmDeps: () => LlmApproverNodeDependencies;
   readonly decisionDeps: () => DecisionApproverNodeDependencies;
   readonly llmNode: () => FakeNode;
-  readonly decisionNode: () => FakeNode;
+  readonly classifierNode: () => FakeNode;
   readonly find: ReturnType<typeof vi.fn>;
   readonly findClassifier: ReturnType<typeof vi.fn>;
   readonly createLlmNode: ReturnType<typeof vi.fn>;
-  readonly createDecisionNode: ReturnType<typeof vi.fn>;
+  readonly createClassifierNode: ReturnType<typeof vi.fn>;
 }
 
 const BOTH_ENABLED: readonly EffectiveNode[] = [
   effectiveNode("builtin/llm-approver", true, {}),
-  effectiveNode("builtin/decision-approver", true, {}),
+  effectiveNode("builtin/classifier-approver", true, {}),
 ];
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -173,17 +173,17 @@ function harness(options: HarnessOptions = {}): Harness {
   let llmDeps: LlmApproverNodeDependencies | undefined;
   let decisionDeps: DecisionApproverNodeDependencies | undefined;
   let llmNode: FakeNode | undefined;
-  let decisionNode: FakeNode | undefined;
+  let classifierNode: FakeNode | undefined;
 
   const createLlmNode = vi.fn((deps: LlmApproverNodeDependencies) => {
     llmDeps = deps;
     llmNode = fakeNode("builtin/llm-approver", options.llmDispose);
     return llmNode;
   });
-  const createDecisionNode = vi.fn((deps: DecisionApproverNodeDependencies) => {
+  const createClassifierNode = vi.fn((deps: DecisionApproverNodeDependencies) => {
     decisionDeps = deps;
-    decisionNode = fakeNode("builtin/decision-approver", options.decisionDispose);
-    return decisionNode;
+    classifierNode = fakeNode("builtin/classifier-approver", options.decisionDispose);
+    return classifierNode;
   });
 
   const input: ModelAssemblyInput = {
@@ -198,7 +198,7 @@ function harness(options: HarnessOptions = {}): Harness {
     complete: options.complete ?? (() => Promise.reject(new Error("complete is not exercised"))),
     classify: options.classify ?? (() => Promise.reject(new Error("classify is not exercised"))),
     createLlmNode,
-    createDecisionNode,
+    createClassifierNode,
     ...(options.currentModel === undefined ? {} : { currentModel: options.currentModel }),
     ...(options.rubric === undefined ? {} : { rubric: options.rubric }),
     ...(options.guidance === undefined ? {} : { guidance: options.guidance }),
@@ -218,21 +218,21 @@ function harness(options: HarnessOptions = {}): Harness {
       return llmDeps;
     },
     decisionDeps: () => {
-      if (decisionDeps === undefined) throw new Error("decision node was not created");
+      if (decisionDeps === undefined) throw new Error("classifier node was not created");
       return decisionDeps;
     },
     llmNode: () => {
       if (llmNode === undefined) throw new Error("llm node was not created");
       return llmNode;
     },
-    decisionNode: () => {
-      if (decisionNode === undefined) throw new Error("decision node was not created");
-      return decisionNode;
+    classifierNode: () => {
+      if (classifierNode === undefined) throw new Error("classifier node was not created");
+      return classifierNode;
     },
     find,
     findClassifier,
     createLlmNode,
-    createDecisionNode,
+    createClassifierNode,
   };
 }
 
@@ -252,7 +252,7 @@ describe("assembly enabled state", () => {
       generation: 9,
       effectiveNodes: [
         effectiveNode("builtin/llm-approver", true),
-        effectiveNode("builtin/decision-approver", false),
+        effectiveNode("builtin/classifier-approver", false),
       ],
     });
 
@@ -262,20 +262,20 @@ describe("assembly enabled state", () => {
     expect(h.assembly.nodes[0]?.priority).toBeNull();
     expect(h.assembly.nodes[0]?.node.id).toBe("builtin/llm-approver");
     expect(h.createLlmNode).toHaveBeenCalledTimes(1);
-    expect(h.createDecisionNode).not.toHaveBeenCalled();
+    expect(h.createClassifierNode).not.toHaveBeenCalled();
   });
 
   it("binds nothing when no model node is enabled", () => {
     const h = harness({
       effectiveNodes: [
         effectiveNode("builtin/llm-approver", false),
-        effectiveNode("builtin/decision-approver", false, {}),
+        effectiveNode("builtin/classifier-approver", false, {}),
       ],
     });
 
     expect(h.assembly.nodes).toEqual([]);
     expect(h.createLlmNode).not.toHaveBeenCalled();
-    expect(h.createDecisionNode).not.toHaveBeenCalled();
+    expect(h.createClassifierNode).not.toHaveBeenCalled();
   });
 
   it("treats a model node missing from the configuration as disabled", () => {
@@ -285,19 +285,19 @@ describe("assembly enabled state", () => {
 
     expect(h.assembly.nodes).toEqual([]);
     expect(h.createLlmNode).not.toHaveBeenCalled();
-    expect(h.createDecisionNode).not.toHaveBeenCalled();
+    expect(h.createClassifierNode).not.toHaveBeenCalled();
   });
 
   it("keeps the effective configuration order across both model nodes", () => {
     const h = harness({
       effectiveNodes: [
-        effectiveNode("builtin/decision-approver", true, {}),
+        effectiveNode("builtin/classifier-approver", true, {}),
         effectiveNode("builtin/llm-approver", true, {}),
       ],
     });
 
     expect(h.assembly.nodes.map((binding) => binding.node.id)).toEqual([
-      "builtin/decision-approver",
+      "builtin/classifier-approver",
       "builtin/llm-approver",
     ]);
     expect(h.assembly.nodes.every((binding) => binding.position === "post")).toBe(true);
@@ -694,11 +694,11 @@ describe("llm profile rubric and guidance", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Decision classifier profile: only a pi-classifier judge, defaults filled (§5)
+// classifier approver profile: only a pi-classifier judge, defaults filled (§5)
 // ---------------------------------------------------------------------------
 
 const DECISION_ONLY: readonly EffectiveNode[] = [
-  effectiveNode("builtin/decision-approver", true),
+  effectiveNode("builtin/classifier-approver", true),
 ];
 const CLASSIFIER_MODEL = classifierModelOf();
 const CLASSIFIER_JUDGE: ApproverConfig = {
@@ -711,7 +711,7 @@ function classifierProfileOf(h: Harness): ReturnType<
   return h.decisionDeps().resolveProfile(OWNER);
 }
 
-describe("decision classifier profile", () => {
+describe("classifier approver profile", () => {
   it("passes the added custom model's request option to the classifier", () => {
     const h = harness({
       effectiveNodes: DECISION_ONLY,
@@ -820,7 +820,7 @@ describe("decision classifier profile", () => {
     expect(h.findClassifier.mock.calls).toEqual([["typesafe", "classifier-model"]]);
   });
 
-  it("defaults the Decision rubric to the shared review prompt", () => {
+  it("defaults the classifier rubric to the shared review prompt", () => {
     const h = harness({
       effectiveNodes: DECISION_ONLY,
       approver: CLASSIFIER_JUDGE,
@@ -830,7 +830,7 @@ describe("decision classifier profile", () => {
     expect(h.decisionDeps().rubric).toBe(REVIEW_PROMPT);
   });
 
-  it("wires the decision dependencies without a guidance mapping", () => {
+  it("wires the classifier dependencies without a guidance mapping", () => {
     const classify = vi.fn(() => Promise.reject(new Error("not exercised")));
     const fetchImpl = vi.fn() as unknown as typeof fetch;
     const now = () => 1_234;
@@ -979,7 +979,7 @@ const LLM_EVENT = {
 
 const DECISION_EVENT = {
   kind: "decision",
-  nodeId: "builtin/decision-approver",
+  nodeId: "builtin/classifier-approver",
   owner: OWNER,
   requests: 1,
   outcome: "failed",
@@ -1068,7 +1068,7 @@ describe("assembly dispose", () => {
     const llmDispose = vi.fn();
     const decisionDispose = vi.fn();
     const h = harness({
-      effectiveNodes: [effectiveNode("builtin/decision-approver", false)],
+      effectiveNodes: [effectiveNode("builtin/classifier-approver", false)],
       llmDispose,
       decisionDispose,
     });

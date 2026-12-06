@@ -60,7 +60,7 @@ function standardNodes(): readonly EffectiveNode[] {
   return [
     effectiveNode({ id: "builtin/structure-analysis" }),
     effectiveNode({ id: "builtin/llm-approver", position: "post" }),
-    effectiveNode({ id: "builtin/decision-approver", position: "post", enabled: false }),
+    effectiveNode({ id: "builtin/classifier-approver", position: "post", enabled: false }),
     effectiveNode({ id: "builtin/human", position: "post" }),
     effectiveNode({
       id: "custom/reviewer",
@@ -208,7 +208,7 @@ describe("permission command status", () => {
           nodeConfig: {
             nodes: [
               effectiveNode({ id: "builtin/llm-approver", position: "post", enabled: false }),
-              effectiveNode({ id: "builtin/decision-approver", position: "post" }),
+              effectiveNode({ id: "builtin/classifier-approver", position: "post" }),
             ],
           },
         }),
@@ -224,7 +224,7 @@ describe("permission command status", () => {
           mode: "auto-review",
           approver: { judge: { type: "custom", model: "jev-1.14", url: "https://example.test/decisions", apiKey: "secret" } },
         }),
-        nodeConfig: { nodes: [effectiveNode({ id: "builtin/decision-approver", position: "post" })] },
+        nodeConfig: { nodes: [effectiveNode({ id: "builtin/classifier-approver", position: "post" })] },
       }),
     });
     handlePermissionCommand("", harness.dependencies);

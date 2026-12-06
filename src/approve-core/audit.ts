@@ -1,14 +1,14 @@
 /**
  * Approval chain audit log.
  *
- * The log records structural facts only: which node ran, which units changed,
+ * The log records structural facts only: which node ran, which calls changed,
  * which original call became final, which human prompt was shown and which
  * model request was actually sent. It never stores original argument bodies,
  * reviewer transcripts or credentials. Events are bounded in memory; an
  * optional sink receives the same sanitized event objects.
  */
 import type { ChainAuditEntry } from "#approve-core/runtime";
-import type { AskTarget, CallDecision, FinalCallResult } from "#approve-core/contracts";
+import type { CallDecisionState, FinalCallResult } from "#approve-core/contracts";
 
 export type ApprovalAuditEvent =
   | {
@@ -38,17 +38,16 @@ export type ApprovalAuditEvent =
       readonly reason?: string;
     }
   | {
-      readonly kind: "unit";
+      /** One accepted call decision, from the revision it produced. */
+      readonly kind: "call-change";
       readonly at: number;
       readonly generation: number;
       readonly stepKey: string;
       readonly toolCallId: string;
-      readonly unitId: string;
-      readonly revision: number;
       readonly nodeId: string;
-      readonly decision: CallDecision;
-      readonly askFor?: AskTarget;
-      readonly reason: string;
+      readonly revision: number;
+      readonly decision: CallDecisionState;
+      readonly reason?: string;
     }
   | {
       readonly kind: "call";
@@ -68,7 +67,8 @@ export type ApprovalAuditEvent =
       readonly toolCallId: string;
       readonly phase: "prompt" | "response" | "unavailable";
       readonly decision?: "approve" | "deny" | "cancel";
-      readonly askFor?: AskTarget;
+      /** True when the prompt asked about an unresolved host-execution escalation. */
+      readonly escalation: boolean;
       readonly reason?: string;
     }
   | {

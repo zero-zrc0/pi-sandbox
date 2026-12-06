@@ -28,7 +28,7 @@ import type {
   RunStepChainResult,
 } from "#approve-core/runtime";
 import type { LlmApproverNodeDependencies } from "#approve-core/nodes/llm-approver/types";
-import type { SandboxRunCapability } from "#approve-core/nodes/decision";
+import type { SandboxRunCapability } from "#approve-core/nodes/policy";
 import type { StepOutcome, StepRunnerLearningPort } from "#approve-core/index";
 import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session-state";
 import type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
@@ -147,7 +147,7 @@ export type AuditEvent =
       readonly toolName: string;
       readonly decision: StepOutcome["decision"];
       readonly reason?: string | Reason;
-      readonly denials?: readonly { readonly unitId: string; readonly nodeId: string; readonly reason?: string | Reason }[];
+      readonly denials?: readonly { readonly nodeId: string; readonly reason?: string | Reason }[];
     }
   | {
       readonly kind: "execution";
@@ -170,8 +170,8 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly toolCallId: string;
       readonly toolName?: string;
-      readonly askFor: "allow" | "escalate";
       readonly decision: "approve" | "deny" | "cancel";
+      /** True for an unresolved escalation of a host-execution request. */
       readonly escalation: boolean;
     }
   | {
@@ -195,16 +195,21 @@ export type AuditEvent =
       readonly reason?: Reason;
     }
   | {
-      readonly kind: "unit-change";
+      /**
+       * One accepted call decision: the node that wrote it, the revision it
+       * produced and the decision itself. The initial `unknown` batch names the
+       * structure-analysis node.
+       */
+      readonly kind: "call-change";
       readonly sessionId: string;
       readonly generation: number;
       readonly stepKey: string;
       readonly captureDigest: string;
       readonly changes: readonly {
         readonly toolCallId: string;
-        readonly unitId: string;
         readonly nodeId: string;
-        readonly decision: "allow" | "ask" | "deny" | "escalate";
+        readonly revision: number;
+        readonly decision: "allow" | "ask" | "deny" | "escalate" | "unknown";
         readonly reason?: string | Reason;
       }[];
     }
@@ -217,8 +222,8 @@ export type AuditEvent =
       readonly captureDigest: string;
       readonly changes: readonly {
         readonly toolCallId: string;
-        readonly unitId: string;
         readonly nodeId: string;
+        readonly revision: number;
         readonly decision: "approve" | "deny";
         readonly reason?: Reason;
       }[];

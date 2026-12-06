@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { captureStep } from "#approve-core/contracts";
 import { reviewDigest } from "#approve-core/context/types";
 import { runStepChain } from "#approve-core/runtime";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { approvalText } from "../../src/host/approval-i18n";
 import { createHumanApprover, type HumanApprovalSelectorComponent } from "../../src/host/human-approval";
 
@@ -33,7 +34,14 @@ it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends
   const capture = captureStep({ stepKey: "human-prompt", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
     directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }] });
   if (!capture.ok) throw new Error("valid call was rejected");
-  const run = runStepChain({ capture: capture.capture, generation: 1, nodes: [], human,
+  // A call only reaches the human stage while it is an unreviewed ask; the
+  // chain has no policy node here, so a user node supplies that ask.
+  const asker = createBuiltinApprovalNode("user/ask", {
+    evaluate: () => ({ decisions: [{ toolCallId: "call", decision: "ask" as const,
+      reason: { code: "UNKNOWN_DENIED" as const, detail: "confirmation required" } }] }),
+  });
+  const run = runStepChain({ capture: capture.capture, generation: 1,
+    nodes: [{ node: asker, position: "user", priority: 0 }], human,
     units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
   });
   await promptStarted;

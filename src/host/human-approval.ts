@@ -45,8 +45,8 @@ export interface HumanPromptTarget {
 
 export type HumanPromptRequest = HumanRequest & { readonly selectedFileTarget?: HumanPromptTarget };
 export interface HumanPromptFacts {
+  /** True when the call is an unresolved escalation of a host-execution request. */
   readonly escalation: boolean;
-  readonly askFor: "allow" | "escalate";
   readonly toolName: string;
   readonly toolCallId: string;
   readonly reason: string;
@@ -66,8 +66,8 @@ export interface HumanPromptFacts {
  */
 export function humanPromptFacts(request: HumanPromptRequest): HumanPromptFacts {
   const toolName = nonEmpty(request.call.toolName) ?? "tool";
-  const askFor = request.summary.askFor === "escalate" ? "escalate" : "allow";
-  const escalation = askFor === "escalate";
+  const escalation = request.summary.decision === "escalate" ||
+    request.call.hostExecutionRequest !== undefined;
   const tier = request.call.hostExecutionRequest?.elevation.tier;
   const reason = request.call.hostExecutionRequest?.reason.trim() ?? "";
   const reasonSuffix = reason.length === 0 ? "" : ` Reason: ${reason}`;
@@ -89,7 +89,6 @@ export function humanPromptFacts(request: HumanPromptRequest): HumanPromptFacts 
         : `Approve ${toolName} call?${reasonSuffix} Arguments: ${args}`;
   return {
     escalation,
-    askFor,
     toolName,
     toolCallId: request.call.toolCallId,
     reason,
@@ -214,7 +213,7 @@ export function buildApprovalPreview(request: HumanRequest, cwd: string, text: A
 }
 
 export function renderHumanTitle(request: HumanPromptRequest, cwd: string, highlight: (value: string) => string, text: ApprovalText): string {
-  const escalation = request.call.hostExecutionRequest !== undefined || request.summary.askFor === "escalate";
+  const escalation = request.call.hostExecutionRequest !== undefined || request.summary.decision === "escalate";
   const reason = escalation ? request.call.hostExecutionRequest?.reason.trim() ?? "" : "";
   const args = request.call.arguments as Record<string, unknown> | undefined;
   const path = args !== undefined && typeof args.path === "string" ? args.path : "";
@@ -395,7 +394,6 @@ interface HumanPromptAuditEvent {
   readonly sessionId: string;
   readonly toolCallId: string;
   readonly toolName: string;
-  readonly askFor: "allow" | "escalate";
   readonly decision: "approve" | "deny" | "cancel";
   readonly escalation: boolean;
 }
@@ -424,7 +422,6 @@ export function createHumanApprover(input: {
           sessionId: session.id,
           toolCallId: facts.toolCallId,
           toolName: facts.toolName,
-          askFor: facts.askFor,
           decision,
           escalation: facts.escalation,
         });
@@ -454,7 +451,7 @@ export function createHumanApprover(input: {
         emit("cancel");
         return { decision: "cancel" };
       }
-      const escalation = request.summary?.askFor === "escalate"
+      const escalation = request.summary?.decision === "escalate"
         || request.call?.hostExecutionRequest !== undefined;
       const toolName = typeof request.call?.toolName === "string" ? request.call.toolName : "";
       const args = request.call?.arguments;

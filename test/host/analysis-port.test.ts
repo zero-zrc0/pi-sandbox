@@ -37,7 +37,6 @@ function judgment(sandboxEnabled: boolean): JudgmentInputs {
     enabledShellNodes: Object.freeze([]),
     mcpServerNames: Object.freeze([]),
     sandboxEnabled,
-    userNodeKinds: new Map(),
   }) as JudgmentInputs;
 }
 

@@ -124,7 +124,7 @@ export function applyExperiments(
       nodes: {
         ...current.approval.nodes,
         "builtin/llm-approver": { enabled: !selection.decision },
-        "builtin/decision-approver": { enabled: selection.decision },
+        "builtin/classifier-approver": { enabled: selection.decision },
       },
     },
   };

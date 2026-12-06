@@ -56,6 +56,7 @@ import {
   toNodeEntries,
   type ApprovalChainConfig,
   type ApprovalNodeDeclaration,
+  type ApprovalNodeEntry,
   type PermissionModeName,
 } from "#config/schema";
 
@@ -117,6 +118,17 @@ export interface ApprovalChainConfigOwnerOptions {
 }
 
 export type ConfigSaveFailureCode = "not-writable" | "invalid-config" | "write-failed";
+
+/**
+ * The built-in ids the call-level refactor renamed. The rename is a hard one:
+ * config that still declares the old id is rejected with
+ * `unknown-builtin-node`, and the reported message names the replacement.
+ */
+const RENAMED_BUILTIN_NODE_IDS: Readonly<Record<string, string>> = Object.freeze({
+  "builtin/decision": "builtin/policy",
+  "builtin/decision-approver": "builtin/classifier-approver",
+  "builtin/session-review": "builtin/session-memory",
+});
 
 export type ConfigSaveResult =
   | { readonly ok: true; readonly snapshot: ApprovalChainConfigSnapshot }
@@ -405,11 +417,28 @@ export function createApprovalChainConfigOwner(
 
   /* ---- messages ---- */
 
-  const nodeConfigMessage = (reason: string): ConfigMessage => displayMessage(
+  /**
+   * Built-in ids removed by the call-level rename. They are not aliased, so a
+   * declaration that still uses one is rejected; the message the user reads
+   * names the replacement instead of only the reason code.
+   */
+  const renamedNodeHint = (entries: readonly ApprovalNodeEntry[]): string => {
+    const renamed = new Set<string>();
+    for (const entry of entries) {
+      const replacement = RENAMED_BUILTIN_NODE_IDS[entry.id];
+      if (replacement !== undefined) renamed.add(`${entry.id} is now ${replacement}`);
+    }
+    return renamed.size === 0 ? "" : ` Built-in ids are not aliased: ${[...renamed].join("; ")}.`;
+  };
+
+  const nodeConfigMessage = (
+    reason: string,
+    entries: readonly ApprovalNodeEntry[] = [],
+  ): ConfigMessage => displayMessage(
     "node-config",
     paths.globalConfigFile,
     "approval.nodes",
-    `The effective approval node configuration was rejected (${reason}).`,
+    `The effective approval node configuration was rejected (${reason}).${renamedNodeHint(entries)}`,
   );
 
   /* ---- global scope ---- */
@@ -722,12 +751,12 @@ export function createApprovalChainConfigOwner(
     let composition = composeEffectiveNodes(globalEntries, projectEntries);
     let nodesMode: "combined" | "global" | "empty" = "combined";
     if (!composition.ok) {
-      messages.push(nodeConfigMessage(composition.reason));
+      messages.push(nodeConfigMessage(composition.reason, [...globalEntries, ...projectEntries]));
       composition = composeEffectiveNodes(globalEntries, []);
       nodesMode = "global";
     }
     if (!composition.ok) {
-      messages.push(nodeConfigMessage(composition.reason));
+      messages.push(nodeConfigMessage(composition.reason, globalEntries));
       composition = composeEffectiveNodes([], []);
       nodesMode = "empty";
     }

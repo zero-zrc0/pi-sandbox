@@ -248,6 +248,16 @@ describe("approval nodes", () => {
     expect(parseApprovalChainConfig(node("user:a", { options: { bad: undefined } })).ok).toBe(false);
   });
 
+  it("rejects the removed handler kind", () => {
+    const result = parseApprovalChainConfig(
+      node("user:a", { path: "./x.ts", kind: "grant" }),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.issues.map((issue) => issue.path)).toContain('approval.nodes["user:a"].kind');
+    expect(result.issues.map((issue) => issue.code)).toContain("unknown-key");
+  });
+
   it("reports the offending node field path", () => {
     const result = parseApprovalChainConfig(node("user:a", { id: "user:a", path: "./x.ts" }));
     expect(result.ok).toBe(false);
@@ -372,7 +382,7 @@ describe("approval-chain JSON schema", () => {
 
   it("publishes the frozen node declaration fields", () => {
     const declaration = schemaAt(schema, ["properties", "approval", "properties", "nodes", "additionalProperties"]);
-    expect(Object.keys(keyOf(declaration, "properties"))).toEqual(["path", "enabled", "priority", "kind", "options", "description"]);
+    expect(Object.keys(keyOf(declaration, "properties"))).toEqual(["path", "enabled", "priority", "options", "description"]);
     expect(declaration.additionalProperties).toBe(false);
     expect(declaration.required).toBeUndefined();
     expect(schemaAt(schema, ["properties", "approval", "properties", "nodes"]).propertyNames)

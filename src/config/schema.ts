@@ -100,18 +100,14 @@ export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 
 /**
  * One user approval node. The map key is the node id; an entry may never carry
- * its own id field.
+ * its own id field. A node declares only where it loads from, whether it runs
+ * and its chain priority: what it may decide is part of the node itself, not of
+ * the declaration.
  */
 export const approvalNodeDeclarationSchema = z.strictObject({
   path: nonEmptyStringSchema.optional(),
   enabled: z.boolean().optional(),
   priority: safeIntegerSchema.optional(),
-  /**
-   * What the link may say (v4 §4). `restriction` (the default) may only tighten,
-   * `grant` may only widen; a legacy node declaration therefore keeps the safe
-   * half of its old behavior.
-   */
-  kind: z.enum(["restriction", "grant"]).optional(),
   options: jsonObjectSchema.optional(),
   description: nonEmptyStringSchema.optional(),
 });

@@ -2,7 +2,7 @@
  * Model-node assembly (specs/host-integration.md §5).
  *
  * A publication generation owns at most two model nodes: the LLM approver and
- * the Decision classifier. The assembly is a composition seam only: node
+ * the classifier approver. The assembly is a composition seam only: node
  * factories, the model registry, the context store and the completion seams are
  * injected, so this module never loads a node implementation, a config parser
  * or a transport. Enabled state and order come from the effective node
@@ -40,9 +40,13 @@ import type {
 } from "#approve-core/nodes/decision-approver/types";
 import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 import { reviewDigest } from "#approve-core/context/types";
+import {
+  BUILTIN_CLASSIFIER_APPROVER_NODE,
+  BUILTIN_LLM_APPROVER_NODE,
+} from "#approve-core/node-ids";
 
-const LLM_APPROVER_NODE_ID = "builtin/llm-approver";
-const DECISION_APPROVER_NODE_ID = "builtin/decision-approver";
+const LLM_APPROVER_NODE_ID = BUILTIN_LLM_APPROVER_NODE;
+const CLASSIFIER_APPROVER_NODE_ID = BUILTIN_CLASSIFIER_APPROVER_NODE;
 
 /**
  * Hard cap on the output budget this host requests from a judge. The config
@@ -82,7 +86,7 @@ export type LlmNodeFactory = (
   deps: LlmApproverNodeDependencies,
 ) => ChainNode & { dispose?: () => void };
 
-export type DecisionNodeFactory = (
+export type ClassifierNodeFactory = (
   deps: DecisionApproverNodeDependencies,
 ) => ChainNode & { dispose?: () => void };
 
@@ -150,7 +154,7 @@ export interface ModelAssemblyInput {
   readonly rubric?: string;
   readonly onEvent?: (event: ModelNodeEvent) => void;
   readonly createLlmNode: LlmNodeFactory;
-  readonly createDecisionNode: DecisionNodeFactory;
+  readonly createClassifierNode: ClassifierNodeFactory;
   /** Host "current model" identity used as the last LLM judge fallback. */
   readonly currentModel?: { readonly provider: string; readonly modelId: string };
 }
@@ -274,7 +278,7 @@ function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies
   };
 }
 
-function decisionDependencies(
+function classifierDependencies(
   input: ModelAssemblyInput,
 ): DecisionApproverNodeDependencies {
   const onEvent = taggedEventSink(input);
@@ -356,8 +360,8 @@ export function assembleModelNodes(input: ModelAssemblyInput): ModelNodeAssembly
       const node = input.createLlmNode(llmDependencies(input));
       nodes.push(node);
       bindings.push({ node, position: "post", priority: null });
-    } else if (entry.id === DECISION_APPROVER_NODE_ID) {
-      const node = input.createDecisionNode(decisionDependencies(input));
+    } else if (entry.id === CLASSIFIER_APPROVER_NODE_ID) {
+      const node = input.createClassifierNode(classifierDependencies(input));
       nodes.push(node);
       bindings.push({ node, position: "post", priority: null });
     }

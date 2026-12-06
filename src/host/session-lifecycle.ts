@@ -84,19 +84,19 @@ export function createHostSession(input: {
             outcome: event.entry.outcome,
             ...(event.entry.reason === undefined ? {} : { reason: event.entry.reason }),
           });
-        } else if (event.kind === "unit-change") {
+        } else if (event.kind === "call-change") {
           audit({
-            kind: "unit-change",
+            kind: "call-change",
             sessionId: session.id,
             generation: event.generation,
             stepKey: event.stepKey,
             captureDigest: event.captureDigest,
             changes: event.changes.map((change) => ({
               toolCallId: change.toolCallId,
-              unitId: change.unitId,
               nodeId: change.nodeId,
+              revision: change.revision,
               decision: change.decision,
-              reason: change.reason,
+              ...(change.reason === undefined ? {} : { reason: change.reason }),
             })),
           });
         } else if (event.kind === "review-change") {
@@ -108,8 +108,8 @@ export function createHostSession(input: {
             captureDigest: event.captureDigest,
             changes: event.changes.map((change) => ({
               toolCallId: change.toolCallId,
-              unitId: change.unitId,
               nodeId: change.nodeId,
+              revision: change.revision,
               decision: change.decision,
               ...(change.reason === undefined ? {} : { reason: change.reason }),
             })),

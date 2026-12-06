@@ -26,7 +26,7 @@ import { createPermissionExtension } from "./host/pi-extension";
 import { createPublicationFactory } from "./host/publication";
 import { runtimeFor, type SessionRuntime } from "./host/session-runtime";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
-import type { SandboxRunCapability } from "#approve-core/nodes/decision";
+import type { SandboxRunCapability } from "#approve-core/nodes/policy";
 import { captureStep, createAnalysisCache, runStepChain } from "#approve-core/index";
 import { resolveDebugLogFile, resolveGlobalExtensionConfigDir } from "#config/config-paths";
 import { parseRuntimeCatalog } from "#sandbox/runtime-catalog";

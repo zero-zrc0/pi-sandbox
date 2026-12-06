@@ -57,7 +57,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
         while (true) {
           const snapshot = runtime.owner.snapshot({ sessionId: runtime.id });
           const decision = snapshot.nodeConfig.nodes.some(
-            (node) => node.id === "builtin/decision-approver" && node.enabled,
+            (node) => node.id === "builtin/classifier-approver" && node.enabled,
           );
           const config = snapshot.config.approver;
           const sandboxEnabled = snapshot.config.experimental.sandboxEnabled;
@@ -193,7 +193,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
                     nodes: {
                       ...current.approval.nodes,
                       "builtin/llm-approver": { enabled: true },
-                      "builtin/decision-approver": { enabled: false },
+                      "builtin/classifier-approver": { enabled: false },
                     },
                   },
                 };
