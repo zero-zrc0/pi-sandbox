@@ -52,6 +52,25 @@ describe("step capture JSON identity", () => {
 });
 
 describe("review decisions", () => {
+  it("does not let a grant or session review authorize an initial host elevation", () => {
+    const args = { command: "example" };
+    const captured = captureStep({ stepKey: "host-step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
+      directCalls: [{ toolCallId: "host-call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args),
+        hostExecutionRequest: { reason: "run once", elevation: { tier: "host" } } }],
+    });
+    if (!captured.ok) throw new Error("valid elevation was rejected");
+    const prepared = prepareStep(captured.capture, [{ toolCallId: "host-call", unitId: "host-unit", actionDigest: captured.capture.directCalls[0]!.digest, reason: "pending" }]);
+    if (!prepared.ok) throw new Error("valid elevation unit was rejected");
+    expect(applyNodeResult(prepared.state, {
+      node: { id: "user/grant", priority: 1 }, evaluatedRevision: prepared.state.revision,
+      result: { decisions: [{ toolCallId: "host-call", unitId: "host-unit", decision: "allow" }] },
+    })).toEqual({ ok: false, reason: "invalid-decision" });
+    expect(applyNodeResult(prepared.state, {
+      node: { id: "builtin/session-review", priority: null }, evaluatedRevision: prepared.state.revision,
+      result: { decisions: [], reviews: [{ toolCallId: "host-call", unitId: "host-unit", decision: "approve" }] },
+    })).toEqual({ ok: false, reason: "invalid-review" });
+  });
+
   it("keeps the rule ask and records approval as a separate exact-call resolution", () => {
     const args = { path: "./report.txt" };
     const captured = captureStep({
@@ -172,6 +191,16 @@ describe("structured decision reasons", () => {
     if (!prepared.ok) throw new Error("valid reason unit was rejected");
     return prepared.state;
   }
+
+  it("rejects the removed node protocol for publishing Bash facts", () => {
+    const result = applyNodeResult(preparedState(), JSON.parse(JSON.stringify({
+      node: { id: "plugin/ordinary", priority: 0 },
+      evaluatedRevision: 1,
+      result: { decisions: [], bashProgramFacts: [] },
+    })));
+
+    expect(result).toEqual({ ok: false, reason: "invalid-result" });
+  });
 
   it("rejects reason codes outside the approved set", () => {
     const result = applyNodeResult(preparedState(), JSON.parse(JSON.stringify({

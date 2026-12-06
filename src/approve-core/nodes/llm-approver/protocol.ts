@@ -13,7 +13,7 @@ import { freezeJson } from "../../../json";
  * verdict per call, which the node maps onto the units that are still ask.
  */
 
-export const MAX_BATCH_RESULTS = 256;
+export const MAX_BATCH_RESULTS = 512;
 const MAX_BATCH_RESPONSE_BYTES = 256 * 1024;
 
 export interface LlmMaterialInput {

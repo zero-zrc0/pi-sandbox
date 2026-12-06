@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { defineApprovalNode } from "../src/sdk/index";
+import { ApprovalNode } from "../src/sdk/index";
+import { createStructureAnalysisNode } from "#approve-core/nodes/analysis";
 
 describe("approval node SDK", () => {
-  it("preserves the module provided by the consumer", () => {
-    const module = {
-      apiVersion: "1" as const,
-      createNode: () => ({
-        apiVersion: "1" as const,
-        id: "user:example",
-        evaluate: () => ({ decisions: [] }),
-      }),
-    };
+  it("exposes a base class for user approval nodes", () => {
+    class UserNode extends ApprovalNode {
+      evaluate() { return { decisions: [] }; }
+    }
+    const node = new UserNode({ id: "user:example" });
+    expect(node.id).toBe("user:example");
+    expect(node.evaluate()).toEqual({ decisions: [] });
+  });
 
-    expect(defineApprovalNode(module)).toBe(module);
+  it("uses the same base class for built-in nodes", () => {
+    expect(createStructureAnalysisNode()).toBeInstanceOf(ApprovalNode);
   });
 });

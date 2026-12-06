@@ -79,6 +79,7 @@ export function createHostSession(input: {
             sessionId: session.id,
             generation: event.generation,
             stepKey: event.stepKey,
+            captureDigest: event.captureDigest,
             nodeId: event.entry.nodeId,
             outcome: event.entry.outcome,
             ...(event.entry.reason === undefined ? {} : { reason: event.entry.reason }),
@@ -89,6 +90,7 @@ export function createHostSession(input: {
             sessionId: session.id,
             generation: event.generation,
             stepKey: event.stepKey,
+            captureDigest: event.captureDigest,
             changes: event.changes.map((change) => ({
               toolCallId: change.toolCallId,
               unitId: change.unitId,
@@ -103,6 +105,7 @@ export function createHostSession(input: {
             sessionId: session.id,
             generation: event.generation,
             stepKey: event.stepKey,
+            captureDigest: event.captureDigest,
             changes: event.changes.map((change) => ({
               toolCallId: change.toolCallId,
               unitId: change.unitId,
@@ -123,6 +126,7 @@ export function createHostSession(input: {
       now,
     }),
     publication: undefined,
+    publicationBlocked: false,
     modeOverride: undefined,
     generation: 0,
     invalidationRevision: 0,
@@ -209,7 +213,6 @@ export function hostState(sessions: ReadonlyMap<string, HostSession>): HostState
       publication: session.publication === undefined ? "unavailable" : "ready",
       activeSteps: counters.activeSteps,
       pendingCalls: counters.pendingCalls,
-      settledCalls: counters.settledCalls,
       mode: effectiveMode(session),
     };
   });

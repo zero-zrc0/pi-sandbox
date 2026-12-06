@@ -1,10 +1,12 @@
 import { freezeJson, jsonDigest, type JsonValue } from "../../json";
 import { MAX_NODE_ID_LENGTH } from "../effective-nodes";
+import { BUILTIN_DECISION_NODE, BUILTIN_SESSION_REVIEW_NODE, isBuiltinModelNode } from "../node-ids";
 import {
   STATES,
   callDenied,
   freezeTree,
   hasExactKeys,
+  isInitialUnit,
   isCallDecision,
   isRecord,
   isSafeInteger,
@@ -13,14 +15,13 @@ import {
   validatedReason,
 } from "./shared";
 import {
-  BASH_PROGRAM_BUILTIN_KEYS,
   MAX_NODE_DECISIONS,
   MAX_RESULT_BYTES,
+  MAX_STEP_UNITS,
+  MAX_UNITS_PER_CALL,
   type ApplyFailure,
-  type ApplyNodeResultOptions,
   type AskTarget,
   type ApplyNodeResultResult,
-  type BashProgramFactsEntry,
   type CallReviewInput,
   type MapCallReviewResult,
   type NodeIdentity,
@@ -42,7 +43,9 @@ function validNode(value: unknown): NodeIdentity | undefined {
   return freezeTree({ id, priority: value.priority as number | null });
 }
 
-const RESULT_KEYS = new Set(["decisions", "reviews", "bashProgramFacts"]);
+const RESULT_KEYS = new Set(["decisions", "reviews"]);
+const MAX_BUILTIN_RESULT_BYTES = MAX_RESULT_BYTES * Math.ceil(MAX_STEP_UNITS / MAX_NODE_DECISIONS);
+const MAX_BUILTIN_REVIEW_BYTES = MAX_RESULT_BYTES * MAX_UNITS_PER_CALL + MAX_BUILTIN_RESULT_BYTES;
 const ESCALATION_APPROVER_IDS = new Set([
   "builtin/human",
   "builtin/llm-approver",
@@ -50,81 +53,47 @@ const ESCALATION_APPROVER_IDS = new Set([
 ]);
 const REVIEWER_NODE_IDS = new Set([
   "builtin/decision",
+  BUILTIN_SESSION_REVIEW_NODE,
   "builtin/human",
   "builtin/llm-approver",
   "builtin/decision-approver",
 ]);
 
-type BashFactsValidation =
-  | { readonly ok: true; readonly accepted?: readonly BashProgramFactsEntry[] }
-  | { readonly ok: false; readonly reason: ApplyFailure };
-
-/**
- * Validate the optional fact supplements of one result. Every
- * check is pure: nothing is adopted, published or observed here. A supplement
- * must target a captured call that the host holds a fact view for, carry
- * plain JSON values under new keys only, and never overwrite a built-in or
- * already published key — neither within one entry nor across the entries of
- * the same submission.
- */
-function validateBashProgramFacts(
-  state: StepState,
-  result: Record<string, unknown>,
-  options: ApplyNodeResultOptions | undefined,
-): BashFactsValidation {
-  const contributions = result.bashProgramFacts;
-  if (contributions === undefined || (Array.isArray(contributions) && contributions.length === 0)) {
-    return { ok: true };
-  }
-  if (!Array.isArray(contributions)) return { ok: false, reason: "invalid-bash-facts" };
-  const views = options?.bashPrograms;
-  const accepted: BashProgramFactsEntry[] = [];
-  const claimed = new Map<string, Set<string>>();
-  for (const candidate of contributions) {
-    if (!isRecord(candidate) || !hasExactKeys(candidate, ["toolCallId", "values"])) {
-      return { ok: false, reason: "invalid-bash-facts" };
-    }
-    const toolCallId = nonEmptyString(candidate.toolCallId);
-    if (!toolCallId) return { ok: false, reason: "invalid-bash-facts" };
-    const call = state.calls.find((entry) => entry.toolCallId === toolCallId);
-    if (!call) return { ok: false, reason: "unknown-tool-call-id" };
-    const view = views === undefined || !Object.hasOwn(views, toolCallId)
-      ? undefined
-      : views[toolCallId];
-    if (view === undefined) return { ok: false, reason: "unknown-bash-program" };
-    if (!isRecord(candidate.values)) return { ok: false, reason: "invalid-bash-facts" };
-    const seen = claimed.get(toolCallId) ?? new Set<string>();
-    claimed.set(toolCallId, seen);
-    for (const key of Object.keys(candidate.values)) {
-      if (
-        (BASH_PROGRAM_BUILTIN_KEYS as readonly string[]).includes(key) ||
-        Object.hasOwn(view, key)
-      ) {
-        return { ok: false, reason: "bash-fact-key-exists" };
-      }
-      if (seen.has(key)) return { ok: false, reason: "duplicate-bash-fact-key" };
-      seen.add(key);
-    }
-    // The values already passed freezeJson with the whole submission, so they
-    // are plain JSON; the entry reuses that frozen object instead of copying.
-    accepted.push(freezeTree({
-      toolCallId,
-      values: candidate.values,
-    }) as unknown as BashProgramFactsEntry);
-  }
-  return { ok: true, accepted: Object.freeze(accepted) };
-}
-
 /**
  * Validate one node batch before applying any of it. A malformed batch leaves
  * the input snapshot untouched; a valid batch advances exactly one revision.
- * Fact supplements are validated as part of the same batch: when any side of
- * the result fails, no decision and no fact is published.
  */
 export function applyNodeResult(
   state: StepState,
   submission: NodeSubmission,
-  options: ApplyNodeResultOptions = {},
+): ApplyNodeResultResult {
+  return applyNodeResultWithLimits(state, submission, MAX_NODE_DECISIONS, MAX_RESULT_BYTES);
+}
+
+export function applyBuiltinReviewerResult(
+  state: StepState,
+  submission: NodeSubmission,
+): ApplyNodeResultResult {
+  if (!isBuiltinModelNode(submission.node.id) || submission.node.priority !== null) {
+    return { ok: false, reason: "invalid-node" };
+  }
+  return applyNodeResultWithLimits(state, submission, MAX_STEP_UNITS, MAX_BUILTIN_REVIEW_BYTES);
+}
+
+export function applyBuiltinPolicyResult(
+  state: StepState,
+  submission: NodeSubmission,
+): ApplyNodeResultResult {
+  if ((submission.node.id !== BUILTIN_DECISION_NODE && submission.node.id !== BUILTIN_SESSION_REVIEW_NODE) ||
+      submission.node.priority !== null) return { ok: false, reason: "invalid-node" };
+  return applyNodeResultWithLimits(state, submission, MAX_NODE_DECISIONS, MAX_BUILTIN_RESULT_BYTES);
+}
+
+function applyNodeResultWithLimits(
+  state: StepState,
+  submission: NodeSubmission,
+  maxDecisions: number,
+  maxBytes: number,
 ): ApplyNodeResultResult {
   if (!STATES.has(state)) return { ok: false, reason: "invalid-state" };
 
@@ -154,11 +123,9 @@ export function applyNodeResult(
   ) {
     return { ok: false, reason: "invalid-result" };
   }
-  const supplements = validateBashProgramFacts(state, data.result, options);
-  if (!supplements.ok) return supplements;
   const decisions = data.result.decisions;
   if (!Array.isArray(decisions)) return { ok: false, reason: "invalid-result" };
-  if (decisions.length > MAX_NODE_DECISIONS) {
+  if (decisions.length > maxDecisions) {
     return { ok: false, reason: "result-too-large" };
   }
   const reviewsValue = data.result.reviews;
@@ -166,7 +133,7 @@ export function applyNodeResult(
     return { ok: false, reason: "invalid-result" };
   }
   const reviews = (reviewsValue ?? []) as unknown[];
-  if (reviews.length > MAX_NODE_DECISIONS) return { ok: false, reason: "result-too-large" };
+  if (reviews.length > maxDecisions) return { ok: false, reason: "result-too-large" };
   if (reviews.length > 0 && !REVIEWER_NODE_IDS.has(node.id)) {
     return { ok: false, reason: "invalid-review" };
   }
@@ -211,8 +178,7 @@ export function applyNodeResult(
         otherCall.units.some((otherUnit) => otherUnit.unitId === unitId));
       return { ok: false, reason: elsewhere ? "cross-call-identity" : "unknown-unit" };
     }
-    if (decision === "allow" && unit.decision === "ask" &&
-        !(unit.history.length === 1 && unit.history[0]?.nodeId === "structure-analysis")) {
+    if (decision === "allow" && unit.decision === "ask" && !isInitialUnit(unit)) {
       return { ok: false, reason: "ask-cannot-be-allowed" };
     }
     if (unit.review !== undefined && node.id !== "runtime/node-fault") {
@@ -220,7 +186,7 @@ export function applyNodeResult(
     }
     if (
       decision === "allow" &&
-      unit.askFor === "escalate" &&
+      (unit.askFor === "escalate" || call.askFor === "escalate") &&
       !ESCALATION_APPROVER_IDS.has(node.id)
     ) {
       return { ok: false, reason: "invalid-decision" };
@@ -293,7 +259,7 @@ export function applyNodeResult(
       return { ok: false, reason: "unit-not-pending-review" };
     }
     const projectedAskFor = validated.find((entry) =>
-      entry.toolCallId === toolCallId && entry.unitId === unitId)?.askFor ?? unit.askFor;
+      entry.toolCallId === toolCallId && entry.unitId === unitId)?.askFor ?? unit.askFor ?? call.askFor;
     if (decision === "approve" && projectedAskFor === "escalate" &&
         !ESCALATION_APPROVER_IDS.has(node.id)) {
       return { ok: false, reason: "invalid-review" };
@@ -331,10 +297,9 @@ export function applyNodeResult(
   const normalizedResult = {
     decisions: validated,
     ...(reviewsValue === undefined ? {} : { reviews: validatedReviews }),
-    ...(supplements.accepted === undefined ? {} : { bashProgramFacts: supplements.accepted }),
   };
   try {
-    if (jsonBytes(normalizedResult as unknown as JsonValue) > MAX_RESULT_BYTES) {
+    if (jsonBytes(normalizedResult as unknown as JsonValue) > maxBytes) {
       return { ok: false, reason: "result-too-large" };
     }
   } catch {
@@ -342,11 +307,7 @@ export function applyNodeResult(
   }
 
   if (validated.length === 0 && validatedReviews.length === 0) {
-    // A facts-only acceptance never moves unit state: no revision, no unit
-    // history, no forged unit change — the run record stays a no-op.
-    return supplements.accepted === undefined
-      ? { ok: true, state, applied: [] }
-      : { ok: true, state, applied: [], acceptedFacts: supplements.accepted };
+    return { ok: true, state, applied: [] };
   }
 
   const byCall = new Map<string, UnitDecision[]>();
@@ -432,7 +393,6 @@ export function applyNodeResult(
     state: next,
     applied: validated,
     ...(validatedReviews.length === 0 ? {} : { appliedReviews: validatedReviews }),
-    ...(supplements.accepted === undefined ? {} : { acceptedFacts: supplements.accepted }),
   };
 }
 
@@ -491,7 +451,7 @@ export function mapCallReview(
   if (pending.length === 0) return { ok: false, reason: "no-pending-unit" };
 
   if (decision === "approve" &&
-      pending.some((unit) => unit.askFor === "escalate") &&
+      (call.askFor === "escalate" || pending.some((unit) => unit.askFor === "escalate")) &&
       !ESCALATION_APPROVER_IDS.has(validatedNode.id)) {
     return { ok: false, reason: "invalid-decision" };
   }

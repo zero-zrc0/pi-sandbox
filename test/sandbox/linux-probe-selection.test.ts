@@ -8,7 +8,7 @@ import { probeBubblewrap } from "#sandbox/backend/linux/direct-launch.mjs";
 import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
-import { compileTestRequest, makeInvocation, runtimeEnvironment, waitFor, waitForProcessGone } from "./fixtures/harness";
+import { compileTestRequest, makeExecutionCall, runtimeEnvironment, waitFor, waitForProcessGone } from "./fixtures/harness";
 
 it("reuses the Linux capability result and selected bundled bubblewrap from runtime preparation", async () => {
   const original = await createTestDirectBackend().probe();
@@ -93,7 +93,7 @@ it.skipIf(process.platform !== "linux")("reuses the selected path without re-pro
     const operation = { kind: "shell" as const, command: "true", shell: "/bin/sh" };
     const filesystem = linuxRuntimeFilesystem({ installRoot: root, operation });
     const request = compileTestRequest({
-      invocation: makeInvocation({ cwd: workspace, toolName: "bash", args: { command: "true" } }),
+      call: makeExecutionCall({ cwd: workspace, toolName: "bash", args: { command: "true" } }),
       operation, workspace, environment: runtimeEnvironment(), backendId: "linux-bwrap-landlock-seccomp",
       runtimeFilesystem: filesystem.grants, protectedPaths: filesystem.protectedPaths,
     });

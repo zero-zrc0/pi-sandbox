@@ -9,6 +9,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { StepCapture } from "#approve-core/contracts";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import type { ReviewerMode } from "#approve-core/context/types";
 import type { SessionReviewPort } from "#approve-core/runtime";
 import type { JudgmentInputs } from "#config/judgment-inputs";
@@ -214,12 +215,12 @@ describe("step preparation", () => {
     const analysis = recordingAnalysis();
     const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
     const userBinding = {
-      node: { apiVersion: "1", id: "user/one", evaluate: () => ({ decisions: [] }) },
+      node: createBuiltinApprovalNode("user/one", { evaluate: () => ({ decisions: [] }) }),
       position: "user" as const,
       priority: 5,
     };
     const postBinding = {
-      node: { apiVersion: "1", id: "builtin/llm-approver", evaluate: () => ({ decisions: [] }) },
+      node: createBuiltinApprovalNode("builtin/llm-approver", { evaluate: () => ({ decisions: [] }) }),
       position: "post" as const,
       priority: null,
     };
@@ -234,6 +235,8 @@ describe("step preparation", () => {
       "builtin/structure-analysis",
       "builtin/identity",
       "builtin/decision",
+      "user/one",
+      "builtin/session-review",
       "builtin/llm-approver",
     ]);
   });

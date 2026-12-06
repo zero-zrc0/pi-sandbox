@@ -9,6 +9,13 @@ function nullProtoRecord<T>(): Record<string, T> {
   return Object.create(null) as Record<string, T>;
 }
 
+function freezeFacts<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  for (const child of Object.values(value)) freezeFacts(child, seen);
+  return Object.freeze(value);
+}
+
 export async function collectStepPowerShellFacts(input: {
   readonly calls: readonly PowerShellProgramRequest[];
   readonly provider: PowerShellProgramProvider;
@@ -19,7 +26,7 @@ export async function collectStepPowerShellFacts(input: {
       try {
         const result: PowerShellParseResult | undefined = await input.provider(call);
         if (result === undefined || typeof call.arguments.command !== "string") return undefined;
-        return [call.toolCallId, Object.freeze({
+        return [call.toolCallId, freezeFacts({
           callDigest: call.digest,
           commandText: call.arguments.command,
           cwd: input.cwd,

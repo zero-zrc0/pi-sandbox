@@ -1,12 +1,15 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, SessionManager, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { getPermissionsService } from "../../src/service";
 import { resolveDebugLogFile } from "../../src/config/config-paths";
 import { sessionWorkspacePath } from "../../src/sandbox/session-workspace";
+import { parseRuntimeCatalog } from "../../src/sandbox/runtime-catalog";
 import { createTestLayout, removeTestLayout } from "../sandbox/fixtures/harness";
 import { installLinuxTestRuntime, windowsRuntimeFiles } from "../sandbox/fixtures/runtime";
 
@@ -14,7 +17,7 @@ type TestMode = "default" | "read-only" | "full-access";
 
 async function openSession(
   layout: ReturnType<typeof createTestLayout>,
-  config: { readonly mode: TestMode; readonly policy?: unknown; readonly sandboxTools?: readonly unknown[]; readonly execution?: unknown; readonly experimental?: { readonly sandboxEnabled: boolean } },
+  config: { readonly mode: TestMode | "auto-review"; readonly policy?: unknown; readonly sandboxTools?: readonly unknown[]; readonly execution?: unknown; readonly experimental?: { readonly sandboxEnabled: boolean }; readonly approver?: unknown; readonly approval?: unknown },
   extensionPaths: readonly string[] = [],
   sessionId?: string,
   agentDir = layout.agent,
@@ -298,6 +301,254 @@ it("applies selected path rules to every write in one Pi assistant step", { time
   expect(existsSync(denied)).toBe(false);
 });
 
+it("reviews one Pi batch once and delivers each call's own result", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-batch-review");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, {
+    mode: "auto-review",
+    policy: { tool: { write: "ask" } },
+    approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/decision-approver": { enabled: false } } },
+  });
+  t.onTestFinished(() => session.dispose());
+  const allowed = join(layout.workspace, "approved.txt");
+  const denied = join(layout.workspace, "denied.txt");
+  const batches: string[][] = [];
+  model.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall("write", { path: allowed, content: "approved" }, { id: "approved-call" }),
+      fauxToolCall("write", { path: denied, content: "denied" }, { id: "denied-call" }),
+    ], { stopReason: "toolUse" }),
+    (context) => {
+      const material = JSON.parse(context.messages.at(-1)?.content as string);
+      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string; actionDigest: string }>;
+      batches.push(calls.map((call) => call.toolCallId));
+      return fauxAssistantMessage(JSON.stringify({ results: calls.map((call) => ({
+        toolCallId: call.toolCallId, actionDigest: call.actionDigest,
+        verdict: call.toolCallId === "approved-call" ? "approve" : "deny",
+      })) }));
+    },
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write both files.");
+  expect(batches).toEqual([["approved-call", "denied-call"]]);
+  expect(model.state.callCount).toBe(3);
+  expect(session.messages.filter((message) => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "approved-call", isError: false },
+    { toolCallId: "denied-call", isError: true },
+  ]);
+  expect(readFileSync(allowed, "utf8")).toBe("approved");
+  expect(existsSync(denied)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+it("reviews one Pi batch even when its calls contain more than 256 units", { timeout: 120_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-large-batch-review");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, {
+    mode: "auto-review", policy: { tool: { write: "ask", bash: "ask" } },
+    approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/decision-approver": { enabled: false } } },
+  });
+  t.onTestFinished(() => session.dispose());
+  const target = join(layout.workspace, "approved.txt");
+  const batches: string[][] = [];
+  model.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall("write", { path: target, content: "approved" }, { id: "approved-call" }),
+      fauxToolCall("bash", { command: Array(256).fill("true").join("; ") }, { id: "denied-call" }),
+    ], { stopReason: "toolUse" }),
+    (context) => {
+      const material = JSON.parse(context.messages.at(-1)?.content as string);
+      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string; actionDigest: string }>;
+      batches.push(calls.map(call => call.toolCallId));
+      return fauxAssistantMessage(JSON.stringify({ results: calls.map(call => ({ toolCallId: call.toolCallId,
+        actionDigest: call.actionDigest, verdict: call.toolCallId === "approved-call" ? "approve" : "deny" })) }));
+    },
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write the file and review the command.");
+  expect(batches).toEqual([["approved-call", "denied-call"]]);
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "approved-call", isError: false }, { toolCallId: "denied-call", isError: true },
+  ]);
+  expect(readFileSync(target, "utf8")).toBe("approved");
+  expect(errors).toEqual([]);
+});
+
+it("loads an ApprovalNode from a separate SDK copy through a real Pi session", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-external-node");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const modulePath = join(layout.agent, "restriction.mjs");
+  const tracePath = join(layout.agent, "restriction-trace.txt");
+  const copyRoot = join(layout.agent, "sdk-copy");
+  mkdirSync(join(copyRoot, "src"), { recursive: true });
+  cpSync(fileURLToPath(new URL("../../src/approve-core", import.meta.url)), join(copyRoot, "src", "approve-core"), { recursive: true });
+  cpSync(fileURLToPath(new URL("../../src/sdk", import.meta.url)), join(copyRoot, "src", "sdk"), { recursive: true });
+  copyFileSync(fileURLToPath(new URL("../../src/json.ts", import.meta.url)), join(copyRoot, "src", "json.ts"));
+  copyFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), join(copyRoot, "package.json"));
+  const sdkUrl = pathToFileURL(join(copyRoot, "src", "sdk", "index.ts")).href;
+  writeFileSync(modulePath, [
+    `import { ApprovalNode } from ${JSON.stringify(sdkUrl)};`,
+    "import { appendFileSync } from 'node:fs';",
+    "export default class Restriction extends ApprovalNode {",
+    `  constructor(context) { super(context); this.options = context.options; appendFileSync(${JSON.stringify(tracePath)}, context.id + ':' + context.options.reason + '\\n'); }`,
+    `  evaluate(step) { appendFileSync(${JSON.stringify(tracePath)}, 'called\\n'); return { decisions: step.state.calls.flatMap(call => call.units.map(unit => ({`,
+    "    toolCallId: call.toolCallId, unitId: unit.unitId, decision: 'deny',",
+    "    reason: { code: 'RULE_DENIED', detail: this.options.reason },",
+    "  }))) }; }",
+    "}",
+  ].join("\n"));
+  const { session, model, errors } = await openSession(layout, {
+    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction", options: { reason: "custom restriction" } } } },
+  });
+  t.onTestFinished(() => session.dispose());
+  const target = join(layout.workspace, "blocked.txt");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "blocked" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write a file.");
+  expect(session.messages.filter((message) => message.role === "toolResult")).toMatchObject([
+    { toolName: "write", isError: true, content: [{ text: "Danger denied." }] },
+  ]);
+  expect(readFileSync(tracePath, "utf8")).toBe("custom:custom restriction\ncalled\n");
+  expect(existsSync(target)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+it("blocks an invalid node and resumes after the module is corrected and reloaded", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-node-reload");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const modulePath = join(layout.agent, "reload-node.mjs");
+  const tracePath = join(layout.agent, "reload-trace.txt");
+  const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../src/sdk/index.ts", import.meta.url))).href;
+  writeFileSync(modulePath, `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(tracePath)}, 'old\\n'); export default {};\n`);
+  const { session, model, runner } = await openSession(layout, {
+    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction" } } },
+  });
+  t.onTestFinished(() => session.dispose());
+  const target = join(layout.workspace, "after-reload.txt");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "before" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write the file.");
+  expect(session.messages.filter((message) => message.role === "toolResult").at(-1)).toMatchObject({
+    isError: true, content: [{ text: "Approval channel unavailable." }],
+  });
+  expect(existsSync(target)).toBe(false);
+
+  writeFileSync(modulePath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(tracePath)}, 'new\\n'); export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } }\n`);
+  await runner.emitResourcesDiscover(layout.workspace, "reload");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "after" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write the file again.");
+  const after = session.messages.filter((message) => message.role === "toolResult").at(-1);
+  expect(after).toMatchObject({ isError: false });
+  expect(readFileSync(tracePath, "utf8")).toBe("old\nnew\n");
+  expect(readFileSync(target, "utf8")).toBe("after");
+});
+
+it.for(["mjs", "js", "cjs", "json"] as const)("reloads a corrected local %s dependency used by the configured node", { timeout: 30_000 }, async (extension, t) => {
+  const layout = createTestLayout("pi-sandbox-node-dependency-reload");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const modulePath = join(layout.agent, "node.mjs");
+  const commonjs = extension === "cjs" || extension === "json";
+  const dependencyExtension = commonjs ? "cjs" : extension;
+  const dependencyPath = join(layout.agent, `node-implementation.${dependencyExtension}`);
+  const tracePath = join(layout.agent, "node-trace.txt");
+  const sdkPath = fileURLToPath(new URL("../../src/sdk/index.ts", import.meta.url));
+  const sdkUrl = pathToFileURL(sdkPath).href;
+  const policyExtension = extension === "json" ? "json" : "cjs";
+  const policyPath = join(layout.agent, `policy.${policyExtension}`);
+  writeFileSync(join(layout.agent, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(modulePath, `export { default } from './node-implementation.${dependencyExtension}';\n`);
+  writeFileSync(dependencyPath, commonjs
+    ? `const { appendFileSync } = require('node:fs'); appendFileSync(${JSON.stringify(tracePath)}, 'invalid\\n'); module.exports = {};\n`
+    : `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(tracePath)}, 'invalid\\n'); export default {};\n`);
+  const { session, model, runner } = await openSession(layout, {
+    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction" } } },
+  });
+  t.onTestFinished(() => session.dispose());
+  const target = join(layout.workspace, "dependency.txt");
+  const attemptWrite = async (content: string) => {
+    model.setResponses([
+      fauxAssistantMessage(fauxToolCall("write", { path: target, content }), { stopReason: "toolUse" }),
+      fauxAssistantMessage("Done"),
+    ]);
+    await session.prompt("Write the file.");
+    return session.messages.filter(message => message.role === "toolResult").at(-1);
+  };
+  expect(await attemptWrite("invalid")).toMatchObject({ isError: true, content: [{ text: "Approval channel unavailable." }] });
+  if (commonjs) {
+    const jitiPath = createRequire(import.meta.url).resolve("jiti");
+    writeFileSync(policyPath, extension === "json" ? '\uFEFF{"deny":false}\n' : "module.exports = false;\n");
+    writeFileSync(dependencyPath, `const deny = require('./policy.${policyExtension}')${extension === "json" ? ".deny" : ""}; const { createJiti } = require(${JSON.stringify(jitiPath)}); const { ApprovalNode } = createJiti(__filename)(${JSON.stringify(sdkPath)}); const { appendFileSync } = require('node:fs'); appendFileSync(${JSON.stringify(tracePath)}, deny ? 'restricted\\n' : 'valid\\n'); module.exports = class extends ApprovalNode { evaluate(step) { return { decisions: deny ? step.state.calls.flatMap(call => call.units.map(unit => ({ toolCallId: call.toolCallId, unitId: unit.unitId, decision: 'deny', reason: { code: 'RULE_DENIED' } }))) : [] }; } };\n`);
+  } else {
+    writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'valid\\n'); export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } }\n`);
+  }
+  await runner.emitResourcesDiscover(layout.workspace, "reload");
+  expect(await attemptWrite("allowed")).toMatchObject({ isError: false });
+  expect(readFileSync(target, "utf8")).toBe("allowed");
+  if (commonjs) writeFileSync(policyPath, extension === "json" ? '\uFEFF{"deny":true}\n' : "module.exports = true;\n");
+  else writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'restricted\\n'); export default class extends ApprovalNode { evaluate(step) { return { decisions: step.state.calls.flatMap(call => call.units.map(unit => ({ toolCallId: call.toolCallId, unitId: unit.unitId, decision: 'deny', reason: { code: 'RULE_DENIED' } }))) }; } }\n`);
+  await runner.emitResourcesDiscover(layout.workspace, "reload");
+  expect(await attemptWrite("denied")).toMatchObject({ isError: true, content: [{ text: "Danger denied." }] });
+  expect(readFileSync(target, "utf8")).toBe("allowed");
+  expect(readFileSync(tracePath, "utf8")).toBe("invalid\nvalid\nrestricted\n");
+});
+
+it("disposes the previous node when a reload fails", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-node-reload-failure");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const modulePath = join(layout.agent, "reload-node.mjs");
+  const tracePath = join(layout.agent, "disposed.txt");
+  const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../src/sdk/index.ts", import.meta.url))).href;
+  writeFileSync(modulePath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } dispose() { appendFileSync(${JSON.stringify(tracePath)}, 'disposed\\n'); } }\n`);
+  const { session, model, runner } = await openSession(layout, {
+    mode: "default", approval: { nodes: { custom: { path: modulePath, kind: "restriction" } } },
+  });
+  t.onTestFinished(() => session.dispose());
+  const target = join(layout.workspace, "before-failure.txt");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "before" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write the file.");
+  expect(readFileSync(target, "utf8")).toBe("before");
+
+  writeFileSync(modulePath, "export default {};\n");
+  await runner.emitResourcesDiscover(layout.workspace, "reload");
+  for (let attempt = 0; attempt < 100 && !existsSync(tracePath); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(readFileSync(tracePath, "utf8")).toBe("disposed\n");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path: target, content: "after" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write the file again.");
+  expect(session.messages.filter((message) => message.role === "toolResult").at(-1)).toMatchObject({
+    isError: true, content: [{ text: "Approval channel unavailable." }],
+  });
+  expect(readFileSync(target, "utf8")).toBe("before");
+});
+
 it.skipIf(process.platform !== "linux").for([false, true])("keeps a selected target when a later symlink changes (deny=%s)", { timeout: 30_000 }, async (deny, t) => {
   const layout = createTestLayout("pi-sandbox-selected-symlink");
   t.onTestFinished(() => removeTestLayout(layout));
@@ -340,10 +591,27 @@ const windowsNative = process.platform === "win32" && existsSync(process.env.PI_
 
 function installWindowsSessionRuntime(agentDir: string): void {
   const source = windowsRuntimeFiles();
-  const directory = join(agentDir, "extensions", "pi-sandbox", "runtimes", `win32-${process.arch}-${source.manifest.version}`);
+  const catalog = parseRuntimeCatalog(JSON.parse(readFileSync(new URL("../../src/sandbox/runtime-catalog.json", import.meta.url), "utf8")));
+  const release = catalog.runtimes.find(entry => entry.platform === "win32" && entry.arch === process.arch);
+  let manifest = JSON.stringify(source.manifest);
+  let version = source.manifest.version;
+  if (release !== undefined) {
+    const { stable, platform, arch, protocolVersion, minPluginVersion, maxPluginVersionExclusive, backendId } = release;
+    const files = release.files.filter(file => file.role !== "runtimeManifest");
+    const releaseManifest = JSON.stringify({ schemaVersion: 1, version: release.version, stable, platform, arch,
+      protocolVersion, minPluginVersion, maxPluginVersionExclusive, backendId, files }, null, 2) + "\n";
+    const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+    const matchesRelease = sha256(releaseManifest) === release.files.find(file => file.role === "runtimeManifest")?.sha256 &&
+      files.every(file => source.files[file.role] !== undefined && sha256(readFileSync(source.files[file.role]!)) === file.sha256);
+    if (matchesRelease) {
+      manifest = releaseManifest;
+      version = release.version;
+    }
+  }
+  const directory = join(agentDir, "extensions", "pi-sandbox", "runtimes", `win32-${process.arch}-${version}`);
   mkdirSync(directory, { recursive: true });
   for (const file of source.manifest.files) copyFileSync(source.files[file.role]!, join(directory, file.path));
-  writeFileSync(join(directory, "runtime.json"), JSON.stringify(source.manifest));
+  writeFileSync(join(directory, "runtime.json"), manifest);
 }
 
 function approvingUi(rendered: string[], choice: number): ExtensionUIContext {

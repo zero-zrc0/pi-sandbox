@@ -26,7 +26,7 @@ async function decide(
   options: {
     readonly mode?: ApprovalContext["mode"];
     readonly channel?: ApprovalContext["channel"];
-    readonly hostExecutionRequest?: import("../../../src/elevation").ToolElevationRequest;
+    readonly hostExecutionRequest?: import("../../../src/approve-core").ToolElevationRequest;
     readonly accumulated?: Verdict;
     readonly handlers?: readonly Handler[];
   } = {},

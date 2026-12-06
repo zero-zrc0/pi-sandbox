@@ -70,5 +70,12 @@ describe("PowerShell fact projection", () => {
       },
     });
     expect(Object.isFrozen(views?.["call-1"])).toBe(true);
+    expect(views?.["call-1"]?.result).toBe(result);
+    expect(Object.isFrozen(result.summary.programCalls[0]!.arguments)).toBe(true);
+    expect(() => result.summary.programCalls[0]!.arguments.push("extra")).toThrow();
+    expect(Object.isFrozen(views?.["call-1"]?.analysis.programInvocations[0]?.argv)).toBe(true);
+    const argv = views?.["call-1"]?.analysis.programInvocations[0]?.argv;
+    if (argv?.status !== "known") throw new Error("expected known arguments");
+    expect(Object.isFrozen(argv.value)).toBe(true);
   });
 });

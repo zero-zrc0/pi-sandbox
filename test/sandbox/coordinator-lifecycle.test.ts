@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  compileTestRequest, createTestLayout, testExecutionEnvironment, makeController, makeInvocation,
+  compileTestRequest, createTestLayout, testExecutionEnvironment, makeController, makeExecutionCall,
   processExists, removeTestLayout, waitFor,
 } from "./fixtures/harness";
 
@@ -19,7 +19,7 @@ function setup(scenario: string) {
   });
   cleanup.push(async () => { await controller.dispose(); removeTestLayout(layout); });
   const plan = compileTestRequest({
-    invocation: makeInvocation({ cwd: layout.workspace, args: { command: "ignored" } }),
+    call: makeExecutionCall({ cwd: layout.workspace, args: { command: "ignored" } }),
     operation: { kind: "shell", command: "ignored" }, workspace: layout.workspace,
   });
   return { controller, plan, pidFile };
@@ -66,7 +66,7 @@ describe("coordinator execution lifecycle regressions", () => {
     const controller = makeController({ layout, scenario: "slow", maxConcurrent: 2, cancelGraceMs: 30 });
     cleanup.push(async () => { await controller.dispose(); removeTestLayout(layout); });
     const planFor = (sessionId: string) => compileTestRequest({
-      invocation: makeInvocation({ cwd: layout.workspace, sessionId, requestId: sessionId, toolCallId: sessionId }),
+      call: makeExecutionCall({ cwd: layout.workspace, sessionId, requestId: sessionId, toolCallId: sessionId }),
       operation: { kind: "shell", command: "ignored" }, workspace: layout.workspace,
     });
     const first = controller.execute({ request: planFor("first") });

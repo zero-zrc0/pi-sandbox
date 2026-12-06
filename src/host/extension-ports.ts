@@ -147,6 +147,7 @@ export type AuditEvent =
       readonly toolName: string;
       readonly decision: StepOutcome["decision"];
       readonly reason?: string | Reason;
+      readonly denials?: readonly { readonly unitId: string; readonly nodeId: string; readonly reason?: string | Reason }[];
     }
   | {
       readonly kind: "execution";
@@ -188,6 +189,7 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly generation: number;
       readonly stepKey: string;
+      readonly captureDigest: string;
       readonly nodeId: string;
       readonly outcome: "applied" | "noop" | "fault" | "timeout" | "cancelled";
       readonly reason?: Reason;
@@ -197,6 +199,7 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly generation: number;
       readonly stepKey: string;
+      readonly captureDigest: string;
       readonly changes: readonly {
         readonly toolCallId: string;
         readonly unitId: string;
@@ -211,6 +214,7 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly generation: number;
       readonly stepKey: string;
+      readonly captureDigest: string;
       readonly changes: readonly {
         readonly toolCallId: string;
         readonly unitId: string;

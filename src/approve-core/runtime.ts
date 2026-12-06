@@ -7,14 +7,12 @@ import {
   prepareStep,
   publishFinalResults,
   readyCallResults,
-  type BashProgramFactsEntry,
   type BashProgramFactsView,
   type CallDecision,
   type CallState,
   type CallSummary,
   type Decision,
   type FinalCallResult,
-  type NodeResult,
   type Reason,
   type StepCapture,
   type StepState,
@@ -26,6 +24,10 @@ import type { PermissionMode } from "../contracts";
 import { isReasonCode } from "./reasons";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
 import type { ChainEffectiveBaseline } from "#approve-core/chain/facts";
+import { createStepProgramFacts, type StepProgramFacts } from "./step-facts";
+import { ApprovalNode, isApprovalNode } from "./approval-node";
+import { BUILTIN_DECISION_NODE, BUILTIN_SESSION_REVIEW_NODE, isBuiltinModelNode } from "./node-ids";
+import type { StepDelivery } from "./step-delivery";
 
 /**
  * Chain runtime.
@@ -41,39 +43,28 @@ const MAX_CHAIN_NODES = 128;
 const DEFAULT_NODE_TIMEOUT_MS = 30_000;
 const DEFAULT_RESULT_TTL_MS = 60_000;
 
-export interface ChainNode {
-  readonly apiVersion: "1";
-  readonly id: string;
-  evaluate(context: StepContext, host: NodeHost): NodeResult | Promise<NodeResult>;
-}
+export type ChainNode = ApprovalNode;
 
 export interface NodeBinding {
   readonly node: ChainNode;
   readonly position: ChainPosition;
   readonly priority: number | null;
   readonly timeoutMs?: number;
+  readonly kind?: "restriction" | "grant";
 }
 
-export interface StepContext {
+export interface StepContext extends StepProgramFacts {
   readonly capture: StepCapture;
   readonly state: StepState;
   readonly node: {
     readonly id: string;
     readonly position: ChainPosition;
     readonly priority: number | null;
+    readonly kind?: "restriction" | "grant";
   };
   readonly signal: AbortSignal;
   readonly deadlineAt: number | null;
-  /**
-   * The read-only per-call fact views of this step, keyed by the
-   * captured toolCallId. A call without a parsed Bash program has no entry, so
-   * reading it answers `undefined`. Absent entirely when the step holds no
-   * fact views. Nodes may ignore this entry; the views never change a unit's
-   * decision by themselves.
-   */
-  readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
-  readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
-  readonly selectedFilePaths?: Readonly<Record<string, string>>;
+  readonly targetCallIds?: readonly string[];
 }
 
 /**
@@ -129,22 +120,20 @@ export interface ChainReviewChange {
   readonly reason?: Reason;
 }
 
+export type StepAuditEvent = {
+  readonly sessionId: string;
+  readonly generation: number;
+  readonly stepKey: string;
+  readonly captureDigest: string;
+} & (
+  | { readonly kind: "node"; readonly entry: ChainAuditEntry }
+  | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
+  | { readonly kind: "unit-change"; readonly changes: readonly ChainUnitChange[] }
+  | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] }
+);
+
 export interface NodeHost {
   readonly log: (entry: ChainAuditEntry) => void;
-  /**
-   * Optional internal callback fired once per actually started evaluate,
-   * before the node runs. Observers must not change the chain decision.
-   */
-  readonly nodeStarted?: (entry: ChainNodeStartEntry) => void;
-  /**
-   * Optional internal callback fired after the runtime formally adopts a
-   * batch of unit state: the prepared initial asks, one node result, a human
-   * response or a fault fallback. Each change carries its own revision; a
-   * multi-batch fallback keeps the batch order. Observers must not change the
-   * chain decision.
-   */
-  readonly unitsAccepted?: (changes: readonly ChainUnitChange[]) => void;
-  readonly reviewsAccepted?: (changes: readonly ChainReviewChange[]) => void;
 }
 
 export interface NodeRunRecord {
@@ -161,13 +150,11 @@ export interface ChainFault {
   readonly reason: Reason;
 }
 
-export interface HumanRequest {
+export interface HumanRequest extends StepProgramFacts {
   readonly capture: StepCapture;
   readonly call: CallState;
   readonly summary: CallSummary;
   readonly state: StepState;
-  readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
-  readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
   readonly mode?: PermissionMode;
   readonly signal: AbortSignal;
 }
@@ -241,13 +228,11 @@ export interface RunStepChainInput {
   readonly human?: HumanApprover;
   /** The host's scoped review result; deny can reject an allow, approve resolves asks. */
   readonly sessionReviews?: SessionReviewPort;
-  readonly onReady?: (result: FinalCallResult, state: StepState) => void;
-  readonly host?: NodeHost;
+  readonly delivery?: StepDelivery;
+  readonly onAudit?: (event: StepAuditEvent) => void;
   /**
    * The host's per-call fact views for this step, keyed by
-   * toolCallId. The runtime owns them for the run: accepted node supplements
-   * publish new keys for the subsequent nodes while views an earlier node
-   * already held stay fixed. No view outlives the run.
+   * toolCallId. The same indexes are shared for the entire run.
    */
   readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
   readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
@@ -274,7 +259,6 @@ export type RunStepChainResult =
       readonly detail?: string;
     };
 
-const NOOP_HOST: NodeHost = { log: () => undefined };
 
 /**
  * Deliver one audit observation to the host. A failing observer must never
@@ -315,8 +299,7 @@ export function orderChainNodes(
     }
     const node = binding.node;
     if (
-      !node ||
-      node.apiVersion !== "1" ||
+      !isApprovalNode(node) ||
       !nonEmptyString(node.id) ||
       typeof node.evaluate !== "function"
     ) {
@@ -333,6 +316,9 @@ export function orderChainNodes(
       if (!Number.isSafeInteger(binding.priority)) {
         return { ok: false, reason: "invalid-priority" };
       }
+      if (binding.kind !== undefined && binding.kind !== "restriction" && binding.kind !== "grant") {
+        return { ok: false, reason: "invalid-node" };
+      }
     } else if (binding.priority !== null) {
       return { ok: false, reason: "invalid-priority" };
     }
@@ -342,11 +328,8 @@ export function orderChainNodes(
     position: binding.position,
     priority: binding.priority,
     ...(binding.timeoutMs === undefined ? {} : { timeoutMs: binding.timeoutMs }),
-    node: Object.freeze({
-      apiVersion: "1" as const,
-      id: binding.node.id,
-      evaluate: binding.node.evaluate,
-    }),
+    ...(binding.position !== "user" ? {} : { kind: binding.kind ?? "restriction" }),
+    node: binding.node,
   }));
 
   const front = snapshots.filter((binding) => binding.position === "front");
@@ -365,6 +348,10 @@ export function orderChainNodes(
 
 const HUMAN_NODE = Object.freeze({ id: "builtin/human", priority: null });
 const FAULT_NODE = Object.freeze({ id: "runtime/node-fault", priority: null });
+
+function isModelReviewer(binding: NodeBinding): boolean {
+  return isBuiltinModelNode(binding.node.id);
+}
 
 /**
  * The nodeId of the initial ask history record prepareStep writes for every
@@ -419,37 +406,6 @@ function reviewChanges(
   }));
 }
 
-/** A plain dictionary that inherits nothing from Object.prototype. */
-function nullProtoRecord<T>(source: Readonly<Record<string, T>>): Record<string, T> {
-  return Object.assign(Object.create(null), source);
-}
-
-/**
- * Publish accepted fact supplements: only the necessary new
- * dictionary containers are created, reusing the old view's property values —
- * the built-in BashProgram facts keep their references and nothing is
- * re-parsed or deep-copied. Views an earlier node already held stay fixed.
- */
-function withPublishedFacts(
-  views: Readonly<Record<string, BashProgramFactsView>>,
-  facts: readonly BashProgramFactsEntry[],
-): Readonly<Record<string, BashProgramFactsView>> {
-  const next: Record<string, BashProgramFactsView> = nullProtoRecord(views);
-  const patches = new Map<string, Record<string, unknown>>();
-  for (const entry of facts) {
-    let patch = patches.get(entry.toolCallId);
-    if (patch === undefined) {
-      patch = nullProtoRecord(views[entry.toolCallId] as Record<string, unknown>);
-      patches.set(entry.toolCallId, patch);
-    }
-    Object.assign(patch, entry.values);
-  }
-  for (const [toolCallId, patch] of patches) {
-    next[toolCallId] = Object.freeze(patch) as BashProgramFactsView;
-  }
-  return Object.freeze(next);
-}
-
 function faultAskBatches(decisions: readonly UnitDecision[]): UnitDecision[][] {
   const batches: UnitDecision[][] = [];
   let current: UnitDecision[] = [];
@@ -477,6 +433,8 @@ function faultAskBatches(decisions: readonly UnitDecision[]): UnitDecision[][] {
 function applyFaultAsk(
   state: StepState,
   reason: Reason,
+  targets: ReadonlySet<string>,
+  denyOnFault: boolean,
 ):
   | {
       readonly ok: true;
@@ -484,12 +442,13 @@ function applyFaultAsk(
       readonly changes: readonly ChainUnitChange[];
     }
   | { readonly ok: false; readonly reason: string } {
+  // One denied unit terminates a call; later batches cannot alter that call.
   const decisions = state.calls
-    .filter((call) => !call.units.some((unit) => unit.decision === "deny" || unit.review?.decision === "deny"))
-    .flatMap((call) => call.units.map((unit) => ({
+    .filter((call) => targets.has(call.toolCallId) && !call.units.some((unit) => unit.decision === "deny" || unit.review?.decision === "deny"))
+    .flatMap((call) => (denyOnFault || call.hostExecutionRequest !== undefined ? call.units.slice(0, 1) : call.units).map((unit) => ({
       toolCallId: call.toolCallId,
       unitId: unit.unitId,
-      decision: call.hostExecutionRequest === undefined ? "ask" as const : "deny" as const,
+      decision: denyOnFault || call.hostExecutionRequest !== undefined ? "deny" as const : "ask" as const,
       reason,
     })));
   if (decisions.length === 0) return { ok: true, state, changes: [] };
@@ -590,13 +549,21 @@ function applyHumanResponse(
   };
 }
 
-/**
- * Run one prepared step through an ordered node chain, resolve final asks
- * through the injected human adapter, and publish final allow/deny results.
- */
-export async function runStepChain(
-  input: RunStepChainInput,
-): Promise<RunStepChainResult> {
+type PreparedChainRun = {
+  readonly ok: true;
+  readonly capture: StepCapture;
+  readonly state: StepState;
+  readonly nodes: readonly NodeBinding[];
+  readonly generation: number;
+  readonly now: () => number;
+  readonly resultTtlMs: number;
+  readonly nodeTimeoutMs: number;
+  readonly deadlineAt: number | null;
+  readonly signal: AbortSignal;
+  readonly facts: StepProgramFacts;
+} | Extract<RunStepChainResult, { readonly ok: false }>;
+
+function prepareChainRun(input: RunStepChainInput): PreparedChainRun {
   if (
     !input ||
     typeof input !== "object" ||
@@ -607,17 +574,14 @@ export async function runStepChain(
   }
 
   const capture = input.capture;
-  const units = input.units;
   const generation = input.generation;
-  const human = input.human;
-  const onReady = input.onReady;
 
   const ordered = orderChainNodes(input.nodes);
   if (!ordered.ok) {
     return { ok: false, reason: "invalid-input", detail: ordered.reason };
   }
 
-  const prepared = prepareStep(capture, units);
+  const prepared = prepareStep(capture, input.units);
   if (!prepared.ok) {
     return { ok: false, reason: "prepare-failed", detail: prepared.reason };
   }
@@ -644,39 +608,62 @@ export async function runStepChain(
   }
 
   const signal = input.signal ?? new AbortController().signal;
-  const host = input.host ?? NOOP_HOST;
-  let state = prepared.state;
-  // This step's fact views. Normalized into a frozen dictionary
-  // with own data properties; every later publication replaces the record for
-  // the subsequent nodes only.
-  let bashPrograms = input.bashPrograms === undefined
-    ? undefined
-    : Object.freeze(nullProtoRecord(input.bashPrograms));
-  const powershellPrograms = input.powershellPrograms === undefined
-    ? undefined
-    : Object.freeze(nullProtoRecord(input.powershellPrograms));
-  const selectedFilePaths = input.selectedFilePaths === undefined
-    ? undefined
-    : Object.freeze(nullProtoRecord(input.selectedFilePaths));
-  const runs: NodeRunRecord[] = [];
-  const faults: ChainFault[] = [];
-  const readyResults: FinalCallResult[] = [];
-  const publishedIds = new Set<string>();
+  return {
+    ok: true, capture, state: prepared.state, nodes: ordered.nodes, generation,
+    now, resultTtlMs, nodeTimeoutMs, deadlineAt, signal, facts: createStepProgramFacts(input),
+  };
+}
 
-  const stopped = (status: "cancelled" | "deadline"): RunStepChainResult => ({
+function finishChainRun(
+  state: StepState,
+  results: readonly FinalCallResult[],
+  runs: readonly NodeRunRecord[],
+  faults: readonly ChainFault[],
+  status: ChainRunStatus,
+): RunStepChainResult {
+  return {
     ok: true,
     state,
-    results: readyResults,
+    results,
     pendingToolCallIds: readyCallResults(state)
       .filter((summary) => summary.decision === "ask")
       .map((summary) => summary.toolCallId),
     runs,
     faults,
     status,
-  });
+  };
+}
+
+/**
+ * Run one prepared step through an ordered node chain, resolve final asks
+ * through the injected human adapter, and publish final allow/deny results.
+ */
+export async function runStepChain(input: RunStepChainInput): Promise<RunStepChainResult> {
+  const prepared = prepareChainRun(input);
+  if (!prepared.ok) return prepared;
+  const { capture, generation, nodes, now, resultTtlMs, nodeTimeoutMs, deadlineAt, signal } = prepared;
+  const human = input.human;
+  const identity = { sessionId: capture.sessionId, generation, stepKey: capture.stepKey, captureDigest: capture.digest };
+  const audit = (event: Omit<Extract<StepAuditEvent, { kind: "node" }>, keyof typeof identity> |
+    Omit<Extract<StepAuditEvent, { kind: "node-start" }>, keyof typeof identity> |
+    Omit<Extract<StepAuditEvent, { kind: "unit-change" }>, keyof typeof identity> |
+    Omit<Extract<StepAuditEvent, { kind: "review-change" }>, keyof typeof identity>): void => {
+    notifyObserver(() => input.onAudit?.({ ...identity, ...event }));
+  };
+  const host: NodeHost = { log: (entry) => audit({ kind: "node", entry }) };
+  let state = prepared.state;
+  const stepFacts = prepared.facts;
+  const runs: NodeRunRecord[] = [];
+  const faults: ChainFault[] = [];
+  const readyResults: FinalCallResult[] = [];
+  const publishedIds = new Set<string>();
+
+  const stopped = (status: "cancelled" | "deadline"): RunStepChainResult =>
+    finishChainRun(state, readyResults, runs, faults, status);
 
   const publishReady = (
     publishState: StepState,
+    eligible: (summary: CallSummary) => boolean = () => true,
   ):
     | { readonly ok: true }
     | {
@@ -685,7 +672,7 @@ export async function runStepChain(
         readonly detail?: string;
       } => {
     const toolCallIds = readyCallResults(publishState)
-      .filter((summary) => summary.decision !== "ask" && !publishedIds.has(summary.toolCallId))
+      .filter((summary) => summary.decision !== "ask" && !publishedIds.has(summary.toolCallId) && eligible(summary))
       .map((summary) => summary.toolCallId);
     if (toolCallIds.length === 0) return { ok: true };
     if (signal.aborted) return { ok: false, reason: "cancelled" };
@@ -705,13 +692,7 @@ export async function runStepChain(
     for (const result of published.results) {
       publishedIds.add(result.toolCallId);
       readyResults.push(result);
-      if (onReady) {
-        try {
-          onReady(result, publishState);
-        } catch {
-          // The observer must not change the chain decision.
-        }
-      }
+      input.delivery?.deliver(result, publishState);
     }
     return { ok: true };
   };
@@ -729,265 +710,231 @@ export async function runStepChain(
       reason: unit.reason,
     })));
   if (initialChanges.length > 0) {
-    notifyObserver(() => host.unitsAccepted?.(initialChanges));
+    audit({ kind: "unit-change", changes: initialChanges });
   }
 
-  for (const binding of ordered.nodes) {
-    const current = readyCallResults(state);
-    if (current.length > 0 && current.every((summary) => summary.decision === "deny")) {
-      break;
-    }
-    if (signal.aborted) {
-      return {
-        ok: true,
-        state,
-        results: [],
-        pendingToolCallIds: readyCallResults(state)
-          .filter((summary) => summary.decision === "ask")
-          .map((summary) => summary.toolCallId),
-        runs,
-        faults,
-        status: "cancelled",
-      };
-    }
-    if (deadlineAt !== null && now() >= deadlineAt) {
-      return {
-        ok: true,
-        state,
-        results: [],
-        pendingToolCallIds: readyCallResults(state)
-          .filter((summary) => summary.decision === "ask")
-          .map((summary) => summary.toolCallId),
-        runs,
-        faults,
-        status: "deadline",
-      };
-    }
+  const executeNodes = async (): Promise<RunStepChainResult | undefined> => {
+    const processedByNode = new Map<string, Set<string>>();
+    for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
+      const currentNodeIndex = nodeIndex;
+      const binding = nodes[currentNodeIndex]!;
+      const current = readyCallResults(state);
+      if (current.length > 0 && current.every((summary) => summary.decision === "deny")) {
+        break;
+      }
+      const policy = binding.position === "front" && binding.node.id === BUILTIN_DECISION_NODE;
+      const sessionReview = binding.position === "post" && binding.node.id === BUILTIN_SESSION_REVIEW_NODE;
+      const batched = policy || sessionReview;
+      const processed = batched ? processedByNode.get(binding.node.id) ?? new Set<string>() : undefined;
+      if (processed !== undefined) processedByNode.set(binding.node.id, processed);
+      const candidates = current.filter((summary) => summary.decision !== "deny" &&
+        !publishedIds.has(summary.toolCallId) && (!isModelReviewer(binding) || summary.decision === "ask") &&
+        (processed === undefined || !processed.has(summary.toolCallId)));
+      const targets = new Set<string>();
+      let unitCount = 0;
+      for (const summary of candidates) {
+        const count = state.calls.find((call) => call.toolCallId === summary.toolCallId)?.units.length ?? 0;
+        if (batched && targets.size > 0 && unitCount + count > MAX_NODE_DECISIONS) break;
+        targets.add(summary.toolCallId);
+        unitCount += count;
+      }
+      if (targets.size === 0) continue;
+      if (processed !== undefined) {
+        for (const id of targets) processed.add(id);
+        if (targets.size < candidates.length) nodeIndex -= 1;
+      }
+      const publishAfterNode = (): ReturnType<typeof publishReady> => publishReady(state, (summary) => {
+        if (processed !== undefined && !processed.has(summary.toolCallId)) return false;
+        if (summary.decision === "deny") return true;
+        return nodes.slice(currentNodeIndex + 1).every(isModelReviewer);
+      });
+      if (signal.aborted) {
+        return stopped("cancelled");
+      }
+      if (deadlineAt !== null && now() >= deadlineAt) {
+        return stopped("deadline");
+      }
 
-    const revisionBefore = state.revision;
-    let faultDetail: string | null = null;
-    const bindingTimeout = Number.isSafeInteger(binding.timeoutMs) && binding.timeoutMs! > 0
-      ? binding.timeoutMs! : nodeTimeoutMs;
-    const remaining = deadlineAt === null
-      ? bindingTimeout
-      : Math.min(bindingTimeout, deadlineAt - now());
-    if (remaining <= 0) {
-      return {
-        ok: true,
-        state,
-        results: [],
-        pendingToolCallIds: readyCallResults(state)
-          .filter((summary) => summary.decision === "ask")
-          .map((summary) => summary.toolCallId),
-        runs,
-        faults,
-        status: "deadline",
-      };
-    }
+      const revisionBefore = state.revision;
+      let faultDetail: string | null = null;
+      const bindingTimeout = Number.isSafeInteger(binding.timeoutMs) && binding.timeoutMs! > 0
+        ? binding.timeoutMs! : nodeTimeoutMs;
+      const remaining = deadlineAt === null
+        ? bindingTimeout
+        : Math.min(bindingTimeout, deadlineAt - now());
+      if (remaining <= 0) {
+        return stopped("deadline");
+      }
 
-    const nodeController = new AbortController();
-    const onOuterAbort = () => nodeController.abort(signal.reason);
-    signal.addEventListener("abort", onOuterAbort, { once: true });
-    const aborted = new Promise<never>((_, reject) => {
-      const rejectAbort = () => reject(nodeController.signal.reason ?? new Error("aborted"));
-      if (nodeController.signal.aborted) rejectAbort();
-      else nodeController.signal.addEventListener("abort", rejectAbort, { once: true });
-    });
-    const timer = setTimeout(
-      () => nodeController.abort(new Error("timeout")),
-      remaining,
-    );
+      const nodeController = new AbortController();
+      const onOuterAbort = () => nodeController.abort(signal.reason);
+      signal.addEventListener("abort", onOuterAbort, { once: true });
+      const aborted = new Promise<never>((_, reject) => {
+        const rejectAbort = () => reject(nodeController.signal.reason ?? new Error("aborted"));
+        if (nodeController.signal.aborted) rejectAbort();
+        else nodeController.signal.addEventListener("abort", rejectAbort, { once: true });
+      });
+      const timer = setTimeout(
+        () => nodeController.abort(new Error("timeout")),
+        remaining,
+      );
 
-    try {
-      // The start event corresponds to this actual evaluate only.
-      notifyObserver(() => host.nodeStarted?.({
-        kind: "node-start",
+      try {
+        // The start event corresponds to this actual evaluate only.
+        audit({ kind: "node-start", entry: {
+          kind: "node-start",
+          nodeId: binding.node.id,
+          position: binding.position,
+          priority: binding.priority,
+          revision: revisionBefore,
+        } });
+        const evaluation = Promise.resolve().then(() => ApprovalNode.prototype.execute.call(
+          binding.node,
+          Object.freeze({
+            capture,
+            state,
+            node: {
+              id: binding.node.id,
+              position: binding.position,
+              priority: binding.priority,
+              ...(binding.kind === undefined ? {} : { kind: binding.kind }),
+            },
+            signal: nodeController.signal,
+            deadlineAt,
+            targetCallIds: Object.freeze([...targets]),
+            ...stepFacts,
+          }),
+          host,
+        ));
+        evaluation.catch(() => undefined);
+        const applied = await Promise.race([evaluation, aborted]);
+        if (applied.ok) {
+          state = applied.state;
+          // The batch is formally adopted here — record exactly the
+          // accepted decisions with the revision it produced. A noop records no
+          // unit events.
+          if (applied.applied.length > 0) {
+            audit({ kind: "unit-change", changes: unitChanges(binding.node.id, applied.applied, state.revision) });
+          }
+          if ((applied.appliedReviews?.length ?? 0) > 0) {
+            audit({ kind: "review-change", changes: reviewChanges(binding.node.id, applied.appliedReviews ?? [], state.revision) });
+          }
+          const outcome = applied.applied.length > 0 || (applied.appliedReviews?.length ?? 0) > 0
+            ? "applied"
+            : "noop";
+          const run: NodeRunRecord = {
+            nodeId: binding.node.id,
+            position: binding.position,
+            priority: binding.priority,
+            revisionBefore,
+            revisionAfter: state.revision,
+            outcome,
+          };
+          runs.push(run);
+          notifyObserver(() => host.log({ kind: "node", ...run }));
+          const ready = publishAfterNode();
+          if (!ready.ok) {
+            if (ready.reason === "cancelled") return stopped("cancelled");
+            if (ready.reason === "deadline") return stopped("deadline");
+            return { ok: false, reason: "publish-failed", detail: ready.detail };
+          }
+          continue;
+        }
+        faultDetail = applied.reason;
+      } catch (error) {
+        if (signal.aborted) {
+          // The started node ended without a decision because the run
+          // stopped it; the cancellation is expressed by its own end event.
+          notifyObserver(() => host.log({
+            kind: "node",
+            nodeId: binding.node.id,
+            position: binding.position,
+            priority: binding.priority,
+            revisionBefore,
+            revisionAfter: revisionBefore,
+            outcome: "cancelled",
+          }));
+          return stopped("cancelled");
+        }
+        if (deadlineAt !== null && now() >= deadlineAt) {
+          notifyObserver(() => host.log({
+            kind: "node",
+            nodeId: binding.node.id,
+            position: binding.position,
+            priority: binding.priority,
+            revisionBefore,
+            revisionAfter: revisionBefore,
+            outcome: "timeout",
+            reason: { code: "APPROVAL_TIMEOUT", detail: "approval deadline reached" },
+          }));
+          return stopped("deadline");
+        }
+        faultDetail = error instanceof Error ? error.message : String(error);
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onOuterAbort);
+      }
+
+      const timedOut = faultDetail === "timeout";
+      const faultReason = boundedReason(
+        timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_ERROR",
+        `${binding.node.id}: ${faultDetail ?? "unknown failure"}`,
+      );
+      faults.push({ nodeId: binding.node.id, reason: faultReason });
+      const fallback = applyFaultAsk(state, faultReason, targets, batched);
+      if (!fallback.ok) {
+        return {
+          ok: false,
+          reason: "fault-fallback-failed",
+          detail: fallback.reason,
+        };
+      }
+      state = fallback.state;
+      // The fallback batches are formally adopted here. A multi-batch
+      // fallback keeps each batch's revision and order; nothing was recorded
+      // while the outcome was still uncertain.
+      if (fallback.changes.length > 0) {
+        audit({ kind: "unit-change", changes: fallback.changes });
+      }
+      const run: NodeRunRecord = {
         nodeId: binding.node.id,
         position: binding.position,
         priority: binding.priority,
-        revision: revisionBefore,
-      }));
-      const evaluation = Promise.resolve().then(() => binding.node.evaluate(
-        Object.freeze({
-          capture,
-          state,
-          node: {
-            id: binding.node.id,
-            position: binding.position,
-            priority: binding.priority,
-          },
-          signal: nodeController.signal,
-          deadlineAt,
-          ...(bashPrograms === undefined ? {} : { bashPrograms }),
-          ...(powershellPrograms === undefined ? {} : { powershellPrograms }),
-          ...(selectedFilePaths === undefined ? {} : { selectedFilePaths }),
-        }),
-        host,
-      ));
-      evaluation.catch(() => undefined);
-      const result = await Promise.race([evaluation, aborted]);
-      const applied = applyNodeResult(state, {
-        node: { id: binding.node.id, priority: binding.priority },
-        evaluatedRevision: revisionBefore,
-        result,
-      }, bashPrograms === undefined ? {} : { bashPrograms });
-      if (applied.ok) {
-        state = applied.state;
-        if (bashPrograms !== undefined && applied.acceptedFacts !== undefined) {
-          bashPrograms = withPublishedFacts(bashPrograms, applied.acceptedFacts);
-        }
-        // The batch is formally adopted here — record exactly the
-        // accepted decisions with the revision it produced. A noop records no
-        // unit events.
-        if (applied.applied.length > 0) {
-          notifyObserver(() => host.unitsAccepted?.(
-            unitChanges(binding.node.id, applied.applied, state.revision),
-          ));
-        }
-        if ((applied.appliedReviews?.length ?? 0) > 0) {
-          notifyObserver(() => host.reviewsAccepted?.(
-            reviewChanges(binding.node.id, applied.appliedReviews ?? [], state.revision),
-          ));
-        }
-        const outcome = applied.applied.length > 0 || (applied.appliedReviews?.length ?? 0) > 0
-          ? "applied"
-          : "noop";
-        const run: NodeRunRecord = {
-          nodeId: binding.node.id,
-          position: binding.position,
-          priority: binding.priority,
-          revisionBefore,
-          revisionAfter: state.revision,
-          outcome,
-        };
-        runs.push(run);
-        notifyObserver(() => host.log({ kind: "node", ...run }));
-        continue;
-      }
-      faultDetail = applied.reason;
-    } catch (error) {
-      if (signal.aborted) {
-        // The started node ended without a decision because the run
-        // stopped it; the cancellation is expressed by its own end event.
-        notifyObserver(() => host.log({
-          kind: "node",
-          nodeId: binding.node.id,
-          position: binding.position,
-          priority: binding.priority,
-          revisionBefore,
-          revisionAfter: revisionBefore,
-          outcome: "cancelled",
-        }));
-        return {
-          ok: true,
-          state,
-          results: [],
-          pendingToolCallIds: readyCallResults(state)
-            .filter((summary) => summary.decision === "ask")
-            .map((summary) => summary.toolCallId),
-          runs,
-          faults,
-          status: "cancelled",
-        };
-      }
-      if (deadlineAt !== null && now() >= deadlineAt) {
-        notifyObserver(() => host.log({
-          kind: "node",
-          nodeId: binding.node.id,
-          position: binding.position,
-          priority: binding.priority,
-          revisionBefore,
-          revisionAfter: revisionBefore,
-          outcome: "timeout",
-          reason: { code: "APPROVAL_TIMEOUT", detail: "approval deadline reached" },
-        }));
-        return {
-          ok: true,
-          state,
-          results: [],
-          pendingToolCallIds: readyCallResults(state)
-            .filter((summary) => summary.decision === "ask")
-            .map((summary) => summary.toolCallId),
-          runs,
-          faults,
-          status: "deadline",
-        };
-      }
-      faultDetail = error instanceof Error ? error.message : String(error);
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onOuterAbort);
-    }
-
-    const timedOut = faultDetail === "timeout";
-    const faultReason = boundedReason(
-      timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_ERROR",
-      `${binding.node.id}: ${faultDetail ?? "unknown failure"}`,
-    );
-    faults.push({ nodeId: binding.node.id, reason: faultReason });
-    const fallback = applyFaultAsk(state, faultReason);
-    if (!fallback.ok) {
-      return {
-        ok: false,
-        reason: "fault-fallback-failed",
-        detail: fallback.reason,
+        revisionBefore,
+        revisionAfter: state.revision,
+        outcome: "fault",
       };
+      runs.push(run);
+      // A node timeout ended the evaluate without a result; the audit states
+      // that directly instead of folding it into an invalid-result fault.
+      notifyObserver(() => host.log({
+        kind: "node",
+        ...run,
+        outcome: timedOut ? "timeout" : "fault",
+        reason: faultReason,
+      }));
+      const ready = publishAfterNode();
+      if (!ready.ok) {
+        if (ready.reason === "cancelled") return stopped("cancelled");
+        if (ready.reason === "deadline") return stopped("deadline");
+        return { ok: false, reason: "publish-failed", detail: ready.detail };
+      }
+      continue;
     }
-    state = fallback.state;
-    // The fallback batches are formally adopted here. A multi-batch
-    // fallback keeps each batch's revision and order; nothing was recorded
-    // while the outcome was still uncertain.
-    if (fallback.changes.length > 0) {
-      notifyObserver(() => host.unitsAccepted?.(fallback.changes));
+
+    if (signal.aborted) {
+      return stopped("cancelled");
     }
-    const run: NodeRunRecord = {
-      nodeId: binding.node.id,
-      position: binding.position,
-      priority: binding.priority,
-      revisionBefore,
-      revisionAfter: state.revision,
-      outcome: "fault",
-    };
-    runs.push(run);
-    // A node timeout ended the evaluate without a result; the audit states
-    // that directly instead of folding it into an invalid-result fault.
-    notifyObserver(() => host.log({
-      kind: "node",
-      ...run,
-      outcome: timedOut ? "timeout" : "fault",
-      reason: faultReason,
-    }));
-    break;
-  }
+    if (deadlineAt !== null && now() >= deadlineAt) {
+      return stopped("deadline");
+    }
 
-  if (signal.aborted) {
-    return {
-      ok: true,
-      state,
-      results: [],
-      pendingToolCallIds: readyCallResults(state)
-        .filter((summary) => summary.decision === "ask")
-        .map((summary) => summary.toolCallId),
-      runs,
-      faults,
-      status: "cancelled",
-    };
-  }
-  if (deadlineAt !== null && now() >= deadlineAt) {
-    return {
-      ok: true,
-      state,
-      results: [],
-      pendingToolCallIds: readyCallResults(state)
-        .filter((summary) => summary.decision === "ask")
-        .map((summary) => summary.toolCallId),
-      runs,
-      faults,
-      status: "deadline",
-    };
-  }
+    return undefined;
+  };
+  const nodeOutcome = await executeNodes();
+  if (nodeOutcome !== undefined) return nodeOutcome;
 
-  if (onReady) {
+  if (input.delivery) {
     const initialReady = publishReady(state);
     if (!initialReady.ok) {
       if (initialReady.reason === "cancelled") return stopped("cancelled");
@@ -999,128 +946,132 @@ export async function runStepChain(
   let summaries = readyCallResults(state);
   let pending = summaries.filter((summary) => summary.decision === "ask");
 
-  if (pending.length > 0 && human) {
-    const approver = human;
-    const requestHuman = async (pendingSummary: CallSummary): Promise<HumanOutcome> => {
-      if (signal.aborted) return { kind: "cancelled" };
-      if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
-
-      const call = state.calls.find(
-        (entry) => entry.toolCallId === pendingSummary.toolCallId,
-      );
-      if (!call) {
-        return {
-          kind: "response",
-          response: { decision: "deny", reason: { code: "HOST_CHECK_FAILED", detail: "unknown-tool-call-id" } },
-        };
-      }
-
-      const humanController = new AbortController();
-      const onHumanAbort = () => humanController.abort(signal.reason);
-      signal.addEventListener("abort", onHumanAbort, { once: true });
-      const humanAborted = new Promise<never>((_, reject) => {
-        const rejectAbort = () => reject(humanController.signal.reason ?? new Error("aborted"));
-        if (humanController.signal.aborted) rejectAbort();
-        else humanController.signal.addEventListener("abort", rejectAbort, { once: true });
-      });
-      const humanRemaining = deadlineAt === null ? null : deadlineAt - now();
-      if (humanRemaining !== null && humanRemaining <= 0) {
-        signal.removeEventListener("abort", onHumanAbort);
-        return { kind: "deadline" };
-      }
-      const humanTimer = humanRemaining === null
-        ? null
-        : setTimeout(
-            () => humanController.abort(new Error("deadline")),
-            humanRemaining,
-          );
-      const request: HumanRequest = Object.freeze({
-        capture,
-        call,
-        summary: pendingSummary,
-        state,
-        ...(bashPrograms === undefined ? {} : { bashPrograms }),
-        ...(powershellPrograms === undefined ? {} : { powershellPrograms }),
-        ...(input.mode === undefined ? {} : { mode: input.mode }),
-        signal: humanController.signal,
-      });
-
-      let raw: HumanResponse;
-      try {
-        const response = Promise.resolve().then(() => approver(request));
-        response.catch(() => undefined);
-        raw = await Promise.race([response, humanAborted]);
-      } catch {
+  const confirmHuman = async (): Promise<RunStepChainResult | undefined> => {
+    if (pending.length > 0 && human) {
+      const approver = human;
+      const requestHuman = async (pendingSummary: CallSummary): Promise<HumanOutcome> => {
         if (signal.aborted) return { kind: "cancelled" };
         if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
-        raw = { decision: "deny", reason: { code: "APPROVAL_ERROR", detail: "human adapter failed" } };
-      } finally {
-        if (humanTimer !== null) clearTimeout(humanTimer);
-        signal.removeEventListener("abort", onHumanAbort);
-      }
 
-      if (signal.aborted) return { kind: "cancelled" };
-      if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
-      return {
-        kind: "response",
-        response: validHumanResponse(raw) ?? {
-          decision: "deny",
-          reason: { code: "APPROVAL_ERROR", detail: "invalid human response" },
-        },
-      };
-    };
+        const call = state.calls.find(
+          (entry) => entry.toolCallId === pendingSummary.toolCallId,
+        );
+        if (!call) {
+          return {
+            kind: "response",
+            response: { decision: "deny", reason: { code: "HOST_CHECK_FAILED", detail: "unknown-tool-call-id" } },
+          };
+        }
 
-    const completions = new Map(
-      pending.map((summary) => [requestHuman(summary), summary] as const),
-    );
-    const remaining = new Set(completions.keys());
-    while (remaining.size > 0) {
-      const completion = await Promise.race(
-        [...remaining].map(async (promise) => ({ promise, outcome: await promise })),
-      );
-      remaining.delete(completion.promise);
-      const summary = completions.get(completion.promise);
-      if (!summary) continue;
-      const outcome = completion.outcome;
-      if (outcome.kind === "cancelled") return stopped("cancelled");
-      if (outcome.kind === "deadline") return stopped("deadline");
-
-      if (signal.aborted) return stopped("cancelled");
-      if (deadlineAt !== null && now() >= deadlineAt) return stopped("deadline");
-
-      const applied = applyHumanResponse(
-        state,
-        summary.toolCallId,
-        outcome.response,
-      );
-      if (!applied.ok) {
-        faults.push({
-          nodeId: HUMAN_NODE.id,
-          reason: boundedReason("APPROVAL_ERROR", applied.reason),
+        const humanController = new AbortController();
+        const onHumanAbort = () => humanController.abort(signal.reason);
+        signal.addEventListener("abort", onHumanAbort, { once: true });
+        const humanAborted = new Promise<never>((_, reject) => {
+          const rejectAbort = () => reject(humanController.signal.reason ?? new Error("aborted"));
+          if (humanController.signal.aborted) rejectAbort();
+          else humanController.signal.addEventListener("abort", rejectAbort, { once: true });
         });
-        break;
-      }
-      state = applied.state;
-      // The human decision is formally accepted here; only now are
-      // its unit changes recorded, before any final delivery.
-      if (applied.changes.length > 0) {
-        notifyObserver(() => host.unitsAccepted?.(applied.changes));
-      }
-      if (applied.reviews.length > 0) {
-        notifyObserver(() => host.reviewsAccepted?.(applied.reviews));
-      }
-      if (onReady) {
-        const publishedNow = publishReady(state);
-        if (!publishedNow.ok) {
-          if (publishedNow.reason === "cancelled") return stopped("cancelled");
-          if (publishedNow.reason === "deadline") return stopped("deadline");
-          return { ok: false, reason: "publish-failed", detail: publishedNow.detail };
+        const humanRemaining = deadlineAt === null ? null : deadlineAt - now();
+        if (humanRemaining !== null && humanRemaining <= 0) {
+          signal.removeEventListener("abort", onHumanAbort);
+          return { kind: "deadline" };
+        }
+        const humanTimer = humanRemaining === null
+          ? null
+          : setTimeout(
+              () => humanController.abort(new Error("deadline")),
+              humanRemaining,
+            );
+        const request: HumanRequest = Object.freeze({
+          capture,
+          call,
+          summary: pendingSummary,
+          state,
+          ...stepFacts,
+          ...(input.mode === undefined ? {} : { mode: input.mode }),
+          signal: humanController.signal,
+        });
+
+        let raw: HumanResponse;
+        try {
+          const response = Promise.resolve().then(() => approver(request));
+          response.catch(() => undefined);
+          raw = await Promise.race([response, humanAborted]);
+        } catch {
+          if (signal.aborted) return { kind: "cancelled" };
+          if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
+          raw = { decision: "deny", reason: { code: "APPROVAL_ERROR", detail: "human adapter failed" } };
+        } finally {
+          if (humanTimer !== null) clearTimeout(humanTimer);
+          signal.removeEventListener("abort", onHumanAbort);
+        }
+
+        if (signal.aborted) return { kind: "cancelled" };
+        if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
+        return {
+          kind: "response",
+          response: validHumanResponse(raw) ?? {
+            decision: "deny",
+            reason: { code: "APPROVAL_ERROR", detail: "invalid human response" },
+          },
+        };
+      };
+
+      const completions = new Map(
+        pending.map((summary) => [requestHuman(summary), summary] as const),
+      );
+      const remaining = new Set(completions.keys());
+      while (remaining.size > 0) {
+        const completion = await Promise.race(
+          [...remaining].map(async (promise) => ({ promise, outcome: await promise })),
+        );
+        remaining.delete(completion.promise);
+        const summary = completions.get(completion.promise);
+        if (!summary) continue;
+        const outcome = completion.outcome;
+        if (outcome.kind === "cancelled") return stopped("cancelled");
+        if (outcome.kind === "deadline") return stopped("deadline");
+
+        if (signal.aborted) return stopped("cancelled");
+        if (deadlineAt !== null && now() >= deadlineAt) return stopped("deadline");
+
+        const applied = applyHumanResponse(
+          state,
+          summary.toolCallId,
+          outcome.response,
+        );
+        if (!applied.ok) {
+          faults.push({
+            nodeId: HUMAN_NODE.id,
+            reason: boundedReason("APPROVAL_ERROR", applied.reason),
+          });
+          break;
+        }
+        state = applied.state;
+        // The human decision is formally accepted here; only now are
+        // its unit changes recorded, before any final delivery.
+        if (applied.changes.length > 0) {
+          audit({ kind: "unit-change", changes: applied.changes });
+        }
+        if (applied.reviews.length > 0) {
+          audit({ kind: "review-change", changes: applied.reviews });
+        }
+        if (input.delivery) {
+          const publishedNow = publishReady(state);
+          if (!publishedNow.ok) {
+            if (publishedNow.reason === "cancelled") return stopped("cancelled");
+            if (publishedNow.reason === "deadline") return stopped("deadline");
+            return { ok: false, reason: "publish-failed", detail: publishedNow.detail };
+          }
         }
       }
+      summaries = readyCallResults(state);
+      pending = summaries.filter((summary) => summary.decision === "ask");
     }
-    summaries = readyCallResults(state);
-    pending = summaries.filter((summary) => summary.decision === "ask");
-  }
+    return undefined;
+  };
+  const humanOutcome = await confirmHuman();
+  if (humanOutcome !== undefined) return humanOutcome;
 
   if (signal.aborted) return stopped("cancelled");
   if (deadlineAt !== null && now() >= deadlineAt) return stopped("deadline");
@@ -1132,14 +1083,5 @@ export async function runStepChain(
     return { ok: false, reason: "publish-failed", detail: finalReady.detail };
   }
 
-  const pendingToolCallIds = pending.map((summary) => summary.toolCallId);
-  return {
-    ok: true,
-    state,
-    results: readyResults,
-    pendingToolCallIds,
-    runs,
-    faults,
-    status: pendingToolCallIds.length > 0 ? "pending" : "completed",
-  };
+  return finishChainRun(state, readyResults, runs, faults, pending.length > 0 ? "pending" : "completed");
 }

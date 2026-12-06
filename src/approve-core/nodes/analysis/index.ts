@@ -6,6 +6,7 @@ import {
   type UnitPreparation,
 } from "#approve-core/contracts";
 import type { ChainNode, StepContext } from "#approve-core/runtime";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { BashProgram } from "#approve-core/utils/access-intent/bash/program";
 import { bashPathFacts } from "#approve-core/utils/access-intent/bash/bash-path-resolver";
 import type { SyntaxParser } from "#approve-core/utils/access-intent/bash/parser";
@@ -409,9 +410,7 @@ export function createPowerShellProgramProvider(
  * node never changes a unit's decision.
  */
 export function createStructureAnalysisNode(): ChainNode {
-  return Object.freeze({
-    apiVersion: "1" as const,
-    id: "builtin/structure-analysis",
+  return createBuiltinApprovalNode("builtin/structure-analysis", {
     evaluate: (_context: StepContext) => ({ decisions: [] }),
   });
 }

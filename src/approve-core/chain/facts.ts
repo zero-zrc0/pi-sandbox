@@ -1,4 +1,4 @@
-import type { ToolElevationRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../elevation";
 /**
  * Facts a chain link may read (v4 §1 `ApprovalContext`, §3 `ShellFacts`).
  *

@@ -51,7 +51,9 @@ import type {
 } from "#approve-core/contracts";
 import type { NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-core/runtime";
 import { createApprovalNodeHost } from "#approve-core/node-loader/manager";
-import type { ApprovalNodeLoadPlan } from "../../src/sdk";
+import { ApprovalNodeLoadError } from "#approve-core/node-loader/loader";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+import { ApprovalNode, type ApprovalNodeLoadPlan } from "../../src/sdk";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
@@ -545,11 +547,7 @@ function nodeBinding(
   priority: number | null,
 ): NodeBinding {
   return {
-    node: {
-      apiVersion: "1",
-      id,
-      evaluate: () => ({ decisions: [] }),
-    },
+    node: createBuiltinApprovalNode(id, { evaluate: () => ({ decisions: [] }) }),
     position,
     priority,
   } as unknown as NodeBinding;
@@ -636,6 +634,42 @@ async function harness(options: {
 // ---------------------------------------------------------------------------
 
 describe("host publication lifecycle (§5)", () => {
+  it("keeps an initial node load failure blocked until an explicit successful reload", async () => {
+    let fail = true;
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        if (fail) throw new ApprovalNodeLoadError({ code: "module-load-failed", id: "user/bad", path: "bad.js", message: "bad.js user/bad" });
+        return makePublication(input.generation);
+      },
+    };
+    const h = await harness({ publications: port });
+    expect(h.extension.state().sessions[0]?.publication).toBe("unavailable");
+    fail = false;
+    expect(await h.toolCall("initial-load-failed")).toMatchObject({ block: true });
+    expect(h.chain.calls).toHaveLength(0);
+    await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    expect(h.extension.state().sessions[0]?.publication).toBe("ready");
+  });
+
+  it("blocks the session after a node reload fails until a valid reload succeeds", async () => {
+    let fail = false;
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        if (fail) throw new ApprovalNodeLoadError({ code: "module-shape", id: "user/bad", path: "bad.js", message: "bad.js user/bad" });
+        return makePublication(input.generation);
+      },
+    };
+    const h = await harness({ publications: port });
+    fail = true;
+    await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    expect(h.extension.state().sessions[0]?.publication).toBe("unavailable");
+    expect(await h.toolCall("node-load-failed")).toMatchObject({ block: true });
+    expect(h.chain.calls).toHaveLength(0);
+    fail = false;
+    await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    expect(h.extension.state().sessions[0]?.publication).toBe("ready");
+  });
+
   it("publishes one generation on session_start and audits it", async () => {
     const h = await harness();
     expect(h.publications.inputs).toHaveLength(1);
@@ -806,11 +840,10 @@ describe("host publication lifecycle (§5)", () => {
     const nodeHost = createApprovalNodeHost({
       importModule: async () => {
         const id = ++moduleId;
-        return {
-          apiVersion: "1",
-          createNode: () => ({ apiVersion: "1", id: "user/check", evaluate: () => ({ decisions: [] }) }),
-          dispose: () => { disposedModules.push(id); },
-        };
+        return { default: class extends ApprovalNode {
+          evaluate() { return { decisions: [] }; }
+          dispose() { disposedModules.push(id); }
+        } };
       },
     });
     const publications: PublicationFactoryPort = {
@@ -939,6 +972,77 @@ describe("host publication lifecycle (§5)", () => {
 // ---------------------------------------------------------------------------
 
 describe("host tool call processing (§6)", () => {
+  it("applies read-only restrictions before an external node sees the remaining batch", async () => {
+    const { runStepChain } = await import("#approve-core/runtime");
+    const { captureStep } = await import("#approve-core/contracts");
+    const observed: string[][] = [];
+    const userNode: NodeBinding = {
+      node: createBuiltinApprovalNode("user/restriction", { evaluate: (step) => {
+        observed.push(step.state.calls.map((call) => call.toolCallId));
+        return { decisions: [] };
+      } }),
+      position: "user", priority: 1,
+    };
+    const h = await harness({ modes: ["read-only"], tools: [{ name: "read" }, { name: "write" }], nodes: [userNode], captureStep, runChain: runStepChain });
+    const write = { path: `${CWD}\\out.txt`, content: "data" };
+    const read = { path: `${CWD}\\in.txt` };
+    h.memory.setManifest({ stepKey: "policy-step", sourceEntryId: "policy-entry", revision: 0, complete: true,
+      directCalls: [
+        { toolCallId: "write", toolName: "write", arguments: write, argumentsDigest: reviewDigest(write) },
+        { toolCallId: "read", toolName: "read", arguments: read, argumentsDigest: reviewDigest(read) },
+      ],
+    });
+    expect(await h.toolCall("write", "write", write)).toMatchObject({ block: true });
+    expect(await h.toolCall("read", "read", read)).toBeUndefined();
+    expect(observed).toEqual([["read"]]);
+  });
+
+  it("allows an external grant to resolve a truly undecided call before fallback", async () => {
+    const { runStepChain } = await import("#approve-core/runtime");
+    const { captureStep } = await import("#approve-core/contracts");
+    const grant: NodeBinding = {
+      node: createBuiltinApprovalNode("user/grant", { evaluate: (step) => ({
+        decisions: step.state.calls.flatMap((call) => call.units.map((unit) => ({
+          toolCallId: call.toolCallId, unitId: unit.unitId, decision: "allow" as const,
+        }))),
+      }) }),
+      position: "user", priority: 1,
+    };
+    const publications: PublicationFactoryPort = {
+      async publish(input) {
+        return { ...makePublication(input.generation, "default", [grant]),
+          judgmentInputs: makeJudgmentInputs({ userNodeKinds: new Map([["user/grant", "grant"]]) }) };
+      },
+    };
+    const h = await harness({ publications, tools: [{ name: "bash" }], captureStep, runChain: runStepChain });
+    expect(await h.toolCall("grant-call", "bash", { command: "unknown-command" })).toBeUndefined();
+  });
+
+  it("computes the sandbox baseline for every call in a captured batch", async () => {
+    const { runStepChain } = await import("#approve-core/runtime");
+    const { captureStep } = await import("#approve-core/contracts");
+    const seen: string[] = [];
+    const h = await harness({ tools: [{ name: "read" }], captureStep, runChain: runStepChain,
+      sandbox: {
+        guard: async (_event, _ctx, review) => review(),
+        effectiveBaseline: (event) => {
+          seen.push(event.toolCallId);
+          return { filesystem: [{ path: CWD, access: "read", granularity: "directory" }] };
+        },
+      },
+    });
+    const first = { path: `${CWD}\\a.txt` };
+    const second = { path: `${CWD}\\b.txt` };
+    h.memory.setManifest({ stepKey: "baselines", sourceEntryId: "baseline-entry", revision: 0, complete: true,
+      directCalls: [
+        { toolCallId: "a", toolName: "read", arguments: first, argumentsDigest: reviewDigest(first) },
+        { toolCallId: "b", toolName: "read", arguments: second, argumentsDigest: reviewDigest(second) },
+      ],
+    });
+    await h.toolCall("a", "read", first);
+    expect(seen).toEqual(["a", "b"]);
+  });
+
   it("blocks every call when no publication is available", async () => {
     const session = makeSession();
     const ctx = makeContext(session);
@@ -1294,6 +1398,102 @@ describe("host tool call processing (§6)", () => {
     expect(h.chain.calls).toHaveLength(1);
   });
 
+  it("delivers a late sibling from its original step after the manifest changes", async () => {
+    const h = await harness({ tools: [{ name: "bash" }] });
+    h.memory.setManifest(manifestOf([
+      { toolCallId: "call-a", command: "ls" },
+      { toolCallId: "call-b", command: "pwd" },
+    ]));
+    const first = h.toolCall("call-a", "bash", { command: "ls" });
+    await waitFor(() => h.chain.calls.length === 1, "initial batch");
+    const results = chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-a", decision: "allow" },
+      { toolCallId: "call-b", decision: "deny", reason: { code: "UNKNOWN_DENIED" } },
+    ], 1);
+    if (!results.ok) throw new Error("expected a successful chain result");
+    h.chain.resolve({ ...results, results: results.results.map((result) => result.toolCallId === "call-b"
+      ? { ...result, reasons: result.reasons.map((reason) => ({ ...reason, nodeId: "builtin/decision" })) }
+      : result) });
+    expect(await first).toBeUndefined();
+    h.memory.setManifest(undefined);
+    let completed = false;
+    const second = h.toolCall("call-b", "bash", { command: "pwd" }).then((answer) => {
+      completed = true;
+      return answer;
+    });
+    await waitFor(() => completed || h.chain.calls.length > 1, "late sibling delivery");
+    expect(h.chain.calls).toHaveLength(1);
+    expect(await second).toMatchObject({ block: true });
+    expect(h.audit).toContainEqual(expect.objectContaining({
+      kind: "step", toolCallId: "call-b", decision: "deny",
+      denials: [expect.objectContaining({ unitId: "call-b:whole", nodeId: "builtin/decision" })],
+    }));
+  });
+
+  it.for(["rule", "review"] as const)("redacts $0 denial reasons in host audit events", async (kind) => {
+    const h = await harness({ tools: [{ name: "bash" }] });
+    const call = h.toolCall("call-redacted", "bash", { command: "pwd" });
+    await waitFor(() => h.chain.calls.length === 1, "denied chain run");
+    const result = chainResult(h.chain.calls[0]!.capture, "call-redacted", "deny", 1);
+    if (!result.ok) throw new Error("expected a successful chain result");
+    const reason = { code: "RULE_DENIED" as const, detail: "command: secret-value" };
+    h.chain.resolve({ ...result, results: result.results.map((entry) => ({ ...entry, reasons: [{
+      unitId: "unit-redacted", decision: "deny" as const,
+      ...(kind === "rule" ? { nodeId: "builtin/decision", reason }
+        : { review: { decision: "deny" as const, nodeId: "builtin/llm-approver", reason } }),
+    }] })) });
+    expect(await call).toMatchObject({ block: true });
+    const step = h.audit.find((event) => event.kind === "step" && event.toolCallId === "call-redacted");
+    const deny = h.audit.find((event) => event.kind === "deny" && event.toolCallId === "call-redacted");
+    expect(step).toMatchObject({ denials: [{ reason: { code: "RULE_DENIED", detail: "command: …" } }] });
+    expect(deny).toMatchObject({ reason: { code: "RULE_DENIED", detail: "command: …" } });
+    expect(JSON.stringify([step, deny])).not.toContain("secret-value");
+  });
+
+  it("reviews a host-certified rewrite of a late sibling as a single call", async () => {
+    const h = await harness({ tools: [{ name: "bash" }], sandbox: {
+      guard: async (_event, _ctx, review) => review(),
+      sanctionedArgumentRewrite: (_name, original, current) =>
+        (original as { command?: string }).command === "pwd" && (current as { command?: string }).command === "pwd rewritten",
+    } });
+    h.memory.setManifest(manifestOf([
+      { toolCallId: "call-a", command: "ls" }, { toolCallId: "call-b", command: "pwd" },
+    ]));
+    const first = h.toolCall("call-a", "bash", { command: "ls" });
+    await waitFor(() => h.chain.calls.length === 1, "original batch");
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-a", decision: "allow" }, { toolCallId: "call-b", decision: "deny" },
+    ], 1));
+    expect(await first).toBeUndefined();
+    const second = h.toolCall("call-b", "bash", { command: "pwd rewritten" });
+    let completed = false;
+    void second.then(() => { completed = true; });
+    await waitFor(() => completed || h.chain.calls.length === 2, "rewritten call");
+    expect(h.chain.calls).toHaveLength(2);
+    expect(h.chain.calls[1]!.capture).toMatchObject({ stepKey: "call:call-b", directCalls: [{ arguments: { command: "pwd rewritten" } }] });
+    h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "call-b", "allow", 1));
+    expect(await second).toBeUndefined();
+  });
+
+  it("discards an undispatched sibling when its source turn ends", async () => {
+    const h = await harness({ tools: [{ name: "bash" }] });
+    h.memory.setManifest(manifestOf([
+      { toolCallId: "call-a", command: "ls" },
+      { toolCallId: "call-b", command: "pwd" },
+    ]));
+    const first = h.toolCall("call-a", "bash", { command: "ls" });
+    await waitFor(() => h.chain.calls.length === 1, "initial batch");
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-a", decision: "allow" },
+      { toolCallId: "call-b", decision: "allow" },
+    ], 1));
+    expect(await first).toBeUndefined();
+    await h.fire("turn_end", { type: "turn_end", messageEntryId: "unrelated-entry" });
+    await h.fire("turn_end", { type: "turn_end", messageEntryId: "entry-1" });
+    expect(await h.toolCall("call-b", "bash", { command: "pwd" })).toMatchObject({ block: true });
+    expect(h.chain.calls).toHaveLength(1);
+  });
+
   it("rejects a changed call while its shared step is pending", async () => {
     const h = await harness();
     h.memory.setManifest({
@@ -1477,10 +1677,9 @@ describe("host sandbox bypass channel (§6)", () => {
     const binding = nodeBinding("builtin/decision-approver", "post", null);
     const faultingBinding: NodeBinding = {
       ...binding,
-      node: {
-        ...binding.node,
+      node: createBuiltinApprovalNode(binding.node.id, {
         evaluate: () => { throw new Error("Provider is not configured"); },
-      },
+      }),
     };
     const h = await harness({
       modes: ["read-only"],
@@ -1570,16 +1769,26 @@ describe("host sandbox guard channel (§6)", () => {
 // ---------------------------------------------------------------------------
 
 describe("host session events (§7)", () => {
-  it("invalidates settled results after a non-extension user input and sends the mode reminder", async () => {
+  it("invalidates the session after a non-extension user input and sends the mode reminder", async () => {
     const h = await harness();
-    const first = h.toolCall("call-7");
+    h.memory.setManifest(manifestOf([
+      { toolCallId: "call-7", command: "ls" }, { toolCallId: "call-late", command: "pwd" },
+    ]));
+    const first = h.toolCall("call-7", "bash", { command: "ls" });
     await waitFor(() => h.chain.calls.length === 1, "settle chain run");
-    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-7", "allow", 1));
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-7", decision: "allow" }, { toolCallId: "call-late", decision: "allow" },
+    ], 1));
     expect(await first).toBeUndefined();
-    expect(h.extension.state().sessions[0]?.settledCalls).toBe(1);
 
     await h.fire("input", { type: "input", text: "use the other file", source: "interactive" });
-    expect(h.extension.state().sessions[0]?.settledCalls).toBe(0);
+    h.memory.setManifest(undefined);
+    let completed = false;
+    const late = h.toolCall("call-late", "bash", { command: "pwd" }).then(result => { completed = true; return result; });
+    await waitFor(() => completed || h.chain.calls.length === 2, "fresh review after user input");
+    expect(h.chain.calls).toHaveLength(2);
+    h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "call-late", "deny", 1, { code: "RULE_DENIED" }));
+    expect(await late).toMatchObject({ block: true });
     const reminders = h.api.messages().filter((message) => message.customType === "permission:mode-reminder");
     expect(reminders).toHaveLength(1);
     expect(reminders[0]?.display).toBe(false);
@@ -1785,7 +1994,8 @@ describe("host spec-conformance fixes", () => {
   it("audits accepted unit decisions with the step identity", async () => {
     const h = await harness({
       onChainInput: (input) => {
-        input.host?.unitsAccepted?.([
+        input.onAudit?.({ kind: "unit-change", sessionId: input.capture.sessionId,
+          generation: input.generation, stepKey: input.capture.stepKey, captureDigest: input.capture.digest, changes: [
           {
             toolCallId: "call-unit",
             unitId: "call-unit:whole",
@@ -1794,7 +2004,7 @@ describe("host spec-conformance fixes", () => {
             decision: "deny",
             reason: "rules:bash:deny:pattern:value",
           },
-        ] as never);
+        ] });
       },
     });
     const call = h.toolCall("call-unit");
@@ -1820,7 +2030,8 @@ describe("host spec-conformance fixes", () => {
   it("audits one deny line naming the tool, its arguments and the blocking reason", async () => {
     const h = await harness({
       onChainInput: (input) => {
-        input.host?.unitsAccepted?.([
+        input.onAudit?.({ kind: "unit-change", sessionId: input.capture.sessionId,
+          generation: input.generation, stepKey: input.capture.stepKey, captureDigest: input.capture.digest, changes: [
           {
             toolCallId: "call-denied",
             unitId: "call-denied:whole",
@@ -1829,7 +2040,7 @@ describe("host spec-conformance fixes", () => {
             decision: "deny",
             reason: "structure:path:0 protected",
           },
-        ] as never);
+        ] });
       },
     });
     const call = h.toolCall("call-denied", "bash", { command: "cat /etc/hosts" });
@@ -1877,11 +2088,15 @@ describe("host spec-conformance fixes", () => {
 
   it("invalidates prior results before an agent run without forcing a new publication", async () => {
     const h = await harness();
-    const call = h.toolCall("call-agent");
+    h.memory.setManifest(manifestOf([
+      { toolCallId: "call-agent", command: "ls" }, { toolCallId: "call-late", command: "pwd" },
+    ]));
+    const call = h.toolCall("call-agent", "bash", { command: "ls" });
     await waitFor(() => h.chain.calls.length === 1, "agent start chain run");
-    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-agent", "allow", 1));
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-agent", decision: "allow" }, { toolCallId: "call-late", decision: "allow" },
+    ], 1));
     expect(await call).toBeUndefined();
-    expect(h.extension.state().sessions[0]?.settledCalls).toBe(1);
 
     await h.fire("before_agent_start", {
       type: "before_agent_start",
@@ -1890,7 +2105,13 @@ describe("host spec-conformance fixes", () => {
       messageType: "user",
       prompt: "next task",
     });
-    expect(h.extension.state().sessions[0]?.settledCalls).toBe(0);
+    h.memory.setManifest(undefined);
+    let completed = false;
+    const late = h.toolCall("call-late", "bash", { command: "pwd" }).then(result => { completed = true; return result; });
+    await waitFor(() => completed || h.chain.calls.length === 2, "fresh review after agent start");
+    expect(h.chain.calls).toHaveLength(2);
+    h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "call-late", "deny", 1, { code: "RULE_DENIED" }));
+    expect(await late).toMatchObject({ block: true });
     expect(h.publications.inputs).toHaveLength(1);
   });
 
@@ -1908,7 +2129,7 @@ describe("host spec-conformance fixes", () => {
     ]);
   });
 
-  it("runs the builtin front, then the published non-user nodes, then post", async () => {
+  it("assembles builtin front, user, session review and published nodes", async () => {
     const h = await harness({
       nodes: [
         nodeBinding("post-node", "post", null),
@@ -1923,6 +2144,9 @@ describe("host spec-conformance fixes", () => {
       "builtin/structure-analysis",
       "builtin/identity",
       "builtin/decision",
+      "custom-a",
+      "custom-b",
+      "builtin/session-review",
       "front-node",
       "post-node",
     ]);
@@ -1937,7 +2161,7 @@ describe("host spec-conformance fixes", () => {
     const reviewer = nodeBinding("builtin/decision-approver", "post", null);
     const human = nodeBinding("builtin/human", "post", null);
     const makeReview = (binding: NodeBinding, decision: "approve" | "deny" | "defer"): NodeBinding => ({ ...binding,
-      node: { ...binding.node, evaluate: async step => {
+      node: createBuiltinApprovalNode(binding.node.id, { evaluate: async step => {
         if (!step.state.calls.some(call => call.units.some(unit =>
           unit.decision === "ask" && unit.review === undefined))) return { decisions: [] };
         events.push(binding.node.id);
@@ -1947,7 +2171,7 @@ describe("host spec-conformance fixes", () => {
         const mapped = mapCallReview(step.state, { id: binding.node.id, priority: null }, reviewInput);
         if (!mapped.ok) throw Error(mapped.reason);
         return mapped.submission.result;
-      } },
+      } }),
     });
     // Declaration order is the published order: the composition no longer
     // reorders a human-tail binding, so the reviewer is declared first.

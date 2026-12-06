@@ -8,10 +8,10 @@ import {
   type StepState,
 } from "#approve-core/contracts";
 import { analyzeStep, createBashProgramProvider, createPowerShellProgramProvider } from "#approve-core/nodes/analysis";
-import { createDecisionNode, type DecisionNodeOptions, type SandboxRunCapability } from "#approve-core/nodes/decision";
+import { createDecisionNode, createSessionFallbackNode, type DecisionNodeOptions, type SandboxRunCapability } from "#approve-core/nodes/decision";
 import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
 import type { SessionReviewPort } from "#approve-core/runtime";
-import type { ToolElevationRequest } from "../../../src/elevation";
+import type { ToolElevationRequest } from "../../../src/approve-core";
 import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
 import { createDefaultAssessmentResolver, type AssessmentResolver } from "#approve-core/nodes/assessment";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
@@ -86,8 +86,10 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
     provider,
   });
   const rules = options.rules ?? [];
+  const unresolvedReasons = new Map();
   const decisionOptions: DecisionNodeOptions = {
     mode,
+    unresolvedReasons,
     cwd,
     platform,
     rules,
@@ -122,10 +124,16 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
   const applied = applyNodeResult(
     state,
     { node: { id: node.id, priority: null }, evaluatedRevision: state.revision, result },
-    bashPrograms === undefined ? {} : { bashPrograms },
   );
   if (!applied.ok) throw Error(`${applied.reason}`);
   state = applied.state;
+  if (readyCallResults(state)[0]?.decision !== "deny") {
+    const fallback = createSessionFallbackNode({ mode, unresolvedReasons, ...(options.sessionReviews === undefined ? {} : { sessionReviews: options.sessionReviews }) });
+    const fallbackResult = await fallback.evaluate({ ...context, state, node: { id: fallback.id, position: "post", priority: null } } as never, {} as never);
+    const appliedFallback = applyNodeResult(state, { node: { id: fallback.id, priority: null }, evaluatedRevision: state.revision, result: fallbackResult });
+    if (!appliedFallback.ok) throw Error(appliedFallback.reason);
+    state = appliedFallback.state;
+  }
   const summary = readyCallResults(state)[0];
   if (summary === undefined) throw Error("no-summary");
   return summary;
@@ -447,7 +455,7 @@ describe("decision node: session review", () => {
     expect(summary.decision).toBe("allow");
     expect(summary.reasons[0]?.review).toEqual({
       decision: "approve",
-      nodeId: "builtin/decision",
+      nodeId: "builtin/session-review",
     });
   });
 

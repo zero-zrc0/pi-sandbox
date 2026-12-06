@@ -9,10 +9,29 @@
  * and this module says so with its own result type rather than by overloading
  * `block` with a timeout or a parser crash (design §40.1).
  */
-import type {
-  ToolExecutionBinding,
-  ToolInvocationSeed,
-} from "../../../invocation";
+import type { RegisteredToolFacts } from "../../../action";
+
+interface AssessmentInvocationFacts {
+  readonly tool: RegisteredToolFacts;
+  readonly toolCallId: string;
+  readonly parentToolCallId?: string;
+  readonly effectiveArguments: Readonly<Record<string, unknown>>;
+  readonly cwd: string;
+  readonly requester: { readonly sessionId: string; readonly agentName: string | null };
+  readonly environment: Readonly<Record<string, string>>;
+}
+
+type AssessmentExecutionBinding =
+  | {
+      readonly status: "bound";
+      readonly owner: string;
+      readonly toolName: string;
+      readonly bindingId: string;
+      readonly revision: string;
+      readonly selectedFilePath?: string;
+    }
+  | { readonly status: "unavailable"; readonly reason: string }
+  | { readonly status: "unbound"; readonly reason: string };
 
 /**
  * What the local assessment decided.
@@ -59,7 +78,7 @@ export interface LocalAssessment {
 
 /** The immutable invocation facts a host capability must bind its proof to. */
 export interface AssessmentInvocationSnapshot {
-  readonly invocation: ToolInvocationSeed;
+  readonly invocation: AssessmentInvocationFacts;
   /** Digest of the full invocation plus the effective Shell interpretation. */
   readonly actionDigest: string;
   readonly shell?: {
@@ -70,7 +89,7 @@ export interface AssessmentInvocationSnapshot {
 }
 
 export type BoundAssessmentExecution = Extract<
-  ToolExecutionBinding,
+  AssessmentExecutionBinding,
   { readonly status: "bound" }
 >;
 

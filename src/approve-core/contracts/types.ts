@@ -5,8 +5,8 @@
  * `prepare`, `apply` and `publish` through `import type`, so the contract
  * modules never cycle through each other at runtime.
  */
-import type { ToolElevationRequest } from "../../elevation";
-import type { JsonObject, JsonValue } from "../../json";
+import type { ToolElevationRequest } from "../elevation";
+import type { JsonObject } from "../../json";
 import type { Reason } from "../reasons";
 
 /** Maximum analysis units accepted for one complete step. */
@@ -206,8 +206,7 @@ export type BashProgramBuiltinKey = (typeof BASH_PROGRAM_BUILTIN_KEYS)[number];
  * as `undefined`, never recomputes on a read and exposes no getters. The
  * built-in keys keep their value shapes — `commandText` is the source
  * command, the three arrays hold the BashProgram output entries — while
- * every other key, the user-published extension keys, reads as `unknown` for
- * the consumer to confirm the structure before use. The view types stay free
+ * other keys read as `unknown`. The view types stay free
  * of internal alias imports: the SDK ships this contract as source and a
  * packed user project must be able to typecheck it, while the built-in
  * consumers keep reading the fully typed facts through their existing
@@ -229,26 +228,10 @@ export interface BashProgramFactsView {
   readonly [key: string]: unknown;
 }
 
-/**
- * One call's fact supplement inside a {@link NodeResult}. The
- * values are plain JSON data under new keys; a supplement may never overwrite
- * a built-in or already published key.
- */
-export interface BashProgramFactsEntry {
-  readonly toolCallId: string;
-  readonly values: Readonly<Record<string, JsonValue>>;
-}
-
 export interface NodeResult {
   readonly decisions: readonly UnitDecision[];
   /** Review outcomes authorize or reject this frozen call without changing its rule result. */
   readonly reviews?: readonly UnitReview[];
-  /**
-   * Optional per-call fact supplements. They are validated
-   * together with `decisions` as one formal acceptance: either both sides of
-   * the result are published or neither is.
-   */
-  readonly bashProgramFacts?: readonly BashProgramFactsEntry[];
 }
 
 export interface NodeSubmission {
@@ -257,19 +240,11 @@ export interface NodeSubmission {
   readonly result: NodeResult;
 }
 
-/**
- * The host-side context a fact supplement is accepted against: the per-call
- * views the host currently holds for this step. A call without an entry here
- * has no Bash program, so supplementing it is an invalid node result.
- */
-export interface ApplyNodeResultOptions {
-  readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
-}
-
 export type ApplyFailure =
   | "invalid-state"
   | "invalid-node"
   | "invalid-result"
+  | "node-permission-denied"
   | "invalid-decision"
   | "stale-revision"
   | "unknown-tool-call-id"
@@ -284,11 +259,7 @@ export type ApplyFailure =
   | "unit-not-pending-review"
   | "unit-already-reviewed"
   | "call-already-denied"
-  | "result-too-large"
-  | "invalid-bash-facts"
-  | "unknown-bash-program"
-  | "bash-fact-key-exists"
-  | "duplicate-bash-fact-key";
+  | "result-too-large";
 
 export type ApplyNodeResultResult =
   | {
@@ -296,8 +267,6 @@ export type ApplyNodeResultResult =
       readonly state: StepState;
       readonly applied: readonly UnitDecision[];
       readonly appliedReviews?: readonly UnitReview[];
-      /** The accepted fact supplements, present when the result carried any. */
-      readonly acceptedFacts?: readonly BashProgramFactsEntry[];
     }
   | { readonly ok: false; readonly reason: ApplyFailure };
 
@@ -308,6 +277,7 @@ export type ApplyNodeResultResult =
 export interface CallReason {
   readonly unitId: string;
   readonly decision: CallDecision;
+  readonly nodeId?: string;
   readonly askFor?: AskTarget;
   readonly reason?: string | Reason;
   readonly review?: {

@@ -73,7 +73,6 @@ async function runChain(
   const applied = applyNodeResult(
     prepared.state,
     { node: { id: node.id, priority: null }, evaluatedRevision: prepared.state.revision, result },
-    bashPrograms === undefined ? {} : { bashPrograms },
   );
   if (!applied.ok) throw Error(applied.reason);
   const summary = readyCallResults(applied.state as StepState)[0];

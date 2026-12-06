@@ -33,8 +33,6 @@ export class SandboxToolFailure extends Error {
 }
 
 const CONTROLLED_REFUSAL_CODES: Readonly<Record<string, ReasonCode>> = Object.freeze({
-  "action-changed-before-execution": "HOST_CHECK_FAILED",
-  "approved-action-unavailable": "HOST_EXECUTION_UNAVAILABLE",
   "environment-not-allowed": "SANDBOX_DENIED",
   "invalid-plan": "HOST_CHECK_FAILED",
   "plan-invalidated": "HOST_CHECK_FAILED",

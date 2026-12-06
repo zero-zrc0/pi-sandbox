@@ -14,7 +14,7 @@ import type { ExecutionOperation } from "#sandbox/types";
 import { collectSensitivePaths } from "#sandbox/sensitive-paths";
 import { windowsRuntimeFilesystem } from "#sandbox/runtime-filesystem";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import { compileTestRequest, makeInvocation, runtimeEnvironment, waitFor, waitForProcessGone } from "../../fixtures/harness";
+import { compileTestRequest, makeExecutionCall, runtimeEnvironment, waitFor, waitForProcessGone } from "../../fixtures/harness";
 import { installWindowsTestRuntime } from "../../fixtures/runtime";
 
 const sourceExecutable = process.env.PI_SANDBOX_TEST_MXC_EXECUTABLE ??
@@ -78,7 +78,7 @@ function makeRequest(
   const environment = toolEnvironment();
   const toolName = operation.kind === "shell" ? "powershell" : operation.name;
   const argumentsValue = operation.kind === "shell" ? { command: operation.command } : operation.arguments;
-  const invocation = makeInvocation({ cwd: layout.workspace, toolName, args: argumentsValue });
+  const invocation = makeExecutionCall({ cwd: layout.workspace, toolName, args: argumentsValue });
   const filesystem = windowsRuntimeFilesystem({
     cwd: layout.workspace,
     installRoot: packageRoot,
@@ -87,7 +87,7 @@ function makeRequest(
     environment,
   });
   return compileTestRequest({
-    invocation,
+    call: invocation,
     operation,
     workspace: layout.workspace,
     backendId: "windows-mxc",

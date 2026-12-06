@@ -11,6 +11,7 @@ export { analyzeStep } from "./nodes/analysis";
 export { shellTargetReview } from "./shell-target-review";
 export { runStepChain } from "./runtime";
 export { STEP_RUNNER_LIMITS, createStepRunner } from "./step-runner";
+export type { ToolElevation, ToolElevationRequest } from "./elevation";
 export type {
   AnalysisCache,
   AnalysisCacheInput,

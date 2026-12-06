@@ -487,4 +487,39 @@ describe("actual model reviewer nodes", () => {
     expect(readyCallResults(applied.state)[0]!.decision).toBe(verdict === "approve" ? "allow" : "deny");
     node.dispose();
   });
+
+  it("reviews 512 calls in one LLM request", async () => {
+    const calls = Array.from({ length: 512 }, (_, index) => {
+      const args = { path: `file-${index}`, content: "x" };
+      return { toolCallId: `call-${index}`, toolName: "write", arguments: args, argumentsDigest: reviewDigest(args) };
+    });
+    const captured = captureStep({ stepKey: "large-review", sessionId: view.sessionId, sourceEntryId: "entry", manifestRevision: 1,
+      complete: true, directCalls: calls });
+    if (!captured.ok) throw new Error(captured.reason);
+    const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((call) => ({
+      toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending",
+    })));
+    if (!prepared.ok) throw new Error(prepared.reason);
+    let requests = 0;
+    const node = createLlmApproverNode({
+      context: contextStore(), resolveSession: () => facts,
+      resolveProfile: () => ({ ...llmProfile, contextWindowTokens: 1_000_000 }),
+      resolveModel: () => ({ ...llmModel, contextWindow: 1_000_000 }),
+      complete: async () => {
+        requests += 1;
+        return { role: "assistant", content: [{ type: "text", text: JSON.stringify({ results: captured.capture.directCalls.map((call) => ({
+          toolCallId: call.toolCallId, actionDigest: call.digest, verdict: "approve",
+        })) }) }], api: llmModel.api, provider: llmModel.provider, model: llmModel.id,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: 1 } as AssistantMessage;
+      },
+      verifyFacts: () => true, now: () => 1, estimateTokens: () => 1,
+    });
+    const result = await node.evaluate({ capture: captured.capture, state: prepared.state,
+      node: { id: "builtin/llm-approver", position: "post", priority: null }, signal: new AbortController().signal, deadlineAt: null }, nodeHost());
+    expect(requests).toBe(1);
+    expect(result.reviews).toHaveLength(512);
+    node.dispose();
+  });
 });

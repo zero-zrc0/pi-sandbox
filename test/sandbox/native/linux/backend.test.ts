@@ -19,7 +19,7 @@ import { parseRuntimeManifest } from "#sandbox/runtime-manifest";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
 import {
   compileTestRequest as compileBaseTestPlan,
-  makeInvocation,
+  makeExecutionCall,
 } from "../../fixtures/harness";
 import { installLinuxTestRuntime } from "../../fixtures/runtime";
 
@@ -132,13 +132,13 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
   }
 
   function shellPlan(command: string, network: "none" | "all" = "none") {
-    const invocation = makeInvocation({
+    const invocation = makeExecutionCall({
       cwd: workspace,
       toolName: "bash",
       args: { command },
     });
     return compileTestRequest({
-      invocation,
+      call: invocation,
       operation: { kind: "shell", command, shell: "/bin/sh" },
       workspace,
       backendId,
@@ -280,7 +280,7 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     ].join("; ");
     const result = await getController().execute({
       request: compileTestRequest({
-        invocation: makeInvocation({ cwd: workspace, toolName: "bash", args: { command } }),
+        call: makeExecutionCall({ cwd: workspace, toolName: "bash", args: { command } }),
         operation: { kind: "shell", command, shell: "/bin/sh" },
         workspace,
         baselineFilesystem: [
@@ -325,7 +325,7 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     try {
       const result = await getController().execute({
         request: compileTestRequest({
-          invocation: makeInvocation({ cwd: workspace, toolName: "bash", args: { command } }),
+          call: makeExecutionCall({ cwd: workspace, toolName: "bash", args: { command } }),
           operation: { kind: "shell", command, shell: "/bin/sh" },
           workspace,
           mode: "read-only",
@@ -361,7 +361,7 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     const content = Buffer.from([0x00, 0x80, 0xff, 0x41]);
     writeFileSync(target, content);
     const plan = compileTestRequest({
-      invocation: makeInvocation({
+      call: makeExecutionCall({
         cwd: workspace,
         toolName: "read",
         args: { path: target },
@@ -383,7 +383,7 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     const target = join(workspace, "written.txt");
     const content = "native write bytes";
     const plan = compileTestRequest({
-      invocation: makeInvocation({
+      call: makeExecutionCall({
         cwd: workspace,
         toolName: "write",
         args: { path: target, content },
@@ -436,7 +436,7 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     writeFileSync(file, "read-write");
     const accessResult = await getController().execute({
       request: compileTestRequest({
-        invocation: makeInvocation({
+        call: makeExecutionCall({
           cwd: workspace,
           toolName: "edit",
           args: { path: file },
@@ -452,7 +452,7 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     const target = join(directory, "output.txt");
     const mkdirResult = await getController().execute({
       request: compileTestRequest({
-        invocation: makeInvocation({
+        call: makeExecutionCall({
           cwd: workspace,
           toolName: "write",
           args: { path: target, content: "" },
@@ -467,7 +467,7 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
 
     const accessDirResult = await getController().execute({
       request: compileTestRequest({
-        invocation: makeInvocation({
+        call: makeExecutionCall({
           cwd: workspace,
           toolName: "write",
           args: { path: target, content: "" },
@@ -590,18 +590,10 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     const marker = join(workspace, "domain-plan-started.txt");
     const command = `printf started > '${marker}'`;
     const plan = compileTestRequest({
-      invocation: makeInvocation({
+      call: makeExecutionCall({
         cwd: workspace,
         toolName: "bash",
         args: { command },
-        scopes: [{
-          id: "network-allow",
-          surface: "network",
-          target: "example.com:443",
-          access: "network",
-          state: "allow",
-          source: "user",
-        }],
       }),
       operation: { kind: "shell", command },
       workspace,
@@ -656,25 +648,15 @@ describe.skipIf(process.platform !== "linux")("native Linux execution backend", 
     let deniedConnections = 0;
 
     function destinationPlan(command: string, port: number, requestId = `egress-${Math.random().toString(16).slice(2)}`) {
-      const invocation = makeInvocation({
+      const invocation = makeExecutionCall({
         cwd: workspace,
         toolName: "bash",
         args: { command },
         requestId,
         toolCallId: `call-${requestId}`,
-        scopes: [
-          {
-            id: "scope-net",
-            surface: "native",
-            target: `127.0.0.1:${port}`,
-            access: "network",
-            state: "allow",
-            source: "native-test",
-          },
-        ],
       });
       return compileTestRequest({
-        invocation,
+        call: invocation,
         operation: { kind: "shell", command },
         workspace,
         backendId,

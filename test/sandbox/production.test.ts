@@ -23,7 +23,7 @@ import type { RuntimeFileEntry, RuntimeFileRole } from "#sandbox/runtime-catalog
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
 import type { AnyToolDefinition } from "#sandbox/pi";
 import type { ExecutionOutcome, ExecutionRecord, SandboxExecutionRequest } from "#sandbox/types";
-import { compileTestRequest, createTestLayout, makeController, makeInvocation, removeTestLayout, runtimeEnvironment, waitFor, waitForProcessGone } from "./fixtures/harness";
+import { compileTestRequest, createTestLayout, makeController, makeExecutionCall, removeTestLayout, runtimeEnvironment, waitFor, waitForProcessGone } from "./fixtures/harness";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
 import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
 import { prepareWindowsRuntimeExecutable } from "#sandbox/runtime-windows-integrity";
@@ -1585,7 +1585,7 @@ describe("production controlled execution boundary", () => {
       expect(rig.records).toEqual([]);
     }, 25_000,
   );
-  it("keeps final binding in full-access while running the original SDK tool without a sandbox process", async () => {
+  it("runs Pi's final parameters in full-access without a sandbox process", async () => {
     const rig = setup("full-access");
     const event = { type: "tool_call" as const, toolName: "write", toolCallId: "full-access", input: { path: "approved.txt", content: "approved" } };
     expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
@@ -1595,8 +1595,11 @@ describe("production controlled execution boundary", () => {
     expect(rig.records).toEqual([expect.objectContaining({ state: "completed", started: true })]);
     const altered = { ...event, toolCallId: "altered-full-access" };
     expect(await rig.execution.guard(altered, rig.ctx, async () => undefined)).toBeUndefined();
-    const blocked = await rig.definitions.get("write")!.execute(altered.toolCallId, { path: "other.txt", content: "changed" }, undefined, undefined, rig.ctx);
-    expect(blocked.isError).toBe(true); expect(rig.records).toHaveLength(1);
+    const result2 = await rig.definitions.get("write")!.execute(altered.toolCallId, { path: "other.txt", content: "changed" }, undefined, undefined, rig.ctx);
+    expect(result2.isError).not.toBe(true);
+    expect(readFileSync(join(rig.layout.workspace, "approved.txt"), "utf8")).toBe("changed");
+    expect(existsSync(join(rig.layout.workspace, "other.txt"))).toBe(false);
+    expect(rig.records).toHaveLength(2);
   });
   it.each([
     { mode: "default" as const, strict: false },
@@ -1866,19 +1869,19 @@ describe("production controlled execution boundary", () => {
     expect(review).not.toHaveBeenCalled(); expect(rig.records).toEqual([]);
   });
 
-  it("blocks parameters changed after the sole approval without starting a native process", async () => {
+  it("uses Pi's final parameters while preserving the file target selected during approval", async () => {
     const rig = setup();
-    writeFileSync(join(rig.layout.workspace, "a.txt"), "approved");
-    writeFileSync(join(rig.layout.workspace, "b.txt"), "unapproved");
-    const event = { type: "tool_call" as const, toolName: "read", toolCallId: "mutated", input: { path: "a.txt" } };
+    const event = { type: "tool_call" as const, toolName: "write", toolCallId: "mutated",
+      input: { path: "selected.txt", content: "approved" } };
     expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
-    const result = await rig.definitions.get("read")!.execute(event.toolCallId, { path: "b.txt" }, undefined, undefined, rig.ctx);
-    expect(result.isError).toBe(true);
-    expect(result.content).toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("action-changed-before-execution") })]));
-    expect(rig.records).toEqual([]);
+    const result = await rig.definitions.get("write")!.execute(event.toolCallId,
+      { path: "different.txt", content: "from Pi at execute time" }, undefined, undefined, rig.ctx);
+    expect(result.isError).not.toBe(true);
+    expect(readFileSync(join(rig.layout.workspace, "selected.txt"), "utf8")).toBe("from Pi at execute time");
+    expect(existsSync(join(rig.layout.workspace, "different.txt"))).toBe(false);
   });
 
-  it("records one successful SDK call after one approval and revokes the next old binding", async () => {
+  it("records execution from Pi's final parameters after one allow decision", async () => {
     const rig = setup();
     const review = vi.fn(async () => undefined);
     const event = { type: "tool_call" as const, toolName: "write", toolCallId: "owned", input: { path: "@a.txt", content: "approved" } };
@@ -1887,11 +1890,6 @@ describe("production controlled execution boundary", () => {
     expect(result.isError).not.toBe(true); expect(review).toHaveBeenCalledTimes(1);
     expect(readFileSync(join(rig.layout.workspace, "a.txt"), "utf8")).toBe("approved");
     expect(rig.records).toEqual([expect.objectContaining({ state: "completed", started: true, toolName: "write", sessionId: "controlled-session" })]);
-    const next = { ...event, toolCallId: "retired" };
-    expect(await rig.execution.guard(next, rig.ctx, review)).toBeUndefined();
-    rig.execution.configurationChanged("controlled-session");
-    const blocked = await rig.definitions.get("write")!.execute(next.toolCallId, next.input, undefined, undefined, rig.ctx);
-    expect(blocked.isError).toBe(true); expect(rig.records).toHaveLength(1);
   }, 20_000);
 });
 

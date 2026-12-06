@@ -10,7 +10,7 @@ import {
   compileTestRequest,
   createTestLayout,
   makeController,
-  makeInvocation,
+  makeExecutionCall,
   processExists,
   removeTestLayout,
   runtimeEnvironment,
@@ -46,7 +46,7 @@ function shellRequest(
     readonly network?: NetworkScope;
   } = {},
 ): SandboxExecutionRequest {
-  const invocation = makeInvocation({
+  const invocation = makeExecutionCall({
     cwd: workspace,
     toolName: "bash",
     args: { command },
@@ -55,7 +55,7 @@ function shellRequest(
     ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
   });
   return compileTestRequest({
-    invocation,
+    call: invocation,
     operation: { kind: "shell", command },
     workspace,
     environment: runtimeEnvironment(),
@@ -137,7 +137,7 @@ describe("direct backend lifecycle", () => {
     const target = join(testLayout.workspace, "captured.txt");
     const tampered = join(testLayout.workspace, "tampered.txt");
     const request = compileTestRequest({
-      invocation: makeInvocation({ cwd: testLayout.workspace, toolName: "write", args: { path: "captured.txt", content: "captured" } }),
+      call: makeExecutionCall({ cwd: testLayout.workspace, toolName: "write", args: { path: "captured.txt", content: "captured" } }),
       operation: { kind: "write-file", path: target, content: "captured" },
       workspace: testLayout.workspace,
       environment: runtimeEnvironment(),

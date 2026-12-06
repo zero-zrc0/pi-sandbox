@@ -47,7 +47,7 @@ The pipeline handles these questions in stages: it identifies the caller and too
 
 ### Sandbox-controlled execution
 
-Approval does not grant unrestricted execution. `pi-sandbox` takes control of Pi built-in tools, managed MCP tools, and sandbox tools declared in the rule table, then checks that the actual invocation still matches the reviewed identity, arguments, policy revision, and approved access scope. If the call changes or its authorization evidence becomes stale, the old approval is not reused.
+Approval does not grant unrestricted execution. `pi-sandbox` takes control of Pi built-in tools, managed MCP tools, and configured sandbox tools, then checks that the actual invocation still matches the reviewed identity, arguments, policy revision, and approved access scope. If the call changes or its authorization evidence becomes stale, the old approval is not reused.
 
 Controlled execution can restrict:
 
@@ -59,75 +59,30 @@ Controlled execution can restrict:
 
 Capabilities vary by platform and transport. If a backend is missing, cannot enforce a requested restriction, or cannot verify the execution scope, the operation is rejected instead of silently running without controls.
 
-### Tool admission rules
+### Authorization policy
 
-`toolRules` is an admission rule table evaluated before approval: it looks at the tool name and call arguments and yields `allow`, `deny`, or `ask`. Rules are declared in the project configuration (`<project root>/.pi/extensions/pi-sandbox/config.json`) or the global configuration (`<agentDir>/extensions/pi-sandbox/config.json`; `agentDir` defaults to `~/.pi/agent`). Merged rules put project declarations first and global declarations after, each in declaration order.
-
-Matching runs from highest to lowest priority:
-
-1. Argument-level `deny`: `match.args` is declared and every entry matches.
-2. Argument-level `allow`.
-3. Tool-level `deny`: only `match.tool` is declared.
-4. Tool-level `allow`.
-5. No match → `ask`.
-
-Within one priority, project rules come before global rules and the first matching rule in the same scope wins. Argument-level rules always outrank tool-level rules, even when a tool-level rule is declared first.
-
-Wildcards apply to tool names and string argument values and always match the whole string:
-
-- `*` matches zero or more characters but never `/`;
-- `**` matches zero or more characters including `/`;
-- `?` matches exactly one non-`/` character;
-- There is no escape syntax: `\` matches a literal backslash. There are no regular expressions; write `*foo*` to match a substring.
-
-`match.args` maps JSON Pointers to wildcards. When a declared argument is missing or not a string, that argument-level rule does not match; use a tool-level rule to admit such calls.
-
-Decision behavior:
-
-- `deny`: block the call. The reason contains `sandbox-denied-tool:<ruleId>` and a `permission:tool-rule` audit record is written.
-- `allow`: skip the approval pipeline. Managed tools still run through controlled execution, and a rule with `sandbox` goes to the next section. Declared `profile` / `locations` validate file positions in the arguments and reject invalid input (`sandbox-tool-rule:<ruleId>:<reason>`). When an `allow` rule matches a host tool that `pi-sandbox` does not manage, the tool runs natively and is not covered by the sandbox, so do not use broad wildcards to allow unfamiliar tools.
-- `ask`: continue into the existing approval pipeline. Only an explicit human choice of “Allow for this session” / “Deny for this session” is remembered; later calls with the same tool and arguments are not prompted again. Reviewer-model decisions are never remembered, and any argument change or a new session asks again.
-
-`toolBindings` is deprecated. It is still accepted, but when no `toolRules` are in effect it is migrated into equivalent tool-level `allow` rules, with one `deprecated` configuration notice.
+All authorization rules live under one `policy` object in the global or trusted project configuration. The path and tool surfaces keep their existing rule syntax. Use `read` and `write` as aliases for `path_read` and `path_write`; use `path` when one rule should cover both directions. `policy.shell` contains structured command rules and per-mode handling for commands that cannot be analyzed.
 
 ```json
 {
-  "toolRules": [
-    { "id": "deny-mcp-shell", "match": { "tool": "mcp__*", "args": { "/command": "*rm -rf*" } }, "decision": "deny" },
-    { "id": "deny-all-mcp", "match": { "tool": "mcp__*" }, "decision": "deny" },
-    { "id": "allow-gitlog", "match": { "tool": "git_log" }, "decision": "allow",
-      "sandbox": { "package": "@acme/pi-tool-gitlog", "entry": "./tool.js", "description": "Read git history." } }
-  ]
+  "policy": {
+    "read": { "/path/to/project/**": "allow" },
+    "write": { "/path/to/project/fixtures/seed.json": { "action": "deny", "reason": "Keep the fixture unchanged." } },
+    "bash": { "git push*": "deny" },
+    "shell": {
+      "modes": { "default": { "uncertain": "ask" } }
+    }
+  },
+  "execution": {
+    "denyPaths": ["/path/to/project/secrets"]
+  }
 }
 ```
 
-In this example the dangerous `mcp__*` arguments and then all `mcp__*` calls are denied, and `git_log` is allowed as a sandbox tool. Tools that are undeclared or match no rule default to `ask`.
-
-### Sandbox-hosted third-party tools
-
-When an `allow` rule has a `sandbox` field, the rule also registers a pi tool for the model, named by `match.tool`, which must be concrete (no `*` or `?`). In the restricted modes each call runs in a one-shot worker inside the operating system sandbox; the worker writes its single result line and exits immediately instead of waiting for timers or listeners the module left behind. `full-access` has no sandbox to enter and runs the module in the host process (see below).
-
-- Module location is either `sandbox.package` with an optional `sandbox.entry` (resolved from the declaring scope directory; `entry` is a package subpath resolved through the package's `exports`, so an unexported subpath fails resolution and the tool is skipped) or `sandbox.path` (relative to the session working directory — usually the project root where pi was started, not the git root — or absolute). `entry` is only valid with `package`. Declaration problems fall into two classes: a `sandbox` rule's `match.tool` must be a concrete name (no `*` or `?`), which the strict schema enforces at configuration load, so a wildcard sandbox declaration makes its configuration file fail validation; an unresolvable module or an unusable state directory is a runtime problem that is recorded as a diagnostic and only skips that tool.
-- Metadata comes from the declaration: `sandbox.description` is the tool description, `sandbox.parameters` is a JSON Schema object for the arguments, and `sandbox.config` is arbitrary JSON passed to the module unchanged. The host never imports plugin code to read metadata.
-- The module must load independently: a self-contained ESM module exporting `execute(args, ctx)`. `ctx` provides `cwd`, `stateDirectory`, `config`, `toolName`, and `signal`. An optional `probe()` runs once after loading to surface load problems early. Return `{ content: [...] }`, optionally with `details` / `isError`.
-- In the restricted modes every call is a new process, so module-level memory does not survive between calls; `full-access` has no separate worker and loads the module in the host process (see below). Persist context to `ctx.stateDirectory`, the project's `.pi/sandbox-tools/<tool>/`. It is created automatically and is the implicit write grant the rule gives the tool (apart from `locations` explicitly declared as writable). It does not isolate tools from one another: the baseline of `default`/`auto-review` grants write access to the whole working directory, so another tool's `.pi/sandbox-tools/<other>/` remains writable outside `read-only`; use `read-only` or a tighter baseline for strict isolation.
-- When one tool name is declared more than once, the first resolvable declaration wins (a declaration whose module cannot be resolved only produces a diagnostic and does not claim the name).
-
-Errors and isolation:
-
-- `execute` throws: the call returns a readable error result and the session continues.
-- Timeout: only the restricted modes (`read-only`, `default`, `auto-review`) cap one call at 60 seconds. When that deadline expires the host terminates the native process tree and the error carries code `execution-timeout` with text containing `timed out after 60s` (other timeout reasons under the same code, such as a native process start timeout or a deadline that expires before the process starts, keep their own text). The `full-access` host path has no such timeout.
-- Rule removed or renamed: the registered tool is not removed from the model's tool list immediately, but calls are refused (`sandbox-tool-retired`). Re-declaring it as a sandbox tool revives it; converting the rule to a plain `allow` without `sandbox` keeps it refused (fail-closed). A same-name `deny` rule wins over that refusal and keeps its audit record.
-- The module cannot load, does not export `execute`, or `probe()` fails: `sandbox-tool-not-loadable`.
-- Access outside the granted scope: the operating-system sandbox error is returned verbatim, not rewritten as “tool not found”.
-
-The execution path depends on the mode. In `read-only`, `default`, and `auto-review`, calls go through the controlled execution adapter, which starts the one-shot worker inside the selected native sandbox (module directory readable, state directory writable). In `full-access` there is no operating-system sandbox to enter, so the host imports the module in its own process. In restricted modes the module's own files are readable only from the entry file's directory: keep multi-file modules beside the entry or bundle them into one file. A `dist/*.js` entry cannot read the package-root `package.json`, so Node may emit a `MODULE_TYPELESS_PACKAGE_JSON` warning on stderr; the worker result protocol is unaffected.
-
-The rule table itself grants no operating-system permissions. `profile` / `locations` do more than produce approval facts and argument validation: for a sandbox rule, matching `locations` produce the path read/write authorization scopes in the execution plan. The plan is still carried out by the sandbox backend, and the operating system decides the real access.
-
+`policy` decides whether a known operation is approved. `execution.denyPaths` remains a sandbox restriction: it prevents the controlled process from accessing a path, including through a Codemode sub-call.
 ### Execution boundary
 
-The sandbox applies to controlled built-in tool execution, sandbox tools declared in the rule table, and the existing Codemode sandbox path; it does not isolate the entire Pi process. MCP services use host transports and are outside the built-in tool sandbox. Other extensions and processes outside these controlled paths are not automatically sandboxed.
+The sandbox applies to controlled built-in tool execution, configured sandbox tools, and the existing Codemode sandbox path; it does not isolate the entire Pi process. MCP services use host transports and are outside the built-in tool sandbox. Other extensions and processes outside these controlled paths are not automatically sandboxed.
 
 ## Installation and configuration
 

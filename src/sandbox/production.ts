@@ -11,12 +11,9 @@ import { existsSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import type { ApprovalChainConfigSnapshot } from "../config/owner";
-import { getActiveAgentName } from "../host/active-agent";
 import { sentenceFor, type ReasonCode } from "../approve-core/reasons";
-import { captureToolInvocationSeed, finalizeToolInvocation, type ToolInvocationFacts } from "../invocation";
 import { jsonDigest, type JsonObject } from "../json";
 import type { ToolAccessFactsResult } from "../approve-core/utils/tool-access/access-facts";
-import { bindOwnedToolExecution, ToolInvocationBindingStore } from "./execution-binding";
 import { ExecutionController } from "./lifecycle";
 import { EgressService } from "./egress/index";
 import { createPiExecutionAdapter, type AnyToolDefinition, type PiExecutionAdapter } from "./pi";
@@ -37,7 +34,7 @@ import { ensureSessionWorkspace } from "./session-workspace";
 import { builtinToolPath, resolveTemporaryToolPath } from "./builtin-path";
 import { collectSensitivePaths } from "./sensitive-paths";
 import { linuxRuntimeFilesystem, macOSRuntimeFilesystem, windowsRuntimeFilesystem } from "./runtime-filesystem";
-import type { ToolElevation } from "../elevation";
+import type { ToolElevation, ToolElevationRequest } from "#approve-core/elevation";
 import type { ChainEffectiveBaseline, EffectiveBaselineRestriction } from "#approve-core/chain/facts";
 import type { SandboxReviewInput } from "../host/call-review";
 import type { SandboxBypassReviewInput } from "../host/sandbox-bypass-review";
@@ -50,8 +47,6 @@ import {
   type SandboxToolSpec,
 } from "./sandbox-tools";
 
-const OWNER = "pi-sandbox:controlled-execution";
-const BINDING = "builtin-and-mcp:v1";
 type Block = { block: true; reason: string; reasonCode?: ReasonCode };
 type HostExecutionApproval = { kind: "host-execution"; reason: string };
 type ReviewOutcome = Block | HostExecutionApproval | undefined;
@@ -89,17 +84,14 @@ interface ManagedToolLifecycle {
   readonly cancelSession?: (sessionId: string) => Promise<void> | void;
 }
 
-/** One approval entry, followed by a one-shot binding at the actual owned execute. */
+/** Approval runs through Pi; controlled execution starts from Pi's execute parameters. */
 export function createControlledExecution(options: ControlledExecutionOptions) {
   const disabledShell = process.platform === "win32" ? "bash" : "powershell";
-  const bindings = new ToolInvocationBindingStore();
   const egress = new EgressService();
   const sessions = new Map<string, SessionExecution>();
   const selectedFileTargets = new Map<string, Map<string, {
     readonly toolName: string;
-    readonly argumentsDigest: string;
-    readonly revision: string;
-    readonly cwd: string;
+    readonly requestedPath: string | undefined;
     readonly target: ReturnType<typeof fileTarget>;
   }>>();
   const pendingSessions = new Map<string, Promise<SessionExecution>>();
@@ -110,7 +102,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
   const hostExecutors = new Map<string, AnyToolDefinition>();
   const managedToolCancellers = new Map<string, NonNullable<ManagedToolLifecycle["cancelSession"]>>();
   const mcpCalls = new AsyncLocalStorage<{ attempted: boolean }>();
-  const defaultCalls = new Map<string, import("./plan").PlanBaselineScope>();
+  const defaultExecution = new AsyncLocalStorage<import("./plan").PlanBaselineScope>();
   const agentDirectory = resolve(options.agentDir ?? getAgentDir());
   let api: ExtensionAPI;
   let activeContext: ExtensionContext | undefined;
@@ -208,16 +200,6 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     const mapped = resolveTemporaryToolPath(path, host, temporaryRoot);
     return mapped === undefined ? input : { ...input, path: mapped };
   }
-  const host = {
-    getAllTools: () => api.getAllTools(),
-    readRequester: (ctx: ExtensionToolContext) => ({ sessionId: ctx.sessionManager.getSessionId(), agentName: getActiveAgentName(ctx) ?? null }),
-    readEnvironment: executionEnvironment,
-    verifyScope: (_invocation: unknown, ctx: ExtensionToolContext, approved: string) => {
-      const current = revision(snapshot(ctx));
-      return { allowed: approved === current, revision: current };
-    },
-    readCurrentScopeRevision: (ctx: ExtensionToolContext) => revision(snapshot(ctx)),
-  };
   const mcp = new ManagedMcpTransports({
     revision: () => {
       if (!activeContext) throw new Error("MCP session is unavailable");
@@ -262,7 +244,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     // Revoke both paths before waiting for either process owner to close.
     void cancelManagedSession(id).catch(() => undefined);
     egress.closeSession(id);
-    bindings.clearSession(id);
+    selectedFileTargets.delete(id);
     const previousRetirement = retiring.get(id);
     const closingAdapter = Promise.all([previousRetirement, previous?.adapter.dispose()]);
     const closingMcp = mcp.synchronize();
@@ -349,8 +331,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       },
     });
     const sandboxTools = resolveSandboxToolSpecs(current, ctx.cwd);
-    const adapter = createPiExecutionAdapter({ controller, bindings, host, owner: OWNER, bindingId: BINDING,
-      renderReason,
+    const adapter = createPiExecutionAdapter({ controller, renderReason,
       cwd: ctx.cwd,
       sandboxTools: sandboxTools.specs,
       plan: {
@@ -372,10 +353,10 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
             linuxRuntimeFilesystem({ installRoot: EXECUTION_INSTALL_ROOT, operation }),
         } : process.platform === "darwin" ? { runtimeFilesystem: () => macOSRuntimeFilesystem(EXECUTION_INSTALL_ROOT) } : {}),
         baseline: sessionBaseline(ctx, current.config.mode),
-        oneCallDefault: invocation => defaultCalls.get(hostExecutionKey(invocation.requester.sessionId, invocation.action.toolCallId)),
+        oneCallDefault: () => defaultExecution.getStore(),
         networkCeiling: current.config.execution.network === undefined ? { kind: "none" } : toRuntimeNetworkScope(current.config.execution.network),
         readConfigRevision: () => revision(snapshot(ctx)),
-        environment: executionEnvironment(ctx),
+        readEnvironment: executionEnvironment,
       },
     });
     const created = { revision: key, adapter, snapshot: current };
@@ -481,12 +462,14 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     const original = definition;
     if (lifecycle === undefined) hostExecutors.set(definition.name, original);
     if (lifecycle?.cancelSession) managedToolCancellers.set(definition.name, lifecycle.cancelSession);
-    const fullAccessBuiltin = builtin ? bindOwnedToolExecution(definition, {
-      ...host, owner: OWNER, bindingId: BINDING, bindings, failureDetails: {},
-      executeAuthorized: async (invocation, execute) => {
-        const record = recordIdentity(invocation);
+    const fullAccessBuiltin = builtin ? {
+      ...definition,
+      execute: async (...args: Parameters<AnyToolDefinition["execute"]>) => {
+        const [toolCallId, input, signal, onUpdate, ctx] = args;
+        const executionInput = selectedFileArguments(original.name, toolCallId, input, ctx);
+        const record = recordIdentity(ctx.sessionManager.getSessionId(), toolCallId, original.name, executionInput);
         try {
-          const result = await execute();
+          const result = await original.execute.call(original, toolCallId, executionInput, signal, onUpdate, ctx);
           api.appendEntry("permission:execution", { ...record, executionMode: "host", started: true, impact: "known",
             state: result.isError ? "failed" : "completed", ...(result.isError ? { code: "execution-failed" } : {}) });
           return result;
@@ -495,46 +478,45 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
           throw error;
         }
       },
-    }) : undefined;
+    } : undefined;
     const controlled = builtin ? { ...definition, execute: async (...args: Parameters<AnyToolDefinition["execute"]>) => {
-      const ctx = args[4];
+      const [toolCallId, input, signal, onUpdate, ctx] = args;
       const current = await session(ctx);
+      if (!owns(original.name)) throw new Error("sandbox-unmanaged-tool: owned builtin registration was replaced");
+      const executionInput = selectedFileArguments(original.name, toolCallId, input, ctx);
       if (current.snapshot.config.mode === "full-access" || !current.snapshot.config.experimental.sandboxEnabled) {
-        return fullAccessBuiltin!.execute(...args);
+        return fullAccessBuiltin!.execute(toolCallId, executionInput, signal, onUpdate, ctx);
       }
       const target = current.adapter.definitions.find(tool => tool.name === original.name);
-      if (!target || !owns(original.name)) throw new Error("sandbox-unmanaged-tool: owned builtin registration was replaced");
-      return target.execute(...args);
-    } } : bindOwnedToolExecution(definition, {
-      ...host, owner: OWNER, bindingId: BINDING, bindings, failureDetails: {},
-      executeAuthorized: async (invocation, execute) => {
+      if (!target) throw new Error("sandbox-unmanaged-tool: controlled builtin executor is unavailable");
+      return target.execute(toolCallId, executionInput, signal, onUpdate, ctx);
+    } } : {
+      ...definition,
+      execute: async (...args: Parameters<AnyToolDefinition["execute"]>) => {
+        const [toolCallId, input, signal, onUpdate, ctx] = args;
+        const sessionId = ctx.sessionManager.getSessionId();
+        const record = recordIdentity(sessionId, toolCallId, original.name, input);
         const call = { attempted: false };
-        const record = recordIdentity(invocation);
+        const invoke = () => original.execute.call(original, toolCallId, input, signal, onUpdate, ctx);
         try {
-          if (lifecycle !== undefined) {
-            const result = await execute();
-            api.appendEntry("permission:execution", { ...record,
-              executionMode: sessions.get(record.sessionId)?.snapshot.config.mode === "full-access" ? "host" : "sandbox",
-              started: true, impact: "known", state: result.isError ? "failed" : "completed",
-              ...(result.isError ? { code: "execution-failed" } : {}) });
-            return result;
-          }
-          const result = await mcpCalls.run(call, execute);
+          const result = lifecycle !== undefined ? await invoke() : await mcpCalls.run(call, invoke);
           api.appendEntry("permission:execution", { ...record,
-            executionMode: "host",
-            started: call.attempted,
-            state: result.isError ? "failed" : "completed", impact: call.attempted ? "known" : "none",
+            executionMode: lifecycle !== undefined && sessions.get(sessionId)?.snapshot.config.mode !== "full-access" ? "sandbox" : "host",
+            started: lifecycle !== undefined || call.attempted,
+            impact: lifecycle !== undefined || call.attempted ? "known" : "none",
+            state: result.isError ? "failed" : "completed",
             ...(result.isError ? { code: "execution-failed" } : {}) });
           return result;
         } catch (error) {
           api.appendEntry("permission:execution", { ...record,
-            executionMode: "host",
-            started: call.attempted ? "unknown" : false,
-            state: "failed", code: "execution-failed", impact: call.attempted ? "unknown" : "none" });
+            executionMode: lifecycle !== undefined ? "sandbox" : "host",
+            started: lifecycle !== undefined ? "unknown" : call.attempted ? "unknown" : false,
+            state: "failed", code: "execution-failed",
+            impact: lifecycle !== undefined || call.attempted ? "unknown" : "none" });
           throw error;
         }
       },
-    });
+    };
     const registered = builtin ? controlled : { ...controlled, execute: async (...args: Parameters<AnyToolDefinition["execute"]>) => {
       await session(args[4]);
       if (!owns(original.name)) throw new Error("sandbox-unmanaged-tool: MCP registration was replaced");
@@ -548,33 +530,23 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     api.registerTool(exposed);
   }
 
-  function recordIdentity(invocation: ToolInvocationFacts) {
-    const id = invocation.requester.sessionId;
-    return { sessionId: id, requestId: invocation.action.requestId, toolCallId: invocation.action.toolCallId,
-      actionDigest: invocation.digest, planDigest: jsonDigest({ invocation: invocation.digest, policy: sessions.get(id)?.revision ?? "retired" }),
-      generation: epochs.get(id) ?? 0, toolName: invocation.action.tool.name };
-  }
-
-  function hostExecutionKey(sessionId: string, toolCallId: string): string {
-    return JSON.stringify([sessionId, toolCallId]);
+  function recordIdentity(sessionId: string, toolCallId: string, toolName: string, args: unknown) {
+    const actionDigest = jsonDigest({ sessionId, toolCallId, toolName, arguments: args });
+    return { sessionId, requestId: `${sessionId}:${toolCallId}`, toolCallId, toolName,
+      actionDigest, planDigest: jsonDigest({ actionDigest, policy: sessions.get(sessionId)?.revision ?? "retired" }),
+      generation: epochs.get(sessionId) ?? 0 };
   }
 
   function configurationChanged(id: string): void {
     void cancelManagedSession(id).catch(() => undefined);
     egress.closeSession(id);
-    bindings.clearSession(id);
     selectedFileTargets.delete(id);
-    clearElevations(id);
     epochs.set(id, (epochs.get(id) ?? 0) + 1);
     const previous = sessions.get(id);
     sessions.delete(id);
     const closing = Promise.all([retiring.get(id), previous?.adapter.dispose(), mcp.synchronize()]).then(() => undefined);
     retiring.set(id, closing);
     void closing.catch(() => undefined);
-  }
-
-  function clearElevations(sessionId: string): void {
-    for (const key of defaultCalls.keys()) if (key.startsWith(`${sessionId}:`)) defaultCalls.delete(key);
   }
 
   function fileTarget(name: string, args: Record<string, unknown>, ctx: ExtensionContext):
@@ -603,19 +575,33 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       selected = new Map();
       selectedFileTargets.set(sessionId, selected);
     }
-    const argumentsDigest = jsonDigest(event.input as JsonObject);
+    const requestedPath = typeof (event.input as Record<string, unknown>).path === "string"
+      ? (event.input as Record<string, unknown>).path as string
+      : undefined;
     const existing = selected.get(event.toolCallId);
     if (existing !== undefined) {
-      if (existing.toolName !== event.toolName || existing.argumentsDigest !== argumentsDigest ||
-          existing.revision !== current.revision || existing.cwd !== ctx.cwd) {
+      if (existing.toolName !== event.toolName || existing.requestedPath !== requestedPath) {
         throw new Error("selected file target no longer matches the call");
       }
       return existing.target;
     }
     if (selected.size >= 8192) throw new Error("selected file target capacity exceeded");
     const target = fileTarget(event.toolName, mapTemporaryFilePath(event, ctx, current.snapshot), ctx);
-    selected.set(event.toolCallId, { toolName: event.toolName, argumentsDigest, revision: current.revision, cwd: ctx.cwd, target });
+    selected.set(event.toolCallId, { toolName: event.toolName, requestedPath, target });
     return target;
+  }
+
+  function selectedFileArguments(name: string, toolCallId: string, args: unknown, ctx: ExtensionToolContext): unknown {
+    const selected = selectedFileTargets.get(ctx.sessionManager.getSessionId())?.get(toolCallId);
+    if (selected === undefined) return args;
+    if (selected.toolName !== name || selected.target === null) {
+      throw new Error("selected file target is unavailable for this call");
+    }
+    if (selected.target === undefined) return args;
+    if (typeof args !== "object" || args === null || Array.isArray(args)) {
+      throw new Error("selected file target requires object parameters");
+    }
+    return { ...args, path: selected.target.path };
   }
 
   /**
@@ -643,7 +629,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
   function effectiveBaselineForCall(
     event: ToolCallEvent,
     ctx: ExtensionContext,
-    hostExecutionRequest?: import("../elevation").ToolElevationRequest,
+    hostExecutionRequest?: ToolElevationRequest,
   ): ChainEffectiveBaseline | undefined {
     const current = snapshot(ctx);
     if (current.config.mode === "full-access" || !current.config.experimental.sandboxEnabled || !owns(event.toolName)) {
@@ -769,46 +755,15 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       if (current.snapshot.config.mode === "full-access" || !current.snapshot.config.experimental.sandboxEnabled) {
         throw new Error("elevation:default-sandbox-unavailable");
       }
-      const args = input.arguments as JsonObject;
+      const args = input.arguments;
       if (input.elevation.tier !== "default") throw new Error("elevation:default-scope-invalidated");
-      const expected = prepareElevationRequest(
-        input.targetToolName,
-        (input.originalArguments ?? input.arguments) as JsonObject,
-        "default",
-        ctx,
-      );
-      // Every fact that was approved must still hold: one call, one tier, the
-      // same complete arguments, the same registered owner. The target and the
-      // policy version are re-read by the adapter below.
-      if ("block" in expected ||
-        jsonDigest(expected.elevation) !== jsonDigest(input.elevation) ||
-        jsonDigest(expected.arguments) !== jsonDigest(args) ||
-        !owns(input.targetToolName)) {
+      if (!owns(input.targetToolName)) {
         throw new Error("elevation:default-scope-invalidated");
       }
-      const target = fileTarget(input.targetToolName, args, ctx);
-      if (target === null) throw new Error("elevation:default-scope-invalidated");
-      const event = { type: "tool_call" as const, toolName: input.targetToolName, toolCallId: input.toolCallId, input: args };
-      const seed = captureToolInvocationSeed({ event, registeredTools: api.getAllTools(), cwd: ctx.cwd,
-        requester: host.readRequester(ctx), environment: executionEnvironment(ctx) });
-      if (!seed.ok) throw new Error("elevation:binding-unavailable");
-      const captured = finalizeToolInvocation(seed.seed, { requestId: `${ctx.sessionManager.getSessionId()}:${input.toolCallId}`,
-        executionBinding: { status: "bound", toolName: input.targetToolName, owner: OWNER, bindingId: BINDING, revision: seed.seed.tool.revision,
-          ...(target === undefined ? {} : { selectedFilePath: target.path }) } });
-      if (!captured.ok || !bindings.authorize(captured.invocation, current.revision)) throw new Error("elevation:binding-invalid");
       const targetDefinition = current.adapter.definitions.find(tool => tool.name === input.targetToolName);
       if (targetDefinition === undefined) throw new Error("elevation:controlled-executor-unavailable");
-      const key = hostExecutionKey(ctx.sessionManager.getSessionId(), input.toolCallId);
-      // A Default elevation runs under the ordinary Default configuration:
-      // the same filesystem grants and the same network policy, for this one
-      // call only. The next ordinary call follows the session mode again.
-      defaultCalls.set(key, sessionBaseline(ctx, "default"));
-      try {
-        return await targetDefinition.execute(input.toolCallId, args, signal, onUpdate, ctx);
-      } finally {
-        defaultCalls.delete(key);
-        bindings.take(ctx.sessionManager.getSessionId(), input.toolCallId);
-      }
+      return defaultExecution.run(sessionBaseline(ctx, "default"), () =>
+        targetDefinition.execute(input.toolCallId, args, signal, onUpdate, ctx));
     },
     async disableRuntime(): Promise<void> {
       const ids = new Set([...sessions.keys(), ...pendingSessions.keys()]);
@@ -816,9 +771,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       const closing: Promise<void>[] = [];
       for (const id of ids) {
         epochs.set(id, (epochs.get(id) ?? 0) + 1);
-        bindings.clearSession(id);
-        clearElevations(id);
         egress.closeSession(id);
+        selectedFileTargets.delete(id);
         const cancelling = cancelManagedSession(id);
         const previous = sessions.get(id);
         sessions.delete(id);
@@ -888,7 +842,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     effectiveBaseline(
       event: ToolCallEvent,
       ctx: ExtensionContext,
-      hostExecutionRequest?: import("../elevation").ToolElevationRequest,
+      hostExecutionRequest?: ToolElevationRequest,
     ): ChainEffectiveBaseline | undefined {
       return effectiveBaselineForCall(event, ctx, hostExecutionRequest);
     },
@@ -911,14 +865,33 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         }
       }
       const registeredTools = api.getAllTools();
-      if (registeredTools.find((tool) => tool.name === event.toolName)?.exposure === "hidden") {
+      const registeredMatches = registeredTools.filter((tool) => tool.name === event.toolName);
+      if (registeredMatches.length !== 1) {
+        return blockWithCode("HOST_CHECK_FAILED");
+      }
+      const registeredTool = registeredMatches[0]!;
+      if (registeredTool.exposure === "hidden") {
         return blockWithCode("SANDBOX_DENIED");
       }
-      const seed = captureToolInvocationSeed({ event, registeredTools, cwd: ctx.cwd,
-        requester: host.readRequester(ctx as ExtensionToolContext), environment: executionEnvironment(ctx) });
-      if (!seed.ok) return blockWithCode("HOST_CHECK_FAILED");
       if (owned.has(event.toolName) && !owns(event.toolName)) return blockWithCode("HOST_CHECK_FAILED");
-      if (!owns(event.toolName)) return review();
+      if (!owns(event.toolName)) {
+        const answer = await review();
+        if (answer !== undefined) {
+          return "kind" in answer && answer.kind === "host-execution"
+            ? blockWithCode("ORDINARY_HOST_FORBIDDEN")
+            : answer;
+        }
+        const currentTools = api.getAllTools().filter((tool) => tool.name === event.toolName);
+        const currentTool = currentTools.length === 1 ? currentTools[0] : undefined;
+        if (sessions.get(ctx.sessionManager.getSessionId()) !== current || current.revision !== revision(snapshot(ctx)) ||
+            currentTool === undefined || currentTool.parameters !== registeredTool.parameters ||
+            currentTool.description !== registeredTool.description || currentTool.exposure !== registeredTool.exposure ||
+            currentTool.sourceInfo.path !== registeredTool.sourceInfo.path) {
+          return blockWithCode("HOST_CHECK_FAILED");
+        }
+        if (ctx.signal?.aborted) return { block: true, reason: "Operation aborted" };
+        return undefined;
+      }
       const requestedPath = (event.input as Record<string, unknown>).path;
       const reviewInput = {
         ask: true,
@@ -934,11 +907,6 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       }
       if (sessions.get(ctx.sessionManager.getSessionId()) !== current || current.revision !== revision(snapshot(ctx)) || !owns(event.toolName)) return blockWithCode("HOST_CHECK_FAILED");
       if (ctx.signal?.aborted) return { block: true, reason: "Operation aborted" };
-      const name = event.toolName;
-      const captured = finalizeToolInvocation(seed.seed, { requestId: `${ctx.sessionManager.getSessionId()}:${event.toolCallId}`,
-        executionBinding: { status: "bound", toolName: name, owner: OWNER, bindingId: BINDING, revision: seed.seed.tool.revision, ...(selectedTarget === undefined || selectedTarget === null ? {} : { selectedFilePath: selectedTarget.path }) } });
-      if (!captured.ok) return blockWithCode("HOST_CHECK_FAILED");
-      if (!bindings.authorize(captured.invocation, current.revision)) return blockWithCode("HOST_CHECK_FAILED");
       return undefined;
     },
     install(pi: ExtensionAPI) {
@@ -947,18 +915,15 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       pi.on("session_start", async (_event, ctx) => { closedSessions.delete(ctx.sessionManager.getSessionId()); await session(ctx); });
       pi.on("tool_execution_end", (event, ctx) => {
         const sessionId = ctx.sessionManager.getSessionId();
-        bindings.take(sessionId, event.toolCallId);
         const selected = selectedFileTargets.get(sessionId);
         selected?.delete(event.toolCallId);
         if (selected?.size === 0) selectedFileTargets.delete(sessionId);
       });
       pi.on("session_shutdown", async (_event, ctx) => {
         const id = ctx.sessionManager.getSessionId();
-        clearElevations(id);
         const cancelling = cancelManagedSession(id);
         closedSessions.add(id);
         epochs.set(id, (epochs.get(id) ?? 0) + 1);
-        bindings.clearSession(id);
         selectedFileTargets.delete(id);
         const previous = sessions.get(id); sessions.delete(id);
         await Promise.all([cancelling, previous?.adapter.dispose(), retiring.get(id), pendingSessions.get(id)?.catch(() => undefined), mcp.close()]);

@@ -15,6 +15,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { EffectiveNode } from "#approve-core/contracts";
 import type { ChainNode } from "#approve-core/runtime";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import type {
   LlmApproverNodeDependencies,
   LlmCompleteFn,
@@ -82,12 +83,10 @@ interface FakeNode extends ChainNode {
 }
 
 function fakeNode(id: string, dispose?: () => void): FakeNode {
-  return {
-    apiVersion: "1",
-    id,
+  return createBuiltinApprovalNode(id, {
     evaluate: () => ({ decisions: [] }),
     dispose: dispose ?? vi.fn(),
-  };
+  });
 }
 
 function modelOf(overrides: Partial<Model<Api>> = {}): Model<Api> {

@@ -55,6 +55,8 @@ export interface ApprovalNodeHost {
    * The current generation is never released by this call.
    */
   release(generation: number): Promise<readonly NodeLoadWarning[]>;
+  /** Retire a publication after its host releases the last reference. */
+  retire(generation: number): Promise<readonly NodeLoadWarning[]>;
   /** Dispose every live generation; returns disposal failures. */
   dispose(): Promise<readonly NodeLoadWarning[]>;
 }
@@ -93,10 +95,10 @@ async function disposeModules(
 ): Promise<NodeLoadWarning[]> {
   const warnings: NodeLoadWarning[] = [];
   for (const entry of loaded) {
-    const dispose = entry.module.dispose;
+    const dispose = entry.node.dispose;
     if (typeof dispose !== "function") continue;
     try {
-      await dispose.call(entry.module);
+      await dispose.call(entry.node);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       warnings.push(Object.freeze({
@@ -123,7 +125,7 @@ function modelStates(nodes: readonly EffectiveNode[]): {
 export function createApprovalNodeHost(
   options: ApprovalNodeHostOptions = {},
 ): ApprovalNodeHost {
-  const importModule = options.importModule ?? ((url: string) => import(url));
+  const importModule = options.importModule;
   const now = options.now ?? Date.now;
   let disposed = false;
   let generation = 0;
@@ -163,7 +165,7 @@ export function createApprovalNodeHost(
         projectConfigDir: plan.projectConfigDir,
         projectTrusted: plan.projectTrusted,
         permissions: input.permissions,
-        importModule,
+        ...(importModule === undefined ? {} : { importModule }),
         warn: (warning) => {
           options.onWarning?.(warning, nextGeneration);
         },
@@ -242,9 +244,12 @@ export function createApprovalNodeHost(
     });
   }
 
-  function release(generationToRelease: number): Promise<readonly NodeLoadWarning[]> {
+  function releaseGeneration(generationToRelease: number, retireCurrent: boolean): Promise<readonly NodeLoadWarning[]> {
     return enqueue(async () => {
-      if (current?.generation === generationToRelease) return [];
+      if (current?.generation === generationToRelease) {
+        if (!retireCurrent) return [];
+        current = undefined;
+      }
       const loaded = live.get(generationToRelease);
       if (loaded === undefined) return [];
       live.delete(generationToRelease);
@@ -277,7 +282,8 @@ export function createApprovalNodeHost(
     current: () => current,
     isCurrent: (candidate: number) =>
       !disposed && current !== undefined && current.generation === candidate,
-    release,
+    release: (generationToRelease) => releaseGeneration(generationToRelease, false),
+    retire: (generationToRetire) => releaseGeneration(generationToRetire, true),
     dispose,
   };
 }

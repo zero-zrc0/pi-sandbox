@@ -75,13 +75,14 @@ import {
   type PermissionsService, type PermissionCheckResult,
 } from "@sirzero/pi-sandbox";
 import {
-  defineApprovalNode,
+  ApprovalNode,
 } from "@sirzero/pi-sandbox/sdk";
 // @ts-expect-error Ordinary plugin execution contracts were removed.
 import type { PluginFactory, PluginToolDefinition, PluginStartupSnapshot } from "@sirzero/pi-sandbox/sdk";
 // @ts-expect-error Ordinary plugin startup RPC was removed.
 import { parsePluginStartupSnapshot } from "@sirzero/pi-sandbox/sdk";
-const node = defineApprovalNode({ apiVersion: "1", createNode: () => ({ apiVersion: "1", id: "user:probe", evaluate: () => ({ decisions: [] }) }) });
+class Node extends ApprovalNode { evaluate() { return { decisions: [] }; } }
+const node = new Node({ id: "user:probe" });
 void node;
 const service: PermissionsService | undefined = getPermissionsService("session-id");
 const result: PermissionCheckResult | undefined = service?.checkPermission("bash", "ls");

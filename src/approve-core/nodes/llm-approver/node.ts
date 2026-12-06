@@ -1,13 +1,14 @@
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import {
-  applyNodeResult,
   mapCallReview,
   type CallState,
   type NodeResult,
   type Reason,
   type UnitReview,
 } from "#approve-core/contracts";
+import { applyBuiltinReviewerResult } from "#approve-core/contracts/apply";
 import type { ChainNode, NodeHost, StepContext } from "#approve-core/runtime";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { pendingCalls } from "#approve-core/nodes/pending-calls";
 import {
   checkProviderBudget,
@@ -666,7 +667,7 @@ export function createLlmApproverNode(
         reviews.push(...(mapped.submission.result.reviews ?? []));
       }
       const result: NodeResult = { decisions: [], reviews };
-      const preflight = applyNodeResult(scope.step.state, {
+      const preflight = applyBuiltinReviewerResult(scope.step.state, {
         node,
         evaluatedRevision: scope.step.state.revision,
         result,
@@ -683,10 +684,7 @@ export function createLlmApproverNode(
     }
   }
 
-  return {
-    apiVersion: "1",
-    id: LLM_APPROVER_NODE_ID,
-
+  return createBuiltinApprovalNode(LLM_APPROVER_NODE_ID, {
     async evaluate(step: StepContext, _host: NodeHost): Promise<NodeResult> {
       const calls = pendingCalls(step.state);
       if (calls.length === 0) return { decisions: [] };
@@ -774,5 +772,5 @@ export function createLlmApproverNode(
       queue.dispose();
       conversations.clear();
     },
-  };
+  });
 }

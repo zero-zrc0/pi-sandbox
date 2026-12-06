@@ -40,7 +40,6 @@ export interface HostSessionState {
   readonly publication: "ready" | "unavailable";
   readonly activeSteps: number;
   readonly pendingCalls: number;
-  readonly settledCalls: number;
   readonly mode: PermissionMode | undefined;
 }
 
@@ -55,9 +54,16 @@ export interface PreparedStep {
   readonly generation: number;
   /** The directory this step was prepared in; a later call must match it. */
   readonly cwd: string;
-  readonly publication: PermissionPublication;
   readonly handle: StepHandle;
   readonly calls: readonly string[];
+}
+
+export function releasePreparedCall(session: HostSession, prepared: PreparedStep, toolCallId: string): void {
+  if (session.preparedByCall.get(toolCallId) === prepared) session.preparedByCall.delete(toolCallId);
+  if (prepared.calls.every((callId) => session.preparedByCall.get(callId) !== prepared) &&
+      session.prepared.get(prepared.stepKey) === prepared) {
+    session.prepared.delete(prepared.stepKey);
+  }
 }
 
 export type PreparationResult =
@@ -106,6 +112,7 @@ export interface HostSession {
   readonly runner: StepRunner;
   readonly reminder: ModeReminder;
   publication: PermissionPublication | undefined;
+  publicationBlocked: boolean;
   modeOverride: PermissionMode | undefined;
   generation: number;
   invalidationRevision: number;

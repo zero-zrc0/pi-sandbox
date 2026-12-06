@@ -149,6 +149,27 @@ describe("shared program view", () => {
     expect(program.externalAccesses()).toHaveLength(1);
   });
 
+  it("preserves parsed path facts while making their values immutable", async () => {
+    const root = syntax("program", "cat x", [command("cat", "x")]);
+    const values = ["/work/x"];
+    const access = {
+      path: { value: () => "/work/x", matchValues: () => values },
+      effect: { effect: "read" as const },
+    };
+    const program = await BashProgram.parse("cat x", normalizer(), {
+      parser: parserOf(root),
+      pathFacts: () => ({ pathRuleCandidates: [access], externalAccesses: [access] }),
+    });
+
+    expect(program.pathRuleCandidates()[0]).toBe(access);
+    expect(program.externalAccesses()[0]).toBe(access);
+    expect(Object.isFrozen(access)).toBe(true);
+    expect(Object.isFrozen(access.effect)).toBe(true);
+    expect(Object.isFrozen(access.path)).toBe(true);
+    expect(Object.isFrozen(values)).toBe(true);
+    expect(() => values.push("/other")).toThrow();
+  });
+
   it("stops offering home spellings after a program-wide rebinding", async () => {
     const assignment = syntax("variable_assignment", "HOME=/x", [
       syntax("variable_name", "HOME"),

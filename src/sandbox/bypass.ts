@@ -10,7 +10,7 @@ import { freezeJson, jsonDigest, type JsonObject } from "../json";
 import { formatPiSandboxError } from "../error-format";
 import type { ReasonCode } from "#approve-core/reasons";
 import type { PermissionMode } from "../contracts";
-import type { ToolElevation } from "../elevation";
+import type { ToolElevation } from "#approve-core/elevation";
 import type { SandboxBypassReviewInput } from "../host/sandbox-bypass-review";
 
 export const SANDBOX_BYPASS_TOOL_NAME = "request_tool_elevation";

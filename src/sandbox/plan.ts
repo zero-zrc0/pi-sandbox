@@ -1,9 +1,5 @@
 import { statSync } from "node:fs";
 import {
-  toolInvocationDigestMatches,
-  type ToolInvocationFacts,
-} from "../invocation";
-import {
   DEFAULT_EXECUTION_ENVIRONMENT_ALLOWLIST,
   EXECUTION_PLAN_VERSION,
   MAX_ENVIRONMENT_ENTRIES,
@@ -29,7 +25,6 @@ import { intersectNetworkScopes } from "./network-scope";
 import type { SensitivePath } from "./sensitive-paths";
 
 export type PlanFailureCode =
-  | "action-mismatch"
   | "invalid-plan"
   | "scope-expansion"
   | "protected-path";
@@ -48,7 +43,6 @@ export interface PlanBaselineScope {
 }
 
 export interface CompileExecutionPlanInput {
-  readonly invocation: ToolInvocationFacts;
   readonly baseline: PlanBaselineScope;
   readonly runtimeFilesystem?: readonly FilesystemGrantInput[];
   readonly networkCeiling?: NetworkScope;
@@ -274,9 +268,6 @@ function validateNetwork(
 export function compileExecutionPlan(
   input: CompileExecutionPlanInput,
 ): PlanCompileResult {
-  if (!toolInvocationDigestMatches(input.invocation)) {
-    return fail("action-mismatch", "invocation facts do not verify");
-  }
   const network = validateNetwork(input);
   if (!network.ok) return fail("scope-expansion", network.reason);
   const intersected = input.networkCeiling === undefined

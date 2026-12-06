@@ -11,12 +11,7 @@ import {
   type PiExecutionAdapter,
 } from "#sandbox/pi";
 import type { ExecutionController } from "#sandbox/lifecycle";
-import type { ExecutionRecord, FilesystemGrantInput } from "#sandbox/types";
-import { ToolInvocationBindingStore } from "#sandbox/execution-binding";
-import {
-  captureToolInvocationSeed,
-  finalizeToolInvocation,
-} from "../../../src/invocation";
+import type { ExecutionRecord } from "#sandbox/types";
 import {
   createTestLayout,
   testExecutionEnvironment,
@@ -25,8 +20,6 @@ import {
   type TestLayout,
 } from "./harness";
 
-const OWNER = "plan-11-validity-owner";
-const BINDING_ID = "plan-11-validity-binding";
 export const SESSION_ID = "plan-11-validity-session";
 
 const layouts: TestLayout[] = [];
@@ -46,23 +39,11 @@ export function useInvalidationCleanup(): void {
 export interface InvalidationHarnessOptions {
   readonly environment?: Readonly<Record<string, string>>;
   readonly scenario?: string;
-  readonly policy?: () => string;
-  /** Stop inside `host.verifyScope` for matching calls until released. */
-  readonly holdVerification?: (toolCallId: string) => boolean;
   readonly onRecord?: (record: ExecutionRecord) => void;
   readonly maxConcurrent?: number;
   readonly configRevision?: string;
   readonly readConfigRevision?: () => string;
-  /**
-   * @deprecated Approved extensions no longer exist; the source derives every
-   * grant from the baseline. Kept so a legacy test can still use its callback
-   * as the mid-call host hook it was written around: the function is invoked
-   * (without applying its returned grants) where the derivation used to run.
-   */
-  readonly approvedScope?: (invocation: unknown) => {
-    readonly filesystem?: readonly FilesystemGrantInput[];
-    readonly network?: readonly { readonly host: string; readonly port?: number }[];
-  };
+  readonly beforePlan?: () => void;
   readonly maxOutstandingCalls?: number;
   /** Approval budget for the whole tool call, in milliseconds. */
   readonly deadlineMs?: number;
@@ -76,10 +57,7 @@ export interface InvalidationHarness {
   readonly controller: ExecutionController;
   readonly records: ExecutionRecord[];
   readonly nativePidFile: string;
-  /** Resolves once the adapter has entered `host.verifyScope`. */
-  readonly verificationEntered: Promise<void>;
-  releaseVerification: () => void;
-  /** Start a real tool call; the promise stays pending while verification is held. */
+  /** Start a real tool call without a stored approval record. */
   pendingCall: (
     toolName: ControlledToolName,
     toolCallId: string,
@@ -116,52 +94,15 @@ export async function createInvalidationHarness(
       options.onRecord?.(record);
     },
   });
-  const bindings = new ToolInvocationBindingStore();
-  const policy = options.policy ?? (() => "r1");
   let definitions: readonly AnyToolDefinition[] = [];
-
-  let releaseHeld!: () => void;
-  const held = new Promise<void>((resolve) => (releaseHeld = resolve));
-  let markEntered!: () => void;
-  const verificationEntered = new Promise<void>((resolve) => (markEntered = resolve));
-
-  const registeredTools = () =>
-    definitions.map((definition) => ({
-      name: definition.name,
-      description: definition.description,
-      parameters: definition.parameters,
-      sourceInfo: {
-        path: "<plan11-test>",
-        source: "plan11-test",
-        scope: "temporary",
-        origin: "top-level",
-      },
-    }));
 
   const adapter = createPiExecutionAdapter({
     controller,
-    bindings,
-    owner: OWNER,
-    bindingId: BINDING_ID,
     renderReason: sentenceFor,
     cwd: layout.workspace,
     ...(options.maxOutstandingCalls === undefined
       ? {}
       : { maxOutstandingCalls: options.maxOutstandingCalls }),
-    host: {
-      getAllTools: registeredTools,
-      readRequester: (ctx) => ({
-        sessionId: ctx.sessionManager.getSessionId(),
-        agentName: null,
-      }),
-      readEnvironment: () => options.environment ?? {},
-      readCurrentScopeRevision: () => policy(),
-      verifyScope: async (invocation) => {
-        markEntered();
-        if (options.holdVerification?.(invocation.action.toolCallId)) await held;
-        return { allowed: true, revision: policy() };
-      },
-    },
     plan: {
       mode: "default",
       baseline: {
@@ -177,14 +118,12 @@ export async function createInvalidationHarness(
       ...(options.readConfigRevision === undefined
         ? {}
         : { readConfigRevision: options.readConfigRevision }),
-      // The removed approved-scope derivation used to be the host callback a
-      // test could use to re-enter and invalidate the call. Keep the option
-      // working as such a hook until every caller migrates to a surviving one.
-      ...(options.approvedScope === undefined
+      readEnvironment: () => options.environment ?? {},
+      ...(options.beforePlan === undefined
         ? {}
         : {
-            oneCallDefault: (invocation: unknown) => {
-              options.approvedScope?.(invocation);
+            oneCallDefault: () => {
+              options.beforePlan?.();
               return undefined;
             },
           }),
@@ -216,28 +155,6 @@ export async function createInvalidationHarness(
     sessionId = SESSION_ID,
   ): Promise<unknown> {
     const definition = definitionFor(toolName);
-    const seed = captureToolInvocationSeed({
-      event: { type: "tool_call", toolName, toolCallId, input },
-      registeredTools: registeredTools(),
-      cwd: layout.workspace,
-      requester: { sessionId, agentName: null },
-      environment: options.environment ?? {},
-    });
-    if (!seed.ok) throw new Error(`seed failed: ${seed.reason}`);
-    const finalized = finalizeToolInvocation(seed.seed, {
-      requestId: `request-${toolCallId}`,
-      executionBinding: {
-        status: "bound",
-        owner: OWNER,
-        toolName,
-        revision: seed.seed.tool.revision,
-        bindingId: BINDING_ID,
-      },
-    });
-    if (!finalized.ok) throw new Error(`finalize failed: ${finalized.reason}`);
-    if (!bindings.authorize(finalized.invocation, policy())) {
-      throw new Error("the binding store rejected the approval");
-    }
     const execute = definition.execute as (
       toolCallId: string,
       params: unknown,
@@ -254,9 +171,7 @@ export async function createInvalidationHarness(
     input: Record<string, unknown>,
     sessionId = SESSION_ID,
   ): Promise<unknown> {
-    const pending = pendingCall(toolName, toolCallId, input, sessionId);
-    releaseHeld();
-    return pending;
+    return pendingCall(toolName, toolCallId, input, sessionId);
   }
 
   return {
@@ -265,8 +180,6 @@ export async function createInvalidationHarness(
     controller,
     records,
     nativePidFile,
-    verificationEntered,
-    releaseVerification: () => releaseHeld(),
     pendingCall,
     runCall,
   };

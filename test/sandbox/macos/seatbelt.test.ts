@@ -16,7 +16,7 @@ import { collectSensitivePaths } from "#sandbox/sensitive-paths";
 import { resolveHostPathIdentity } from "#sandbox/path";
 import type { SeatbeltInstallation } from "#sandbox/backend/macos/seatbelt";
 
-import { compileTestPlan, makeInvocation } from "../fixtures/harness";
+import { compileTestPlan, makeExecutionCall } from "../fixtures/harness";
 
 const backendId = "macos-seatbelt";
 const operationWorkerSource = fileURLToPath(
@@ -59,14 +59,14 @@ describe.skipIf(process.platform !== "darwin")("macOS Seatbelt profiles", () => 
       readonly granularity: "file" | "directory";
     }[];
   } = {}): ExecutionPlan {
-    const invocation = makeInvocation({
+    const invocation = makeExecutionCall({
       cwd: workspace,
       toolName: "write",
       args: { path: "out.txt", content: "seatbelt" },
     });
     const runtime = macOSRuntimeFilesystem(installRoot);
     return compileTestPlan({
-      invocation,
+      call: invocation,
       operation: { kind: "write-file", path: join(workspace, "out.txt"), content: "seatbelt" },
       workspace,
       backendId,

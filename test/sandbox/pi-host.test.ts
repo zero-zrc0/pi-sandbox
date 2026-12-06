@@ -27,17 +27,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { sentenceFor } from "../../src/approve-core/reasons";
 
 import type { DirectBackendDriver } from "#sandbox/backend/direct";
-import {
-  createPiExecutionAdapter,
-  type PiExecutionHostBinding,
-} from "#sandbox/pi";
+import { createPiExecutionAdapter } from "#sandbox/pi";
 import type { ExecutionController } from "#sandbox/lifecycle";
 import type { ExecutionRecord, FilesystemGrantInput } from "#sandbox/types";
-import { ToolInvocationBindingStore } from "#sandbox/execution-binding";
-import {
-  captureToolInvocationSeed,
-  finalizeToolInvocation,
-} from "../../src/invocation";
 import {
   createTestLayout,
   makeController,
@@ -48,10 +40,7 @@ import {
 } from "./fixtures/harness";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
 
-const OWNER = "plan-11-pi-owner";
-const BINDING_ID = "plan-11-pi-binding";
 const SESSION_ID = "plan-11-pi-session";
-const POLICY_REVISION = "plan11-pi-policy-r1";
 const CONFIG_REVISION = "plan11-pi-config-r1";
 
 interface HarnessOptions {
@@ -82,7 +71,6 @@ type FauxProvider = ReturnType<typeof fauxProvider>;
 
 interface PiHostHarness {
   readonly layout: TestLayout;
-  readonly bindings: ToolInvocationBindingStore;
   readonly adapter: ReturnType<typeof createPiExecutionAdapter>;
   readonly session: AgentSession;
   readonly faux: FauxProvider;
@@ -122,26 +110,10 @@ async function createPiHostHarness(
   });
   activeControllers.push(controller);
 
-  const bindings = new ToolInvocationBindingStore();
   let session: AgentSession | undefined;
-
-  const host: PiExecutionHostBinding = {
-    getAllTools: () => session?.getAllTools() ?? [],
-    readRequester: (ctx) => ({
-      sessionId: ctx.sessionManager.getSessionId(),
-      agentName: null,
-    }),
-    readEnvironment: () => environment,
-    verifyScope: () => ({ allowed: true, revision: POLICY_REVISION }),
-    readCurrentScopeRevision: () => POLICY_REVISION,
-  };
 
   const adapter = createPiExecutionAdapter({
     controller,
-    bindings,
-    host,
-    owner: OWNER,
-    bindingId: BINDING_ID,
     renderReason: sentenceFor,
     plan: {
       mode: options.mode ?? "default",
@@ -154,6 +126,7 @@ async function createPiHostHarness(
         network: { kind: "none" },
       },
       configRevision: CONFIG_REVISION,
+      readEnvironment: () => environment,
       backendId: "fixture-direct",
       ...(options.readConfigRevision === undefined
         ? {}
@@ -171,39 +144,9 @@ async function createPiHostHarness(
     // Test-only harness: register the adapter's controlled definitions directly.
     // Production registers them through createControlledExecution().install.
     for (const definition of adapter.definitions) pi.registerTool(definition);
-    pi.on("tool_call", (event, ctx) => {
-      if (!options.authorize) return undefined;
-      const captured = captureToolInvocationSeed({
-        event,
-        registeredTools: session?.getAllTools() ?? [],
-        cwd: ctx.cwd,
-        requester: {
-          sessionId: ctx.sessionManager.getSessionId(),
-          agentName: null,
-        },
-        environment,
-      });
-      if (!captured.ok) {
-        throw new Error(`host capture failed: ${captured.reason}`);
-      }
-      const finalized = finalizeToolInvocation(captured.seed, {
-        requestId: `plan11-pi-request-${event.toolCallId}`,
-        executionBinding: {
-          status: "bound",
-          owner: OWNER,
-          toolName: event.toolName,
-          revision: captured.seed.tool.revision,
-          bindingId: BINDING_ID,
-        },
-      });
-      if (!finalized.ok) {
-        throw new Error(`host finalize failed: ${finalized.reason}`);
-      }
-      if (!bindings.authorize(finalized.invocation, POLICY_REVISION)) {
-        throw new Error("host could not authorize the approval");
-      }
-      return undefined;
-    });
+    pi.on("tool_call", (event, ctx) => options.authorize
+      ? undefined
+      : { block: true, reason: `test approval denied ${event.toolName}:${ctx.sessionManager.getSessionId()}` });
   };
 
   const faux = fauxProvider({
@@ -249,7 +192,7 @@ async function createPiHostHarness(
   session = created.session;
   activeSessions.push(session);
 
-  return { layout, bindings, adapter, session, faux, records };
+  return { layout, adapter, session, faux, records };
 }
 
 type ToolResultMessage = Extract<
@@ -601,7 +544,7 @@ describe("public Pi controlled execution host", () => {
     expect(readFileSync(target, "utf8")).toBe("gamma beta");
   });
 
-  it("blocks an unapproved builtin instead of running it in the Pi host", async () => {
+  it("blocks a denied builtin at Pi's tool_call gate", async () => {
     const harness = await createPiHostHarness({
       authorize: false,
       activeTools: ["ls"],
@@ -620,10 +563,10 @@ describe("public Pi controlled execution host", () => {
 
     const result = toolResultFor(session, "ls");
     expect(result.isError).toBe(true);
-    expect(resultText(result)).toContain("approved-action-unavailable");
+    expect(resultText(result)).toContain("test approval denied");
   });
 
-  it("does not execute an approval captured under an older configuration", async () => {
+  it("does not start when configuration changes after the Pi execute entry", async () => {
     let reads = 0;
     const harness = await createPiHostHarness({
       authorize: true,
@@ -650,11 +593,11 @@ describe("public Pi controlled execution host", () => {
 
     const result = toolResultFor(session, "write");
     expect(result.isError).toBe(true);
-    expect(resultText(result)).toContain("Host check failed.");
+    expect(resultText(result)).toBe("Host check failed.");
     expect(existsSync(join(layout.workspace, "stale.txt"))).toBe(false);
   });
 
-  it("fails closed when no approval was captured and never starts a native process", async () => {
+  it("does not execute when the Pi tool_call gate denies", async () => {
     const harness = await createPiHostHarness({ authorize: false });
     const { session, faux, layout } = harness;
 
@@ -676,7 +619,7 @@ describe("public Pi controlled execution host", () => {
 
     const result = toolResultFor(session, "write");
     expect(result.isError).toBe(true);
-    expect(resultText(result)).toContain("approved-action-unavailable");
+    expect(resultText(result)).toContain("test approval denied");
     expect(existsSync(join(layout.workspace, "blocked.txt"))).toBe(false);
   });
 

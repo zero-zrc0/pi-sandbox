@@ -23,15 +23,6 @@ import { formatPiSandboxError } from "../error-format";
 import { freezeJson, jsonDigest, type JsonObject } from "../json";
 import { isReasonCode, type ReasonCode } from "#approve-core/reasons";
 import { builtinToolPath } from "./builtin-path";
-import {
-  bindOwnedToolExecution,
-  type ScopeVerification,
-  type ToolInvocationBindingStore,
-} from "#sandbox/execution-binding";
-import type {
-  InvocationRequester,
-  ToolInvocationFacts,
-} from "../invocation";
 import { compileExecutionPlan, filterExecutionEnvironment, selectExecutionEnvironment } from "#sandbox/plan";
 import {
   DEFAULT_EXECUTION_ENVIRONMENT_ALLOWLIST,
@@ -82,30 +73,18 @@ const UNSUPPORTED_EXECUTION_CATEGORIES: readonly string[] = Object.freeze([
   "remote-mcp-remote-side-effects",
 ]);
 
-export interface PiExecutionHostBinding {
-  /** Current public Pi `getAllTools()` snapshot, read at execute time. */
-  getAllTools(): readonly unknown[];
-  readRequester(ctx: ExtensionToolContext): InvocationRequester;
-  readEnvironment(ctx: ExtensionToolContext): unknown;
-  verifyScope(
-    invocation: ToolInvocationFacts,
-    ctx: ExtensionToolContext,
-    approvedRevision: string,
-  ): ScopeVerification | Promise<ScopeVerification>;
-  readCurrentScopeRevision(ctx: ExtensionToolContext): string | undefined;
-}
-
 export interface PiExecutionPlanOptions {
   readonly mode: PermissionMode;
   readonly baseline: PlanBaselineScope;
-  readonly oneCallDefault?: (invocation: ToolInvocationFacts) => PlanBaselineScope | undefined;
+  readonly oneCallDefault?: () => PlanBaselineScope | undefined;
   readonly networkCeiling?: NetworkScope;
   readonly metadataRead?: "none" | "all";
   readonly configRevision: string;
   readonly backendId: string;
   readonly deadlineMs?: number;
-  /** Explicit execution environment. Defaults to the allowlisted action environment. */
+  /** Explicit execution environment. Defaults to the allowlisted host environment at execution time. */
   readonly environment?: Readonly<Record<string, string>>;
+  readonly readEnvironment?: (ctx: ExtensionToolContext) => Readonly<Record<string, string>>;
   readonly environmentAllowlist?: readonly string[];
   readonly protectedPaths?: readonly string[];
   readonly protectedFilePaths?: readonly string[];
@@ -120,21 +99,15 @@ export interface PiExecutionPlanOptions {
   readonly shell?: string;
   /** Host-owned canonicalizer for symlink/reparse-safe targets. */
   readonly resolvePath?: (path: string) => string | null;
-  /** Read the live config revision so a capture from an older config cannot run. */
+  /** Read the live config revision so a plan cannot run after its config changes. */
   readonly readConfigRevision?: () => string;
   readonly now?: () => number;
 }
 
 export interface PiExecutionAdapterOptions {
   readonly controller: ExecutionController;
-  readonly bindings: ToolInvocationBindingStore;
-  readonly host: PiExecutionHostBinding;
-  readonly owner: string;
-  readonly bindingId: string;
   readonly renderReason: (code: ReasonCode) => string;
   readonly plan: PiExecutionPlanOptions;
-  /** Details returned when 04 blocks a call before the controlled executor. */
-  readonly failureDetails?: unknown;
   readonly tools?: readonly ControlledToolName[];
   /**
    * Declared sandbox-hosted third-party tools (design §6). Each becomes one
@@ -145,7 +118,7 @@ export interface PiExecutionAdapterOptions {
   readonly cwd?: string;
   /**
    * Upper bound on tool calls this adapter keeps outstanding at once. A call
-   * counts from the moment its approval is taken until its own `finally`,
+   * counts from the moment Pi calls `execute` until its own `finally`,
    * including the time it spends queued. When the bound is reached the adapter
    * refuses the next call instead of dropping an existing registration, so no
    * live call can lose its owner.
@@ -157,20 +130,19 @@ export interface PiExecutionAdapter {
   readonly definitions: readonly AnyToolDefinition[];
   readonly coverage: ExecutionCoverage;
   readonly mode: ExecutionModeDescription;
-  /** Drop captured approvals and cancel this session's executions. */
+  /** Cancel this session's executions. */
   clearSession(sessionId: string): Promise<void>;
-  /** Drop captures and invalidate unstarted plans after a config change. */
+  /** Invalidate unstarted plans after a config change. */
   updateConfiguration(): Promise<void>;
   dispose(): Promise<void>;
   /**
-   * Outstanding work this adapter still owns: sessions with a live lease,
-   * captured approvals and in-flight tool calls. Each count falls back to zero
+   * Outstanding work this adapter still owns: sessions with a live lease and
+   * in-flight tool calls. Each count falls back to zero
    * once nothing references it, which is how a host checks that capacity is
    * bounded without reading internal collections.
    */
   outstandingWork(): {
     readonly leasedSessions: number;
-    readonly capturedExecutions: number;
     readonly activeCalls: number;
   };
 }
@@ -241,15 +213,11 @@ interface SessionLease {
   readonly sessionId: string;
   /** Set once and permanently. Continuations holding this lease are dead. */
   invalid: boolean;
-  /** Pending verifications, captures and active calls still pointing here. */
+  /** Active executions still pointing here. */
   claims: number;
 }
 
-/**
- * The adapter state a call was approved against. Everything a later
- * continuation must re-check is captured here, before the first await, so an
- * invalidation cannot be revived by reading fresh values afterwards.
- */
+/** Current Pi execution inputs and adapter identity, captured at execute entry. */
 interface CallIdentity {
   readonly adapterGeneration: number;
   readonly sessionId: string;
@@ -257,15 +225,19 @@ interface CallIdentity {
   readonly configRevision: string;
 }
 
-interface CapturedExecution extends CallIdentity {
-  readonly invocation: ToolInvocationFacts;
-  readonly policyRevision: string;
+interface ExecutionCall extends CallIdentity {
+  readonly requestId: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly arguments: JsonObject;
+  readonly cwd: string;
+  readonly actionDigest: string;
   readonly deadlineAt: number;
-  /** Context of the original call: the only handle to the live policy owner. */
+  /** Context of the live session owner. */
   readonly ctx: ExtensionToolContext;
 }
 
-interface ActiveCall extends CapturedExecution {
+interface ActiveCall extends ExecutionCall {
   readonly signal: AbortSignal;
 }
 
@@ -280,12 +252,8 @@ interface ActiveCallEntry {
   readonly controller: AbortController;
 }
 
-const MAX_CAPTURED_EXECUTIONS = 64;
 const MAX_ACTIVE_CALLS = 64;
-/**
- * Upper bound on the passes {@link stableFacts} makes before declaring the
- * host unable to report one consistent set of revisions.
- */
+/** Upper bound on the passes the config reader makes before declaring it unstable. */
 const VALIDATION_SNAPSHOT_ATTEMPTS = 4;
 
 function sessionIdOf(ctx: ExtensionToolContext): string | null {
@@ -299,27 +267,19 @@ function sessionIdOf(ctx: ExtensionToolContext): string | null {
   }
 }
 
-/**
- * Bind one controlled operation to the frozen approved action. This is a
- * second check after 04: a host must not be able to compile a plan whose
- * operation differs from the arguments that were approved.
- */
-export function operationMatchesApprovedAction(
-  invocation: ToolInvocationFacts,
+/** Keep each controlled operation within the parameters Pi passed to execute. */
+export function operationMatchesCurrentCall(
+  call: Pick<ExecutionCall, "toolName" | "arguments" | "cwd">,
   operation: ExecutionOperation,
 ): string | null {
   if (operation.kind === "builtin-tool") {
-    const selectedPath = selectedFilePath(invocation);
-    const expectedArguments = selectedPath === undefined
-      ? invocation.action.effectiveArguments
-      : { ...invocation.action.effectiveArguments, path: selectedPath };
-    return operation.name === invocation.action.tool.name &&
-      jsonDigest(operation.arguments) === jsonDigest(expectedArguments)
-      ? null : "builtin tool or arguments differ from the approved invocation";
+    return operation.name === call.toolName &&
+      jsonDigest(operation.arguments) === jsonDigest(call.arguments)
+      ? null : "builtin tool or arguments differ from the current Pi call";
   }
-  const args = invocation.action.effectiveArguments as Record<string, unknown>;
-  const cwd = invocation.action.cwd;
-  const toolName = invocation.action.tool.name;
+  const args = call.arguments as Record<string, unknown>;
+  const cwd = call.cwd;
+  const toolName = call.toolName;
   const expectedPath = (value: unknown): string | null => {
     if (typeof value !== "string" || !value.trim()) return null;
     try {
@@ -330,73 +290,61 @@ export function operationMatchesApprovedAction(
   };
   switch (toolName) {
     case "bash": {
-      if (operation.kind !== "shell") return "bash approval requires a shell operation";
+      if (operation.kind !== "shell") return "bash execution requires a shell operation";
       return operation.command === args.command
         ? null
-        : "shell command differs from the approved arguments";
+        : "shell command differs from the current Pi call";
     }
     case "read": {
       if (operation.kind !== "read-file" && operation.kind !== "access-file") {
-        return "read approval requires a file read operation";
+        return "read execution requires a file read operation";
       }
       const path = expectedPath(args.path);
-      if (!path) return "approved read path is invalid";
+      if (!path) return "current read path is invalid";
       return isSamePath(path, operation.path)
         ? null
-        : "operation path differs from the approved read path";
+        : "operation path differs from the current read path";
     }
     case "write": {
       const path = expectedPath(args.path);
-      if (!path) return "approved write path is invalid";
+      if (!path) return "current write path is invalid";
       if (operation.kind === "access-dir") {
-        // The only directory this check may look at is the one holding the
-        // approved file; anything else would be an unrelated directory probe.
         const directory = normalizeHostPath(dirname(path));
         return directory &&
           isSamePath(directory, operation.path) &&
           isSamePath(path, operation.forFile)
           ? null
-          : "access-dir does not match the approved write target";
+          : "access-dir does not match the current write target";
       }
       if (operation.kind === "mkdir") {
         const directory = normalizeHostPath(dirname(path));
         return directory && isSamePath(directory, operation.path)
           ? null
-          : "mkdir path differs from the approved write path";
+          : "mkdir path differs from the current write path";
       }
       if (operation.kind !== "write-file") {
-        return "write approval requires a file write operation";
+        return "write execution requires a file write operation";
       }
       if (!isSamePath(path, operation.path)) {
-        return "operation path differs from the approved write path";
+        return "operation path differs from the current write path";
       }
       return operation.content === args.content
         ? null
-        : "operation content differs from the approved write content";
+        : "operation content differs from the current Pi call";
     }
     case "edit": {
-      if (
-        operation.kind !== "read-file" &&
-        operation.kind !== "access-file" &&
-        operation.kind !== "write-file"
-      ) {
-        return "edit approval requires a file read/write operation";
+      if (operation.kind !== "read-file" && operation.kind !== "access-file" && operation.kind !== "write-file") {
+        return "edit execution requires a file read/write operation";
       }
       const path = expectedPath(args.path);
-      if (!path) return "approved edit path is invalid";
+      if (!path) return "current edit path is invalid";
       return isSamePath(path, operation.path)
         ? null
-        : "operation path differs from the approved edit path";
+        : "operation path differs from the current edit path";
     }
     default:
       return null;
   }
-}
-
-function selectedFilePath(invocation: ToolInvocationFacts): string | undefined {
-  return invocation.executionBinding.status === "bound"
-    ? invocation.executionBinding.selectedFilePath
-    : undefined;
 }
 function resolveExecutionPath(
   path: string,
@@ -419,39 +367,33 @@ function nonempty(value: unknown): value is string {
 
 export function prepareExecutionOperation(
   operation: ExecutionOperation,
-  invocation: ToolInvocationFacts,
+  call: Pick<ExecutionCall, "toolName" | "arguments" | "cwd">,
   resolver: (path: string) => string | null,
   approvedShell?: string,
 ): { readonly ok: true; readonly operation: ExecutionOperation } | { readonly ok: false; readonly reason: string } {
   if (typeof operation !== "object" || operation === null) return { ok: false, reason: "operation must be an object" };
   switch (operation.kind) {
     case "builtin-tool": {
-      const selectedPath = selectedFilePath(invocation);
-      const expectedArguments = selectedPath === undefined
-        ? invocation.action.effectiveArguments
-        : { ...invocation.action.effectiveArguments, path: selectedPath };
-      if (!BUILTIN_TOOL_NAMES.includes(operation.name) || operation.name !== invocation.action.tool.name ||
+      if (!BUILTIN_TOOL_NAMES.includes(operation.name) || operation.name !== call.toolName ||
           typeof operation.arguments !== "object" || operation.arguments === null || Array.isArray(operation.arguments) ||
-          jsonDigest(operation.arguments) !== jsonDigest(expectedArguments)) {
-        return { ok: false, reason: "builtin invocation differs from the approved tool or arguments" };
+          jsonDigest(operation.arguments) !== jsonDigest(call.arguments)) {
+        return { ok: false, reason: "builtin operation differs from the current Pi call" };
       }
       if (operation.name === "bash" || operation.name === "powershell") return { ok: true, operation };
       const requested = operation.arguments.path ?? ".";
       if (typeof requested !== "string" || requested.includes("\0")) return { ok: false, reason: "invalid builtin path" };
 
-      const resolved = selectedPath === undefined
-        ? resolveExecutionPath(builtinToolPath(operation.name, requested, invocation.action.cwd), invocation.action.cwd, resolver)
-        : normalizeHostPath(selectedPath);
+      const resolved = resolveExecutionPath(builtinToolPath(operation.name, requested, call.cwd), call.cwd, resolver);
       if (!resolved) return { ok: false, reason: "builtin path cannot be resolved" };
       return { ok: true, operation: { ...operation, arguments: { ...operation.arguments, path: resolved } } };
     }
     case "sandbox-tool": {
-      if (!nonempty(operation.name) || operation.name !== invocation.action.tool.name ||
-          jsonDigest(operation.arguments) !== jsonDigest(invocation.action.effectiveArguments)) {
-        return { ok: false, reason: "sandbox tool invocation differs from the approved tool or arguments" };
+      if (!nonempty(operation.name) || operation.name !== call.toolName ||
+          jsonDigest(operation.arguments) !== jsonDigest(call.arguments)) {
+        return { ok: false, reason: "sandbox tool operation differs from the current Pi call" };
       }
-      const modulePath = resolveExecutionPath(operation.modulePath, invocation.action.cwd, resolver);
-      const stateDirectory = resolveExecutionPath(operation.stateDirectory, invocation.action.cwd, resolver);
+      const modulePath = resolveExecutionPath(operation.modulePath, call.cwd, resolver);
+      const stateDirectory = resolveExecutionPath(operation.stateDirectory, call.cwd, resolver);
       if (!modulePath || !stateDirectory) return { ok: false, reason: "sandbox tool path cannot be resolved" };
       return { ok: true, operation: { ...operation, modulePath, stateDirectory } };
     }
@@ -472,7 +414,7 @@ export function prepareExecutionOperation(
     case "access-file":
     case "write-file":
     case "mkdir": {
-      const path = resolveExecutionPath(operation.path, invocation.action.cwd, resolver);
+      const path = resolveExecutionPath(operation.path, call.cwd, resolver);
       if (!path) return { ok: false, reason: `${operation.kind} path cannot be resolved` };
       if (operation.kind === "write-file" && (typeof operation.content !== "string" ||
           Buffer.byteLength(operation.content, "utf8") > MAX_FILE_CONTENT_BYTES)) {
@@ -484,8 +426,8 @@ export function prepareExecutionOperation(
       return { ok: true, operation: { ...operation, path } };
     }
     case "access-dir": {
-      const path = resolveExecutionPath(operation.path, invocation.action.cwd, resolver);
-      const forFile = resolveExecutionPath(operation.forFile, invocation.action.cwd, resolver);
+      const path = resolveExecutionPath(operation.path, call.cwd, resolver);
+      const forFile = resolveExecutionPath(operation.forFile, call.cwd, resolver);
       if (!path || !forFile) return { ok: false, reason: "access-dir path cannot be resolved" };
       if (!isSamePath(normalizeHostPath(dirname(forFile)) ?? "", path)) {
         return { ok: false, reason: "access-dir path must be the parent of its approved file" };
@@ -578,7 +520,7 @@ export function validateOperationPermissions(input: {
 }
 
 function deadlineFor(
-  captured: CapturedExecution,
+  captured: ExecutionCall,
   operation: ExecutionOperation,
   timeoutMs: number | undefined,
   now: number,
@@ -611,9 +553,8 @@ export function sandboxToolFailureReason(
 }
 
 /**
- * Create Pi-owned tool definitions backed by the trusted native backend and
- * reuse 04's final invocation binding. Full access registers nothing: this
- * module never claims a sandbox for that mode.
+ * Create Pi-owned tool definitions backed by the trusted native backend.
+ * Full access registers nothing: this module never claims a sandbox for that mode.
  */
 export function createPiExecutionAdapter(
   options: PiExecutionAdapterOptions,
@@ -647,11 +588,9 @@ export function createPiExecutionAdapter(
       clearSession: async () => undefined,
       updateConfiguration: () => options.controller.updateConfiguration(),
       dispose: () => options.controller.dispose(),
-      // Full access registers nothing and captures nothing, so this adapter
-      // never owns outstanding work.
+      // Full access registers nothing, so this adapter owns no active calls.
       outstandingWork: () => ({
         leasedSessions: 0,
-        capturedExecutions: 0,
         activeCalls: 0,
       }),
     };
@@ -677,7 +616,6 @@ export function createPiExecutionAdapter(
   let adapterGeneration = 0;
   let disposed = false;
   const sessionLeases = new Map<string, SessionLease>();
-  const captured = new Map<string, CapturedExecution>();
   const activeCalls = new Map<string, ActiveCallEntry>();
   const callStorage = new AsyncLocalStorage<ActiveCall>();
 
@@ -727,7 +665,7 @@ export function createPiExecutionAdapter(
     sessionLeases.delete(sessionId);
   }
 
-  /** Snapshot the live state. Call this before any await, never after one. */
+  /** Capture the live session and config identity before execution can await. */
   function captureIdentity(sessionId: string): CallIdentity | null {
     const lease = acquireLease(sessionId);
     if (!lease) return null;
@@ -750,44 +688,16 @@ export function createPiExecutionAdapter(
     return null;
   }
 
-  /** The same policy owner 04 reads; missing or throwing blocks execution. */
-  function livePolicyRevision(call: CapturedExecution): string | null {
-    try {
-      const value = options.host.readCurrentScopeRevision(call.ctx);
-      return typeof value === "string" && value.trim() ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Reads every live validity fact until two consecutive passes agree.
-   *
-   * One pass cannot prove stability: a reader is allowed to advance another
-   * revision as its own observable effect, so the value read before that call
-   * is already stale. Two identical passes prove nothing moved during them.
-   * Hosts that keep moving a revision on every read never stabilise, and this
-   * returns `null` after a bounded number of passes instead of looping.
-   */
-  function stableFacts(
-    sessionId: string,
-    readPolicy: () => string | null,
-  ): {
-    readonly policyRevision: string;
-    readonly configRevision: string;
-  } | null {
+  function stableConfigRevision(sessionId: string): string | null {
     let previous: {
       readonly adapterGeneration: number;
       readonly lease: SessionLease;
-      readonly policyRevision: string;
       readonly configRevision: string;
     } | null = null;
     for (let attempt = 0; attempt < VALIDATION_SNAPSHOT_ATTEMPTS; attempt += 1) {
       const seenAdapterGeneration = adapterGeneration;
       const seenLease = sessionLeases.get(sessionId);
       if (disposed || !seenLease || seenLease.invalid) return null;
-      const policyRevision = readPolicy();
-      if (policyRevision === null) return null;
       let configRevision: string;
       try {
         configRevision = readConfigRevision();
@@ -797,17 +707,15 @@ export function createPiExecutionAdapter(
       const current = {
         adapterGeneration: seenAdapterGeneration,
         lease: seenLease,
-        policyRevision,
         configRevision,
       };
       if (
         previous !== null &&
         previous.adapterGeneration === current.adapterGeneration &&
         previous.lease === current.lease &&
-        previous.policyRevision === current.policyRevision &&
         previous.configRevision === current.configRevision
       ) {
-        return current;
+        return current.configRevision;
       }
       previous = current;
     }
@@ -815,38 +723,29 @@ export function createPiExecutionAdapter(
   }
 
   /**
-   * Why this call may no longer execute, or `null` while it still may.
-   * Every fact that can expire between two operations of one call is re-read
-   * as one stable snapshot, both before compiling and before the native process starts.
+   * Why the active call may no longer execute, or `null` while it still may.
    */
   function callRefusal(
-    call: CapturedExecution,
+    call: ExecutionCall,
     deadlineAt?: number,
   ): ValidityRefusal | null {
     if (!identityIsLive(call)) {
       return {
         code: "plan-invalidated",
-        reason: "session or configuration was invalidated after approval",
+        reason: "session or configuration was invalidated during execution",
       };
     }
-    const facts = stableFacts(call.sessionId, () => livePolicyRevision(call));
-    if (facts === null) {
+    const configRevision = stableConfigRevision(call.sessionId);
+    if (configRevision === null) {
       return {
         code: "plan-invalidated",
-        reason:
-          "the current policy and configuration revisions could not be read as one stable snapshot",
+        reason: "the current configuration revision could not be read consistently",
       };
     }
-    if (facts.policyRevision !== call.policyRevision) {
+    if (configRevision !== call.configRevision) {
       return {
         code: "plan-invalidated",
-        reason: "policy revision changed after approval",
-      };
-    }
-    if (facts.configRevision !== call.configRevision) {
-      return {
-        code: "plan-invalidated",
-        reason: "configuration changed after approval",
+        reason: "configuration changed during execution",
       };
     }
     if (!identityIsLive(call)) {
@@ -864,7 +763,7 @@ export function createPiExecutionAdapter(
     return null;
   }
 
-  function assertCallLive(call: CapturedExecution): void {
+  function assertCallLive(call: ExecutionCall): void {
     const refusal = callRefusal(call);
     if (refusal) {
       throw operationError(refusal.code, refusal.reason);
@@ -897,62 +796,8 @@ export function createPiExecutionAdapter(
     return true;
   }
 
-  function clearCaptured(matches: (key: string) => boolean): void {
-    for (const [key, entry] of [...captured]) {
-      if (!matches(key)) continue;
-      captured.delete(key);
-      releaseLease(entry.lease);
-    }
-  }
   function captureKey(sessionId: string, toolCallId: string): string {
     return correlationKey(sessionId, toolCallId);
-  }
-
-  /** Drops a capture and hands back the session claim it was holding. */
-  function releaseCaptured(key: string): void {
-    const existing = captured.get(key);
-    if (!existing) return;
-    captured.delete(key);
-    releaseLease(existing.lease);
-  }
-
-  function remember(
-    invocation: ToolInvocationFacts,
-    revision: string,
-    identity: CallIdentity,
-    ctx: ExtensionToolContext,
-  ): void {
-    const key = captureKey(identity.sessionId, invocation.action.toolCallId);
-    releaseCaptured(key);
-    captured.set(key, {
-      ...identity,
-      invocation,
-      policyRevision: revision,
-      deadlineAt: now() + deadlineMs,
-      ctx,
-    });
-    // The claim taken for the verification now belongs to this capture.
-    while (captured.size > MAX_CAPTURED_EXECUTIONS) {
-      const oldest = captured.keys().next().value;
-      if (typeof oldest !== "string" || oldest === key) break;
-      releaseCaptured(oldest);
-    }
-  }
-
-  function take(
-    sessionId: string,
-    toolCallId: string,
-  ): CapturedExecution | undefined {
-    const key = captureKey(sessionId, toolCallId);
-    const entry = captured.get(key);
-    if (!entry) return undefined;
-    captured.delete(key);
-    if (!identityIsLive(entry) || entry.deadlineAt <= now()) {
-      releaseLease(entry.lease);
-      return undefined;
-    }
-    // The capture's claim transfers to the active-call registration below.
-    return entry;
   }
 
   async function runOperation(
@@ -961,12 +806,12 @@ export function createPiExecutionAdapter(
     runOptions: OperationRunOptions,
   ): Promise<ExecutionOutcome> {
     if (runOptions.cwd !== undefined) {
-      const approvedCwd = normalizeHostPath(call.invocation.action.cwd);
+      const executionCwd = normalizeHostPath(call.cwd);
       const requestedCwd = normalizeHostPath(runOptions.cwd);
-      if (!approvedCwd || !requestedCwd || !isSamePath(approvedCwd, requestedCwd)) {
+      if (!executionCwd || !requestedCwd || !isSamePath(executionCwd, requestedCwd)) {
         throw operationError(
           "invalid-plan",
-          "tool cwd changed after approval",
+          "tool cwd differs from the current Pi execution context",
         );
       }
     }
@@ -974,14 +819,9 @@ export function createPiExecutionAdapter(
       throw operationError("aborted", "request was aborted");
     }
     assertCallLive(call);
-    const mismatch = operationMatchesApprovedAction(call.invocation, operation);
-    if (mismatch) {
-      throw operationError(
-        "action-changed-before-execution",
-        mismatch,
-      );
-    }
-    const preparedOperation = prepareExecutionOperation(operation, call.invocation, resolvePath, options.plan.shell);
+    const mismatch = operationMatchesCurrentCall(call, operation);
+    if (mismatch) throw operationError("invalid-plan", mismatch);
+    const preparedOperation = prepareExecutionOperation(operation, call, resolvePath, options.plan.shell);
     if (!preparedOperation.ok) throw operationError("unsupported-operation", preparedOperation.reason);
     const startOperation = preparedOperation.operation;
     const current = now();
@@ -997,9 +837,17 @@ export function createPiExecutionAdapter(
         "plan deadline has passed",
       );
     }
-    const environment =
-      options.plan.environment ??
-      selectExecutionEnvironment(call.invocation.action.environment, allowlist);
+    let environment: Readonly<Record<string, string>>;
+    try {
+      environment = options.plan.environment ?? selectExecutionEnvironment(
+        options.plan.readEnvironment?.(call.ctx) ?? Object.fromEntries(
+          Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+        ),
+        allowlist,
+      );
+    } catch {
+      throw operationError("environment-not-allowed", "execution environment is unavailable");
+    }
     const environmentCheck = filterExecutionEnvironment(environment, allowlist);
     if (!environmentCheck.ok) {
       throw operationError(
@@ -1009,7 +857,7 @@ export function createPiExecutionAdapter(
     }
     const runtimeFailure = options.plan.validateRuntime?.();
     if (runtimeFailure) throw operationError("sandbox-unavailable", runtimeFailure);
-    const oneCallDefault = options.plan.oneCallDefault?.(call.invocation);
+    const oneCallDefault = options.plan.oneCallDefault?.();
     const baseline = oneCallDefault ?? options.plan.baseline;
     if (startOperation.kind === "builtin-tool" && startOperation.name === "write") {
       const path = String(startOperation.arguments.path);
@@ -1040,10 +888,9 @@ export function createPiExecutionAdapter(
     if (!operationPermissions.ok) {
       throw operationError(operationPermissions.code, operationPermissions.reason);
     }
-    const cwd = resolveExecutionPath(call.invocation.action.cwd, call.invocation.action.cwd, resolvePath);
-    if (!cwd) throw operationError("invalid-plan", "approved cwd cannot be resolved");
+    const cwd = resolveExecutionPath(call.cwd, call.cwd, resolvePath);
+    if (!cwd) throw operationError("invalid-plan", "current cwd cannot be resolved");
     const compiled = compileExecutionPlan({
-      invocation: call.invocation,
       baseline,
       runtimeFilesystem,
       ...(options.plan.networkCeiling === undefined ? {} : { networkCeiling: options.plan.networkCeiling }),
@@ -1069,13 +916,13 @@ export function createPiExecutionAdapter(
     const executeInput = {
       request: {
         plan: compiled.plan,
-        requestId: call.invocation.action.requestId,
-        toolCallId: call.invocation.action.toolCallId,
-        actionDigest: call.invocation.digest,
-        sessionId: call.invocation.requester.sessionId,
-        toolName: call.invocation.action.tool.name,
+        requestId: call.requestId,
+        toolCallId: call.toolCallId,
+        actionDigest: call.actionDigest,
+        sessionId: call.sessionId,
+        toolName: call.toolName,
         mode: oneCallDefault === undefined ? modeWithSandbox : "default",
-        policyRevision: call.policyRevision,
+        policyRevision: call.configRevision,
         configRevision: call.configRevision,
         backendId: options.plan.backendId,
         start: {
@@ -1111,7 +958,7 @@ export function createPiExecutionAdapter(
     original: ToolDefinition<TParams, TDetails, TState>,
   ): ToolDefinition<TParams, TDetails, TState> {
     const execute = original.execute;
-    const wrapper: ToolDefinition<TParams, TDetails, TState> = {
+    return {
       ...original,
       execute: async (toolCallId, params, signal, onUpdate, ctx) => {
         const sessionId = sessionIdOf(ctx);
@@ -1121,21 +968,39 @@ export function createPiExecutionAdapter(
             "requester session is unavailable",
           );
         }
-        const entry = take(sessionId, toolCallId);
-        if (!entry) {
-          throw operationError(
-            "approved-action-unavailable",
-            "no captured approval matches this tool call",
-          );
+        const identity = captureIdentity(sessionId);
+        if (!identity) throw operationError("plan-invalidated", "the execution session is unavailable");
+        let args: JsonObject;
+        try {
+          const captured = freezeJson(params);
+          if (typeof captured !== "object" || captured === null || Array.isArray(captured)) {
+            throw new TypeError("tool parameters must be a JSON object");
+          }
+          args = captured as JsonObject;
+        } catch {
+          releaseLease(identity.lease);
+          throw operationError("invalid-plan", "tool parameters are not valid JSON data");
         }
         if (signal?.aborted) {
-          releaseLease(entry.lease);
+          releaseLease(identity.lease);
           throw operationError("aborted", "request was aborted");
         }
+        const requestId = `${sessionId}:${toolCallId}`;
+        const call: ExecutionCall = {
+          ...identity,
+          requestId,
+          toolCallId,
+          toolName: original.name,
+          arguments: args,
+          cwd: ctx.cwd,
+          actionDigest: jsonDigest({ sessionId, toolCallId, toolName: original.name, arguments: args }),
+          deadlineAt: now() + deadlineMs,
+          ctx,
+        };
         try {
-          assertCallLive(entry);
+          assertCallLive(call);
         } catch (error) {
-          releaseLease(entry.lease);
+          releaseLease(identity.lease);
           throw error;
         }
         // The call owns a cancellation source of its own: an invalidation can
@@ -1146,12 +1011,12 @@ export function createPiExecutionAdapter(
         const key = captureKey(sessionId, toolCallId);
         const owner: ActiveCallEntry = {
           sessionId,
-          lease: entry.lease,
+          lease: identity.lease,
           controller: callController,
         };
         if (!registerActiveCall(key, owner)) {
           if (signal) signal.removeEventListener("abort", forwardAbort);
-          releaseLease(entry.lease);
+          releaseLease(identity.lease);
           throw operationError(
             "sandbox-queue-full",
             activeCalls.has(key)
@@ -1161,8 +1026,8 @@ export function createPiExecutionAdapter(
         }
         try {
           return await callStorage.run(
-            { ...entry, signal: callController.signal },
-            () => execute.call(original, toolCallId, params, signal, onUpdate, ctx),
+            { ...call, signal: callController.signal },
+            () => execute.call(original, toolCallId, args as never, signal, onUpdate, ctx),
           );
         } finally {
           if (signal) signal.removeEventListener("abort", forwardAbort);
@@ -1173,51 +1038,6 @@ export function createPiExecutionAdapter(
         }
       },
     };
-    const bound = bindOwnedToolExecution(wrapper, {
-      owner: options.owner,
-      bindingId: options.bindingId,
-      failureDetails: options.failureDetails as TDetails,
-      bindings: options.bindings,
-      getAllTools: () => options.host.getAllTools(),
-      readRequester: (ctx) => options.host.readRequester(ctx),
-      readEnvironment: (ctx) => options.host.readEnvironment(ctx),
-      verifyScope: async (invocation, ctx, approvedRevision) => {
-        // Capture the identity before the first await. Reading the live config
-        // or session state afterwards would adopt whatever an invalidation had
-        // already replaced.
-        const identity = captureIdentity(invocation.requester.sessionId);
-        if (!identity) return { allowed: false as const };
-        let claimed = false;
-        try {
-          const result = await options.host.verifyScope(
-            invocation,
-            ctx,
-            approvedRevision,
-          );
-          if (!identityIsLive(identity)) {
-            // A session or configuration invalidation raced this verification.
-            // It must not recreate the capture it just dropped.
-            return { allowed: false as const };
-          }
-          if (
-            result &&
-            result.allowed === true &&
-            typeof result.revision === "string" &&
-            result.revision.trim()
-          ) {
-            remember(invocation, result.revision, identity, ctx);
-            // The capture now holds the claim this verification took.
-            claimed = true;
-          }
-          return result;
-        } finally {
-          if (!claimed) releaseLease(identity.lease);
-        }
-      },
-      readCurrentScopeRevision: (ctx) =>
-        options.host.readCurrentScopeRevision(ctx),
-    });
-    return bound;
   }
 
   const factories: Record<ControlledToolName, () => AnyToolDefinition> = {
@@ -1236,12 +1056,12 @@ export function createPiExecutionAdapter(
     return controlledDefinition({ ...original, execute: async (id, args, signal, onUpdate, ctx) => {
       const run = async () => {
         const call = callStorage.getStore();
-        if (!call) throw operationError("approved-action-unavailable", "builtin ran outside a bound call");
+        if (!call) throw operationError("invalid-plan", "builtin ran outside a controlled Pi call");
         const receiver = createWorkerResultReceiver("builtin", onUpdate, options.renderReason);
         const context = freezeJson({
           sessionId: ctx.sessionManager.getSessionId(),
           ...(options.plan.backendId === "windows-mxc" && (name === "write" || name === "edit")
-            ? { mutationQueuePath: selectedFilePath(call.invocation) ?? builtinToolPath(name, (args as { path: string }).path, ctx.cwd) } : {}),
+            ? { mutationQueuePath: builtinToolPath(name, (args as { path: string }).path, ctx.cwd) } : {}),
           ...(ctx.sessionManager.getSessionFile() === undefined ? {} : { sessionFile: ctx.sessionManager.getSessionFile() }),
           ...(ctx.model === undefined ? {} : { model: { id: ctx.model.id, provider: ctx.model.provider, input: ctx.model.input,
             ...(ctx.model.inputLimits === undefined ? {} : { inputLimits: ctx.model.inputLimits }) } }),
@@ -1264,9 +1084,7 @@ export function createPiExecutionAdapter(
         return result;
       };
       if (name === "write" || name === "edit") {
-        const invocation = callStorage.getStore()?.invocation;
-        const path = (invocation === undefined ? undefined : selectedFilePath(invocation)) ??
-          resolveHostPathIdentity(builtinToolPath(name, (args as { path: string }).path, ctx.cwd));
+        const path = resolveHostPathIdentity(builtinToolPath(name, (args as { path: string }).path, ctx.cwd));
         if (!path) throw operationError("invalid-plan", "mutation target cannot be resolved");
         return withFileMutationQueue(process.platform === "win32" ? path.toLowerCase() : path, run);
       }
@@ -1290,7 +1108,7 @@ export function createPiExecutionAdapter(
         ctx: ExtensionToolContext,
       ) => {
         const call = callStorage.getStore();
-        if (!call) throw operationError("approved-action-unavailable", "sandbox tool ran outside a bound call");
+        if (!call) throw operationError("invalid-plan", "sandbox tool ran outside a controlled Pi call");
         const receiver = createWorkerResultReceiver("sandbox-tool", onUpdate, options.renderReason);
         const outcome = await runOperation(call, {
           kind: "sandbox-tool",
@@ -1330,13 +1148,10 @@ export function createPiExecutionAdapter(
     mode,
     async clearSession(sessionId) {
       // Invalidate synchronously before any await: a continuation that is
-      // already running must see its own lease dead, and a later approval that
+      // already running must see its own lease dead, and a later execution that
       // reuses this session id is handed a different object.
       invalidateLease(sessionId);
-      const prefix = correlationKey(sessionId, "");
-      clearCaptured((key) => key.startsWith(prefix));
       invalidateActiveCalls("session-disposed", (activeSession) => activeSession === sessionId);
-      options.bindings.clearSession(sessionId);
       await options.controller.cancelSession(sessionId, "session disposed");
     },
     async updateConfiguration() {
@@ -1344,13 +1159,11 @@ export function createPiExecutionAdapter(
       // all leases at once. Leases that nobody references any more are already
       // absent from the index.
       adapterGeneration += 1;
-      clearCaptured(() => true);
       invalidateActiveCalls("plan-invalidated", () => true);
       await options.controller.updateConfiguration();
     },
     async dispose() {
       disposed = true;
-      clearCaptured(() => true);
       invalidateActiveCalls("session-disposed", () => true);
       for (const sessionId of [...sessionLeases.keys()]) invalidateLease(sessionId);
       sessionLeases.clear();
@@ -1359,7 +1172,6 @@ export function createPiExecutionAdapter(
     outstandingWork() {
       return {
         leasedSessions: sessionLeases.size,
-        capturedExecutions: captured.size,
         activeCalls: activeCalls.size,
       };
     },

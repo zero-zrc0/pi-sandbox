@@ -10,7 +10,7 @@ import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
 import { windowsRuntimeFilesystem } from "#sandbox/runtime-filesystem";
 import type { SandboxExecutionRequest } from "#sandbox/types";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import { compileTestRequest, makeInvocation, runtimeEnvironment, waitFor } from "../../fixtures/harness";
+import { compileTestRequest, makeExecutionCall, runtimeEnvironment, waitFor } from "../../fixtures/harness";
 import { installWindowsTestRuntime } from "../../fixtures/runtime";
 import {
   COUNTER_MODULE,
@@ -276,7 +276,7 @@ describe.skipIf(process.platform !== "win32" || !existsSync(executable))("Window
     readonly arguments?: Record<string, string>;
     readonly deadlineMs: number;
   }): SandboxExecutionRequest {
-    const invocation = makeInvocation({
+    const invocation = makeExecutionCall({
       cwd: options.layout.workspace,
       toolName: TOOL_NAME,
       args: options.arguments ?? {},
@@ -288,7 +288,7 @@ describe.skipIf(process.platform !== "win32" || !existsSync(executable))("Window
     const runtime = windowsRuntimeFilesystem({ cwd: options.layout.workspace, installRoot: packageRoot,
       agentDirectory: options.layout.root, operation, environment: toolEnvironment() });
     return compileTestRequest({
-      invocation,
+      call: invocation,
       operation,
       runtimeFilesystem: runtime.grants,
       protectedPaths: runtime.protectedPaths,

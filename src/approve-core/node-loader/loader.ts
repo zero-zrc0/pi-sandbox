@@ -1,31 +1,18 @@
-/**
- * Same-process node loader.
- *
- * It loads only the node paths explicitly declared in the effective config,
- * resolves relative paths against the directory of the declaring config file,
- * checks the module/node API version, id and evaluate entry, and warns-and-skips
- * invalid declarations. It never scans a fixed nodes directory, never fetches
- * remotely and never installs anything. Node code runs in the same process:
- * this is not an isolation boundary.
- */
-import { isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readFile } from "node:fs/promises";
+import { extname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createJiti } from "jiti";
+import { parse } from "acorn";
 import type { EffectiveNode } from "#approve-core/contracts";
-import type { ChainNode, NodeBinding } from "#approve-core/runtime";
-import type {
-  ApprovalNodeConfigView,
-  ApprovalNodeContext,
-  ApprovalNodeModule,
-  ApprovalPermissionQuery,
-} from "../../sdk";
+import type { NodeBinding } from "#approve-core/runtime";
+import { APPROVAL_NODE_BRAND, ApprovalNode, isApprovalNode } from "#approve-core/approval-node";
+import type { ApprovalNodeConfigView, ApprovalNodeContext, ApprovalPermissionQuery } from "../../sdk";
 import { freezeJson, type JsonObject } from "../../json";
 
 export type NodeLoadWarningCode =
   | "module-load-failed"
-  | "module-api-version"
   | "module-shape"
   | "node-factory-failed"
-  | "node-api-version"
   | "node-id-mismatch"
   | "node-shape"
   | "invalid-options"
@@ -39,17 +26,21 @@ export interface NodeLoadWarning {
   readonly message: string;
 }
 
+export class ApprovalNodeLoadError extends Error {
+  constructor(readonly warning: NodeLoadWarning) {
+    super(warning.message);
+    this.name = "ApprovalNodeLoadError";
+  }
+}
+
 export interface LoadedApprovalNode {
   readonly id: string;
   readonly source: "global" | "project";
   readonly priority: number;
-  /** The declared path exactly as written in the config file. */
   readonly path: string;
-  /** The resolved file path handed to the module importer. */
   readonly resolvedPath: string;
   readonly options: JsonObject;
-  readonly node: ChainNode;
-  readonly module: ApprovalNodeModule;
+  readonly node: ApprovalNode;
 }
 
 export interface LoadApprovalNodesInput {
@@ -72,184 +63,160 @@ export interface LoadApprovalNodesResult {
   readonly configDigest: string;
 }
 
-/**
- * Conservative query used when the host does not inject the existing
- * permission service. It never grants; nodes that need real facts are handed
- * the host query by the host.
- */
 const UNAVAILABLE_PERMISSION_QUERY: ApprovalPermissionQuery = Object.freeze({
   checkPermission: () => Object.freeze({ state: "ask" as const, origin: "unavailable" }),
   getToolPermission: () => "ask" as const,
 });
-
-function defaultImportModule(url: string): Promise<unknown> {
-  return import(url);
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function freezeOptions(value: unknown): JsonObject | undefined {
-  if (value === undefined) return freezeJson({}) as JsonObject;
   try {
-    const frozen = freezeJson(value);
-    return isRecord(frozen) ? (frozen as JsonObject) : undefined;
+    const frozen = freezeJson(value ?? {});
+    return isRecord(frozen) ? frozen as JsonObject : undefined;
   } catch {
     return undefined;
   }
 }
 
-function unwrapModule(namespace: unknown): unknown {
-  if (isRecord(namespace) && "default" in namespace) {
-    const candidate = namespace.default;
-    if (isRecord(candidate)) return candidate;
+function markStaticImports(code: string): string {
+  const pending: unknown[] = [parse(code, { ecmaVersion: "latest", sourceType: "script", allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true })];
+  const offsets: number[] = [];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (Array.isArray(value)) {
+      pending.push(...value);
+    } else if (isRecord(value)) {
+      if (value.type === "AwaitExpression" && isRecord(value.argument) && value.argument.type === "CallExpression" &&
+          isRecord(value.argument.callee) && value.argument.callee.name === "jitiImport" &&
+          typeof value.argument.callee.start === "number") offsets.push(value.argument.callee.start);
+      pending.push(...Object.values(value));
+    }
   }
-  return namespace;
+  for (const offset of offsets.sort((a, b) => b - a)) {
+    code = `${code.slice(0, offset)}__piApprovalStaticImport${code.slice(offset + "jitiImport".length)}`;
+  }
+  return code;
 }
 
-export async function loadApprovalNodes(
-  input: LoadApprovalNodesInput,
-): Promise<LoadApprovalNodesResult> {
-  const warnings: NodeLoadWarning[] = [];
+export async function loadApprovalNodes(input: LoadApprovalNodesInput): Promise<LoadApprovalNodesResult> {
   const nodes: LoadedApprovalNode[] = [];
+  const warnings: NodeLoadWarning[] = [];
   const skippedDisabledIds: string[] = [];
   const declaredIds = new Set<string>();
-  const importModule = input.importModule ?? defaultImportModule;
+  const importModule = input.importModule ?? (async (url: string): Promise<unknown> => {
+    const filename = fileURLToPath(url);
+    const source = await readFile(filename, "utf8");
+    const jiti = createJiti(import.meta.url, { moduleCache: false, fsCache: false, tryNative: false });
+    const transform = jiti.options.transform!;
+    const helper = fileURLToPath(new URL("./fresh-import.cjs", import.meta.url));
+    jiti.options.transform = (options) => {
+      const result = transform(options);
+      // Local JavaScript dependencies must use the current publication's module graph.
+      const setup = `let __piApprovalStaticImport; ({ require, jitiImport, jitiStaticImport: __piApprovalStaticImport } = require(${JSON.stringify(helper)})(module, require, jitiImport));`;
+      const marked = markStaticImports(result.code);
+      const shebang = /^#![^\n]*(?:\n|$)/.exec(marked)?.[0] ?? "";
+      const code = marked.slice(shebang.length);
+      const strict = /^\s*(["'])use strict\1\s*;/.exec(code)?.[0] ?? "";
+      return { ...result, code: shebang + strict + setup + code.slice(strict.length) };
+    };
+    return jiti.evalModule(source, { id: filename, filename, ext: extname(filename), async: true, forceTranspile: true });
+  });
   const permissions = input.permissions ?? UNAVAILABLE_PERMISSION_QUERY;
-  const effectiveNodes = Array.isArray(input.effectiveNodes) ? input.effectiveNodes : [];
-
-  const report = (warning: NodeLoadWarning): void => {
-    warnings.push(warning);
-    input.warn?.(warning);
-  };
-  const skip = (
-    node: EffectiveNode,
-    code: NodeLoadWarningCode,
-    resolvedPath: string | undefined,
-    detail: string,
-  ): void => {
-    report({
+  let loading: { readonly declaration: EffectiveNode; readonly resolvedPath?: string } | undefined;
+  const fail = (node: EffectiveNode, code: NodeLoadWarningCode, path: string | undefined, detail: string): never => {
+    const warning: NodeLoadWarning = Object.freeze({
       code,
       id: node.id,
       ...(node.path === undefined ? {} : { path: node.path }),
-      message: `${code}: node '${node.id}' was skipped (${detail})${resolvedPath === undefined ? "" : ` [${resolvedPath}]`}`,
+      message: `${code}: node '${node.id}' failed (${detail})${path === undefined ? "" : ` [${path}]`}`,
     });
+    warnings.push(warning);
+    try { input.warn?.(warning); } catch { /* Reporting must not hide the load error. */ }
+    throw new ApprovalNodeLoadError(warning);
   };
 
-  for (const node of effectiveNodes) {
-    if (node.position !== "user") continue;
-    if (node.enabled === false) {
-      skippedDisabledIds.push(node.id);
-      continue;
+  try {
+    for (const declaration of input.effectiveNodes) {
+      if (declaration.position !== "user") continue;
+      if (!declaration.enabled) {
+        skippedDisabledIds.push(declaration.id);
+        continue;
+      }
+      if (declaration.source !== "global" && declaration.source !== "project") {
+        fail(declaration, "node-shape", declaration.path, "a user node must have a configuration source");
+      }
+      if (declaration.source === "project" && !input.projectTrusted) continue;
+      loading = { declaration };
+      if (declaredIds.has(declaration.id)) fail(declaration, "duplicate-node-id", declaration.path, "duplicate node id");
+      declaredIds.add(declaration.id);
+      if (typeof declaration.path !== "string" || declaration.path.length === 0) {
+        fail(declaration, "node-shape", undefined, "a user node must declare a path");
+      }
+      const path = declaration.path!;
+      const baseDir = declaration.source === "global" ? input.globalConfigDir : input.projectConfigDir;
+      const resolvedPath = isAbsolute(path) ? path : resolve(baseDir, path);
+      loading = { declaration, resolvedPath };
+      const url = pathToFileURL(resolvedPath);
+      let namespace: unknown;
+      try {
+        namespace = await importModule(url.href);
+      } catch (error) {
+        fail(declaration, "module-load-failed", resolvedPath, error instanceof Error ? error.message : String(error));
+      }
+      const constructor = isRecord(namespace) ? namespace.default : undefined;
+      if (typeof constructor !== "function" || constructor === ApprovalNode ||
+          constructor.prototype?.[APPROVAL_NODE_BRAND] !== 1) {
+        fail(declaration, "module-shape", resolvedPath, "default export must extend ApprovalNode");
+      }
+      const options = freezeOptions(declaration.options);
+      if (options === undefined) fail(declaration, "invalid-options", resolvedPath, "node options are not a JSON object");
+      const context: ApprovalNodeContext = Object.freeze({
+        id: declaration.id, options: options!, config: input.nodeConfig, permissions,
+      });
+      let candidate: unknown;
+      try {
+        candidate = new (constructor as new (context: ApprovalNodeContext) => unknown)(context);
+      } catch (error) {
+        fail(declaration, "node-factory-failed", resolvedPath, error instanceof Error ? error.message : String(error));
+      }
+      let instance: ApprovalNode;
+      try {
+        if (!isApprovalNode(candidate) || typeof candidate.evaluate !== "function") {
+          fail(declaration, "node-shape", resolvedPath, "constructor did not produce an ApprovalNode");
+        }
+        instance = candidate as ApprovalNode;
+        if (instance.id !== declaration.id) {
+          fail(declaration, "node-id-mismatch", resolvedPath, `the node reports id '${String(instance.id)}'`);
+        }
+      } catch (error) {
+        try {
+          if (isRecord(candidate) && typeof candidate.dispose === "function") await candidate.dispose();
+        } catch { /* Preserve the validation failure. */ }
+        throw error;
+      }
+      nodes.push(Object.freeze({
+        id: declaration.id, source: declaration.source === "project" ? "project" : "global", priority: declaration.priority ?? 0,
+        path, resolvedPath, options: options!, node: instance,
+      }));
     }
-    if (node.source === "project" && !input.projectTrusted) continue;
-    if (declaredIds.has(node.id)) {
-      skip(node, "duplicate-node-id", undefined, "an earlier declaration with this id wins");
-      continue;
+  } catch (error) {
+    for (const loaded of nodes) {
+      try { await loaded.node.dispose?.(); } catch { /* Preserve the original load error. */ }
     }
-    declaredIds.add(node.id);
-    if (typeof node.path !== "string" || node.path.length === 0) {
-      skip(node, "node-shape", undefined, "a user node must declare a path");
-      continue;
+    if (!(error instanceof ApprovalNodeLoadError) && loading !== undefined) {
+      fail(loading.declaration, "node-shape", loading.resolvedPath, error instanceof Error ? error.message : String(error));
     }
-
-    const baseDir = node.source === "global" ? input.globalConfigDir : input.projectConfigDir;
-    const resolvedPath = isAbsolute(node.path) ? node.path : resolve(baseDir, node.path);
-    const url = pathToFileURL(resolvedPath).href;
-
-    let namespace: unknown;
-    try {
-      namespace = await importModule(url);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      skip(node, "module-load-failed", resolvedPath, detail);
-      continue;
-    }
-
-    const rawModule = unwrapModule(namespace);
-    if (!isRecord(rawModule)) {
-      skip(node, "module-shape", resolvedPath, "the module has no object export");
-      continue;
-    }
-    if (rawModule.apiVersion !== "1") {
-      skip(node, "module-api-version", resolvedPath, "expected apiVersion '1'");
-      continue;
-    }
-    const createNode = rawModule.createNode;
-    if (typeof createNode !== "function") {
-      skip(node, "module-shape", resolvedPath, "the module has no createNode function");
-      continue;
-    }
-
-    const options = freezeOptions(node.options);
-    if (options === undefined) {
-      skip(node, "invalid-options", resolvedPath, "node options are not a JSON object");
-      continue;
-    }
-    const context: ApprovalNodeContext = Object.freeze({
-      id: node.id,
-      options,
-      config: input.nodeConfig,
-      permissions,
-    });
-
-    let candidate: unknown;
-    try {
-      candidate = await (createNode as (this: unknown, value: ApprovalNodeContext) => unknown).call(
-        rawModule,
-        context,
-      );
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      skip(node, "node-factory-failed", resolvedPath, detail);
-      continue;
-    }
-    if (!isRecord(candidate)) {
-      skip(node, "node-shape", resolvedPath, "createNode did not return a node object");
-      continue;
-    }
-    if (candidate.apiVersion !== "1") {
-      skip(node, "node-api-version", resolvedPath, "the node must report apiVersion '1'");
-      continue;
-    }
-    if (typeof candidate.evaluate !== "function") {
-      skip(node, "node-shape", resolvedPath, "the node has no evaluate function");
-      continue;
-    }
-    if (candidate.id !== node.id) {
-      skip(node, "node-id-mismatch", resolvedPath, `the node reports id '${String(candidate.id)}'`);
-      continue;
-    }
-
-    const chainNode: ChainNode = Object.freeze({
-      apiVersion: "1" as const,
-      id: node.id,
-      evaluate: (candidate.evaluate as ChainNode["evaluate"]).bind(candidate),
-    });
-    nodes.push(Object.freeze({
-      id: node.id,
-      source: node.source,
-      priority: node.priority ?? 0,
-      path: node.path,
-      resolvedPath,
-      options,
-      node: chainNode,
-      module: rawModule as unknown as ApprovalNodeModule,
-    }));
+    throw error;
   }
 
   const bindings = Object.freeze(nodes.map((loaded): NodeBinding => Object.freeze({
-    node: loaded.node,
-    position: "user" as const,
-    priority: loaded.priority,
+    node: loaded.node, position: "user" as const, priority: loaded.priority,
   })));
-
   return Object.freeze({
-    nodes: Object.freeze(nodes),
-    bindings,
-    warnings: Object.freeze(warnings),
-    skippedDisabledIds: Object.freeze(skippedDisabledIds),
-    configDigest: input.configDigest,
+    nodes: Object.freeze(nodes), bindings, warnings: Object.freeze(warnings),
+    skippedDisabledIds: Object.freeze(skippedDisabledIds), configDigest: input.configDigest,
   });
 }

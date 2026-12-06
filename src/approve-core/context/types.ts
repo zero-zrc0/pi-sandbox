@@ -1,4 +1,4 @@
-import type { ToolElevationRequest } from "../../elevation";
+import type { ToolElevationRequest } from "../elevation";
 import type { Reason } from "../reasons";
 /**
  * Reviewer context domain vocabulary (specs/reviewer-context.md).

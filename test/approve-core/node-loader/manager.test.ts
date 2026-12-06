@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { createApprovalNodeHost } from "#approve-core/node-loader/manager";
 import type { EffectiveNode, EffectiveNodeConfiguration } from "#approve-core/contracts";
-import type { ApprovalNodeLoadPlan } from "../../../src/sdk";
+import { ApprovalNode, type ApprovalNodeLoadPlan } from "../../../src/sdk";
 
 const nodeConfig: EffectiveNodeConfiguration = {
   nodes: [],
@@ -31,19 +31,37 @@ function plan(): ApprovalNodeLoadPlan {
 }
 
 describe("createApprovalNodeHost", () => {
+  it("retires the current publication when the host releases its last reference", async () => {
+    let disposals = 0;
+    const host = createApprovalNodeHost({ importModule: async () => ({ default: class extends ApprovalNode {
+      evaluate() { return { decisions: [] }; }
+      dispose() { disposals += 1; }
+    } }) });
+    const permissions = {
+      checkPermission: () => ({ state: "ask" as const, origin: "unavailable" }),
+      getToolPermission: () => "ask" as const,
+    };
+    const first = await host.publish({ plan: plan(), permissions });
+    await host.release(first.generation);
+    expect(disposals).toBe(0);
+    await host.retire(first.generation);
+    expect(disposals).toBe(1);
+    expect(host.current()).toBeUndefined();
+    expect(host.isCurrent(first.generation)).toBe(false);
+    const next = await host.publish({ plan: plan(), permissions });
+    expect(next.generation).toBe(first.generation + 1);
+    await host.dispose();
+    expect(disposals).toBe(2);
+  });
+
   it("serializes publications and releases only retired or disposed generations", async () => {
     let disposals = 0;
     const host = createApprovalNodeHost({
       now: () => 100,
-      importModule: async () => ({
-        apiVersion: "1",
-        createNode: () => ({
-          apiVersion: "1",
-          id: "user/check",
-          evaluate: () => ({ decisions: [] }),
-        }),
-        dispose: () => { disposals += 1; },
-      }),
+      importModule: async () => ({ default: class extends ApprovalNode {
+        evaluate() { return { decisions: [] }; }
+        dispose() { disposals += 1; }
+      } }),
     });
     const permissions = {
       checkPermission: () => ({ state: "ask" as const, origin: "unavailable" }),
@@ -76,11 +94,10 @@ describe("createApprovalNodeHost", () => {
     const host = createApprovalNodeHost({
       importModule: async () => {
         const moduleId = ++loadedModules;
-        return {
-          apiVersion: "1",
-          createNode: () => ({ apiVersion: "1", id: "user/check", evaluate: () => ({ decisions: [] }) }),
-          dispose: () => { disposedModules.push(moduleId); },
-        };
+        return { default: class extends ApprovalNode {
+          evaluate() { return { decisions: [] }; }
+          dispose() { disposedModules.push(moduleId); }
+        } };
       },
     });
     const permissions = {

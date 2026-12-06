@@ -5,19 +5,19 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_CONTROLLED_TOOLS,
-  operationMatchesApprovedAction,
+  operationMatchesCurrentCall,
   prepareExecutionOperation,
   UNCONTROLLED_BUILTIN_TOOLS,
   validateOperationPermissions,
 } from "#sandbox/pi";
 import type { ExecutionOperation } from "#sandbox/types";
-import { makeInvocation } from "./fixtures/harness";
 import { resolveHostPathIdentity } from "#sandbox/path";
+import { freezeJson, type JsonObject } from "../../src/json";
 
 const CWD = process.platform === "win32" ? "C:\\work\\project" : "/work/project";
 
-function invocation(toolName: string, args: Record<string, unknown>) {
-  return makeInvocation({ cwd: CWD, toolName, args });
+function executionCall(toolName: string, args: Record<string, unknown>, cwd = CWD) {
+  return { toolName, arguments: freezeJson(args) as JsonObject, cwd };
 }
 
 describe("Pi SDK 1.0.0 tool inventory", () => {
@@ -30,16 +30,16 @@ describe("Pi SDK 1.0.0 tool inventory", () => {
   });
 });
 
-describe("operation binding to the approved action", () => {
-  it("binds relative builtin paths to the resolved approved file, including read fallbacks", () => {
+describe("operation matches the current Pi call", () => {
+  it("prepares relative builtin paths from the execute parameters", () => {
     const cwd = mkdtempSync(join(tmpdir(), "pi-sandbox-bound-target-"));
     const storedName = join(cwd, "cafe\u0301.txt");
     writeFileSync(storedName, "contents");
     try {
-      const facts = makeInvocation({ cwd, toolName: "read", args: { path: "@café.txt" } });
+      const call = executionCall("read", { path: "@café.txt" }, cwd);
       const operation: ExecutionOperation = { kind: "builtin-tool", name: "read", arguments: { path: "@café.txt" } };
-      expect(operationMatchesApprovedAction(facts, operation)).toBeNull();
-      const prepared = prepareExecutionOperation(operation, facts, resolveHostPathIdentity);
+      expect(operationMatchesCurrentCall(call, operation)).toBeNull();
+      const prepared = prepareExecutionOperation(operation, call, resolveHostPathIdentity);
       expect(prepared.ok).toBe(true);
       if (!prepared.ok || prepared.operation.kind !== "builtin-tool") return;
       expect(prepared.operation.arguments.path).toBe(resolveHostPathIdentity(storedName));
@@ -114,77 +114,77 @@ describe("operation binding to the approved action", () => {
     expect(denied).toMatchObject({ ok: false, code: "scope-expansion" });
   });
 
-  it("accepts only the approved shell command", () => {
-    const facts = invocation("bash", { command: "echo ok" });
+  it("checks the shell operation against Pi's execute parameters", () => {
+    const call = executionCall("bash", { command: "echo ok" });
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "shell",
         command: "echo ok",
       }),
     ).toBeNull();
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "shell",
         command: "echo changed",
       }),
     ).toContain("command differs");
   });
 
-  it("binds write paths, directory creation and content", () => {
-    const facts = invocation("write", { path: "out.txt", content: "data" });
+  it("checks write paths, directory creation and content against Pi's parameters", () => {
+    const call = executionCall("write", { path: "out.txt", content: "data" });
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "write-file",
         path: join(CWD, "out.txt"),
         content: "data",
       }),
     ).toBeNull();
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "mkdir",
         path: CWD,
       }),
     ).toBeNull();
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "write-file",
         path: join(CWD, "out.txt"),
         content: "other",
       }),
     ).toContain("content differs");
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "write-file",
         path: join(CWD, "other.txt"),
         content: "data",
       }),
     ).toContain("path differs");
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "mkdir",
         path: join(CWD, "sub"),
       }),
     ).toContain("mkdir path differs");
   });
 
-  it("binds a parent directory check to the approved write file", () => {
-    const facts = invocation("write", { path: "out.txt", content: "data" });
+  it("limits a parent-directory check to Pi's current write file", () => {
+    const call = executionCall("write", { path: "out.txt", content: "data" });
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "access-dir",
         path: CWD,
         forFile: join(CWD, "out.txt"),
       }),
     ).toBeNull();
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "access-dir",
         path: dirname(CWD),
         forFile: join(dirname(CWD), "out.txt"),
       }),
     ).toContain("access-dir");
     expect(
-      operationMatchesApprovedAction(facts, {
+      operationMatchesCurrentCall(call, {
         kind: "access-dir",
         path: join(CWD, "sub"),
         forFile: join(CWD, "sub", "other.txt"),
@@ -192,34 +192,34 @@ describe("operation binding to the approved action", () => {
     ).toContain("access-dir");
   });
 
-  it("binds read and edit paths but not edit content", () => {
-    const read = invocation("read", { path: "notes.txt" });
+  it("checks read and edit operations against Pi's current file parameters", () => {
+    const read = executionCall("read", { path: "notes.txt" });
     expect(
-      operationMatchesApprovedAction(read, {
+      operationMatchesCurrentCall(read, {
         kind: "read-file",
         path: join(CWD, "notes.txt"),
       }),
     ).toBeNull();
     expect(
-      operationMatchesApprovedAction(read, {
+      operationMatchesCurrentCall(read, {
         kind: "write-file",
         path: join(CWD, "notes.txt"),
         content: "x",
       } satisfies ExecutionOperation),
     ).toContain("file read operation");
     expect(
-      operationMatchesApprovedAction(read, {
+      operationMatchesCurrentCall(read, {
         kind: "read-file",
         path: join(CWD, "other.txt"),
       }),
     ).toContain("path differs");
 
-    const edit = invocation("edit", {
+    const edit = executionCall("edit", {
       path: "notes.txt",
       edits: [{ oldText: "a", newText: "b" }],
     });
     expect(
-      operationMatchesApprovedAction(edit, {
+      operationMatchesCurrentCall(edit, {
         kind: "write-file",
         path: join(CWD, "notes.txt"),
         content: "b",

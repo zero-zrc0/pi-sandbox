@@ -1,0 +1,43 @@
+import { expect, it, vi } from "vitest";
+import { captureStep } from "#approve-core/contracts";
+import { reviewDigest } from "#approve-core/context/types";
+import { runStepChain } from "#approve-core/runtime";
+import { approvalText } from "../../src/host/approval-i18n";
+import { createHumanApprover, type HumanApprovalSelectorComponent } from "../../src/host/human-approval";
+
+it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends by %s", async (ending, t) => {
+  vi.useFakeTimers();
+  t.onTestFinished(() => { vi.useRealTimers(); });
+  let component: HumanApprovalSelectorComponent | undefined;
+  let started!: () => void;
+  const promptStarted = new Promise<void>((resolve) => { started = resolve; });
+  const ctx = {
+    cwd: process.cwd(), hasUI: true,
+    ui: { custom: (render: (
+      tui: { setClearOnShrink: (enabled: boolean) => void },
+      theme: { fg: (color: string, text: string) => string; bold: (text: string) => string },
+      keys: { matches: (input: string, action: string) => boolean },
+      done: (choice?: string) => void,
+    ) => HumanApprovalSelectorComponent) => new Promise<string | undefined>((resolve) => {
+      const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+      const keys = { matches: (input: string, action: string) => input === "escape" && action === "tui.select.cancel" };
+      component = render({ setClearOnShrink: () => {} }, theme, keys, resolve);
+      started();
+    }) },
+  };
+  const human = createHumanApprover({ ctx: ctx as never,
+    session: { id: "session", reviewPaths: new Map() } as never,
+    options: { promptTimeoutMs: 1_000 }, text: approvalText.en, audit: () => {},
+  });
+  const args = { command: "echo hello" };
+  const capture = captureStep({ stepKey: "human-prompt", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
+    directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }] });
+  if (!capture.ok) throw new Error("valid call was rejected");
+  const run = runStepChain({ capture: capture.capture, generation: 1, nodes: [], human,
+    units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
+  });
+  await promptStarted;
+  if (ending === "cancel") component!.handleInput("escape");
+  else await vi.advanceTimersByTimeAsync(1_000);
+  expect(await run).toMatchObject({ ok: true, status: "completed", results: [{ toolCallId: "call", decision: "deny" }] });
+});

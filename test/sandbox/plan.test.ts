@@ -15,13 +15,13 @@ import {
   POLICY_REVISION,
   compileTestPlan,
   compileTestRequest,
-  makeInvocation,
+  makeExecutionCall,
 } from "./fixtures/harness";
 
 const workspace = process.platform === "win32" ? "C:\\work\\project" : "/work/project";
 
-function invocation() {
-  return makeInvocation({
+function executionCall() {
+  return makeExecutionCall({
     cwd: workspace,
     toolName: "write",
     args: { path: "out.txt", content: "data" },
@@ -35,7 +35,6 @@ describe("execution plan compilation", () => {
     writeFileSync(systemBubblewrapPath, "runtime");
     try {
       const result = compileExecutionPlan({
-        invocation: makeInvocation({ cwd: root, toolName: "bash", args: { command: "true" } }),
         baseline: { filesystem: [{ path: root, access: "write", granularity: "directory" }], network: { kind: "none" } },
         protectedPaths: [systemBubblewrapPath],
       });
@@ -48,10 +47,7 @@ describe("execution plan compilation", () => {
   });
 
   it("does not let the baseline network destination cross the configured network ceiling", () => {
-    const facts = invocation();
     const input = {
-      invocation: facts,
-
       baseline: {
         filesystem: [{ path: workspace, access: "write" as const, granularity: "directory" as const }],
         network: {
@@ -66,23 +62,10 @@ describe("execution plan compilation", () => {
     const allowed = compileExecutionPlan({ ...input, networkCeiling: { kind: "destinations", destinations: [{ host: "api.example.com", port: 443 }] } });
     expect(allowed.ok && allowed.plan.network).toEqual({ kind: "destinations", destinations: [{ host: "api.example.com", port: 443, source: "baseline" }] });
   });
-  it("gives equal permissions the same digest across calls", () => {
-    const baseline = { filesystem: [{ path: workspace, access: "write" as const, granularity: "directory" as const }], network: { kind: "none" as const } };
-    const compile = (requestId: string, command: string) => compileExecutionPlan({
-      invocation: makeInvocation({ cwd: workspace, toolName: "bash", requestId, toolCallId: requestId, args: { command } }),
-      baseline,
-    });
-    const first = compile("first", "echo one");
-    const second = compile("second", "echo two");
-    expect(first.ok && second.ok).toBe(true);
-    if (!first.ok) throw new Error(first.reason);
-    if (!second.ok) throw new Error(second.reason);
-    expect(first.plan.digest).toBe(second.plan.digest);
-  });
   it("preserves action, revisions, granularity, source, cwd, environment and deadline", () => {
-    const facts = invocation();
+    const facts = executionCall();
     const request = compileTestRequest({
-      invocation: facts,
+      call: facts,
       operation: { kind: "write-file", path: join(workspace, "out.txt"), content: "data" },
       workspace,
       baselineFilesystem: [
@@ -99,10 +82,10 @@ describe("execution plan compilation", () => {
 
     const plan = request.plan;
     expect(plan.version).toBe(3);
-    expect(request.requestId).toBe(facts.action.requestId);
-    expect(request.toolCallId).toBe(facts.action.toolCallId);
-    expect(request.actionDigest).toBe(facts.digest);
-    expect(request.sessionId).toBe(facts.requester.sessionId);
+    expect(request.requestId).toBe(facts.requestId);
+    expect(request.toolCallId).toBe(facts.toolCallId);
+    expect(request.actionDigest).toBe(facts.actionDigest);
+    expect(request.sessionId).toBe(facts.sessionId);
     expect(request.toolName).toBe("write");
     expect(request.mode).toBe("default");
     expect(request.policyRevision).toBe(POLICY_REVISION);
@@ -132,7 +115,6 @@ describe("execution plan compilation", () => {
   it("adds sensitive path rules to the permission digest", () => {
     const secret = join(workspace, "secret");
     const input = {
-      invocation: invocation(),
       baseline: { filesystem: [
         { path: workspace, access: "read" as const, granularity: "directory" as const },
         { path: workspace, access: "write" as const, granularity: "directory" as const },
@@ -154,8 +136,6 @@ describe("execution plan compilation", () => {
   it("records runtime filesystem grants in the bound plan", () => {
     const runtimePath = join(workspace, "runtime");
     const result = compileExecutionPlan({
-      invocation: invocation(),
-
       baseline: { filesystem: [{ path: workspace, access: "write", granularity: "directory" }], network: { kind: "none" } },
       runtimeFilesystem: [{ path: runtimePath, access: "read", granularity: "directory" }],
 
@@ -164,8 +144,6 @@ describe("execution plan compilation", () => {
     if (!result.ok) throw new Error(result.reason);
     expect(result.plan.filesystem).toContainEqual({ path: runtimePath, access: "read", granularity: "directory", source: "runtime" });
     const withoutRuntime = compileExecutionPlan({
-      invocation: invocation(),
-
       baseline: { filesystem: [{ path: workspace, access: "write", granularity: "directory" }], network: { kind: "none" } },
 
     });
@@ -177,7 +155,7 @@ describe("execution plan compilation", () => {
   it("omits missing automatic control paths", () => {
     const target = join(workspace, ".git", "config");
     const plan = compileTestPlan({
-      invocation: invocation(),
+      call: executionCall(),
       operation: { kind: "write-file", path: join(workspace, "out.txt"), content: "x" },
       workspace,
     });
@@ -190,9 +168,9 @@ describe("execution plan compilation", () => {
     mkdirSync(git);
     try {
       const target = join(git, "config");
-      const facts = makeInvocation({ cwd: root, toolName: "write", args: { path: target, content: "x" } });
+      const facts = makeExecutionCall({ cwd: root, toolName: "write", args: { path: target, content: "x" } });
       const plan = compileTestPlan({
-        invocation: facts,
+        call: facts,
         operation: { kind: "write-file", path: target, content: "x" },
         workspace: root,
       });
@@ -204,9 +182,9 @@ describe("execution plan compilation", () => {
 
   it("records an exact read grant for a protected control read", () => {
     const target = join(workspace, ".aws", "credentials");
-    const facts = makeInvocation({ cwd: workspace, toolName: "read", args: { path: target } });
+    const facts = makeExecutionCall({ cwd: workspace, toolName: "read", args: { path: target } });
     const plan = compileTestPlan({
-      invocation: facts,
+      call: facts,
       operation: { kind: "read-file", path: target },
       workspace,
       baselineFilesystem: [
@@ -225,13 +203,7 @@ describe("execution plan compilation", () => {
   });
 
   it("rejects a directory write grant inside a protected control path", () => {
-    const facts = invocation();
     const result = compileExecutionPlan({
-      invocation: facts,
-
-
-
-
       baseline: {
         filesystem: [
           {
@@ -255,13 +227,13 @@ describe("execution plan compilation", () => {
 
   it("records the host-approved shell interpreter in a shell plan", () => {
     const command = "echo ok";
-    const facts = makeInvocation({
+    const facts = makeExecutionCall({
       cwd: workspace,
       toolName: "bash",
       args: { command },
     });
     const request = compileTestRequest({
-      invocation: facts,
+      call: facts,
       operation: { kind: "shell", command },
       workspace,
       shell: "C:\\Windows\\System32\\cmd.exe",
@@ -275,9 +247,9 @@ describe("execution plan compilation", () => {
 
 
   it("keeps baseline network destinations", () => {
-    const facts = invocation();
+    const facts = executionCall();
     const plan = compileTestPlan({
-      invocation: facts,
+      call: facts,
       operation: { kind: "shell", command: "echo ok" },
       workspace,
       network: {
@@ -292,7 +264,7 @@ describe("execution plan compilation", () => {
       ],
     });
     const all = compileTestPlan({
-      invocation: facts,
+      call: facts,
       operation: { kind: "shell", command: "echo ok" },
       workspace,
       network: { kind: "all" },
@@ -301,9 +273,8 @@ describe("execution plan compilation", () => {
   });
 
   it("normalizes baseline destinations without duplicating or widening", () => {
-    const facts = invocation();
     const base = {
-      invocation: facts,
+      call: executionCall(),
       operation: { kind: "shell" as const, command: "echo ok" },
       workspace,
     };
@@ -348,11 +319,8 @@ describe("execution plan compilation", () => {
   });
 
   it("refuses an invalid baseline destination", () => {
-    const facts = invocation();
     const base = {
-      invocation: facts,
-      operation: { kind: "shell" as const, command: "echo ok" },
-      workspace,
+      baseline: { filesystem: [{ path: workspace, access: "write" as const, granularity: "directory" as const }], network: { kind: "none" as const } },
     };
     expect(
       compileExecutionPlan({
@@ -401,17 +369,17 @@ describe("execution plan compilation", () => {
   });
 
   it("keeps call, mode, deadline and environment outside the permission digest", () => {
-    const facts = invocation();
-    const request = compileTestRequest({ invocation: facts, operation: { kind: "shell", command: "echo ok" }, workspace });
-    const changedStart = compileTestRequest({ invocation: facts, operation: { kind: "shell", command: "echo changed" },
+    const facts = executionCall();
+    const request = compileTestRequest({ call: facts, operation: { kind: "shell", command: "echo ok" }, workspace });
+    const changedStart = compileTestRequest({ call: facts, operation: { kind: "shell", command: "echo changed" },
       workspace, mode: "auto-review", environment: { PATH: "C:\\Windows\\System32" }, deadlineMs: 60_000 });
     expect(changedStart.plan.digest).toBe(request.plan.digest);
     expect(captureExecutionRequest({ ...request, start: { ...request.start, deadlineAt: Number.NaN } })).toBeNull();
   });
 
   it("freezes every nested object and array of a compiled plan", () => {
-    const facts = invocation();
-    const request = compileTestRequest({ invocation: facts, operation: { kind: "shell", command: "echo ok" }, workspace,
+    const facts = executionCall();
+    const request = compileTestRequest({ call: facts, operation: { kind: "shell", command: "echo ok" }, workspace,
       baselineFilesystem: [{ path: workspace, access: "write", granularity: "directory" }],
       network: { kind: "destinations", destinations: [{ host: "example.com", port: 443 }] } });
     const captured = captureExecutionRequest(request);

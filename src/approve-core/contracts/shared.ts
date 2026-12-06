@@ -85,6 +85,7 @@ export function summaryReason(unit: UnitState): CallReason {
   return freezeTree({
     unitId: unit.unitId,
     decision: unit.decision,
+    ...(unit.decision === "deny" ? { nodeId: unit.source } : {}),
     ...(unit.askFor === undefined ? {} : { askFor: unit.askFor }),
     ...(unit.reason === undefined ? {} : { reason: unit.reason }),
     ...(unit.review === undefined ? {} : {
@@ -99,4 +100,8 @@ export function summaryReason(unit: UnitState): CallReason {
 
 export function callDenied(call: CallState): boolean {
   return call.units.some((unit) => unit.decision === "deny" || unit.review?.decision === "deny");
+}
+
+export function isInitialUnit(unit: UnitState): boolean {
+  return unit.history.length === 1 && unit.history[0]?.nodeId === "structure-analysis";
 }

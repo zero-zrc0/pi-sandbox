@@ -10,7 +10,7 @@ import { acquireRuntimeUseLease, installRuntimeEntry } from "#sandbox/runtime-in
 import { SandboxRuntimeManager } from "#sandbox/runtime-manager";
 import { createLinuxDirectBackend } from "#sandbox/backend/linux/direct";
 import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import { compileTestRequest, makeInvocation, runtimeEnvironment } from "./fixtures/harness";
+import { compileTestRequest, makeExecutionCall, runtimeEnvironment } from "./fixtures/harness";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
 
 const temporaryDirectories: string[] = [];
@@ -187,10 +187,10 @@ it.skipIf(process.platform === "win32")("binds a staged bundled bubblewrap selec
   expect(probes).toBe(1);
   expect(stagedPath).not.toBe(ready.runtime.files.bubblewrap);
   const backend = createLinuxDirectBackend({ runtime: ready.runtime, installRoot: pluginRoot, hostCwd: workspace, hostEnvironment: {} });
-  const invocation = makeInvocation({ cwd: workspace, toolName: "bash", args: { command: "true" } });
+  const invocation = makeExecutionCall({ cwd: workspace, toolName: "bash", args: { command: "true" } });
   const operation = { kind: "shell" as const, command: "true", shell: "/bin/sh" };
   const filesystem = linuxRuntimeFilesystem({ installRoot: pluginRoot, operation });
-  const request = compileTestRequest({ invocation, operation, workspace, environment: runtimeEnvironment(),
+  const request = compileTestRequest({ call: invocation, operation, workspace, environment: runtimeEnvironment(),
     backendId: "linux-bwrap-landlock-seccomp", runtimeFilesystem: filesystem.grants, protectedPaths: filesystem.protectedPaths });
   const launch = await backend.prepare(request);
   if ("ok" in launch) throw new Error(launch.reason);

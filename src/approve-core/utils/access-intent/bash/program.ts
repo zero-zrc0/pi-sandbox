@@ -104,6 +104,13 @@ export interface BashProgramView {
 function freezePathFacts(facts: BashPathFacts): BashPathFacts {
   const seen = new Set<string>();
   const externalAccesses: ExternalAccess[] = [];
+  for (const access of [...facts.pathRuleCandidates, ...facts.externalAccesses]) {
+    Object.freeze(access.path.matchValues());
+    Object.freeze(access.path);
+    Object.freeze(access.effect);
+    Object.freeze(access);
+  }
+  for (const spelling of facts.absoluteSpellings ?? []) Object.freeze(spelling);
   for (const access of facts.externalAccesses) {
     const key = `${access.effect.effect}\0${access.path.value()}`;
     if (seen.has(key)) continue;

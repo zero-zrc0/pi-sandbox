@@ -1,13 +1,14 @@
 import {
-  applyNodeResult,
   mapCallReview,
   type CallState,
   type NodeResult,
   type Reason,
   type UnitReview,
 } from "#approve-core/contracts";
+import { applyBuiltinReviewerResult } from "#approve-core/contracts/apply";
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
 import type { ChainNode, NodeHost, StepContext } from "#approve-core/runtime";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { pendingCalls } from "#approve-core/nodes/pending-calls";
 import {
   decisionBudget,
@@ -355,10 +356,7 @@ export function createDecisionApproverNode(
     }
   }
 
-  return {
-    apiVersion: "1",
-    id: DECISION_APPROVER_NODE_ID,
-
+  return createBuiltinApprovalNode(DECISION_APPROVER_NODE_ID, {
     async evaluate(step: StepContext, _host: NodeHost): Promise<NodeResult> {
       const calls = pendingCalls(step.state);
       if (calls.length === 0) return { decisions: [] };
@@ -478,7 +476,7 @@ export function createDecisionApproverNode(
         }
 
         const result: NodeResult = { decisions: [], reviews };
-        const preflight = applyNodeResult(step.state, {
+        const preflight = applyBuiltinReviewerResult(step.state, {
           node,
           evaluatedRevision: step.state.revision,
           result,
@@ -523,5 +521,5 @@ export function createDecisionApproverNode(
       for (const controller of activeClassifications) controller.abort();
       activeClassifications.clear();
     },
-  };
+  });
 }

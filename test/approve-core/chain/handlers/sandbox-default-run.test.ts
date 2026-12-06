@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReasonCode } from "#approve-core/reasons";
-import type { ToolElevationRequest } from "../../../../src/elevation";
+import type { ToolElevationRequest } from "../../../../src/approve-core";
 import type {
   ApprovalContext,
   ChainCallFacts,

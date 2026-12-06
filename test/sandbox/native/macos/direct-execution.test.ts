@@ -10,7 +10,7 @@ import { createMacOSDirectBackend } from "#sandbox/backend/macos/direct";
 import { probeMacOSSeatbelt } from "#sandbox/backend/macos/index";
 import { probeSandboxRuntime } from "#sandbox/runtime-probe";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import { compileTestRequest as compileBaseTestPlan, makeInvocation } from "../../fixtures/harness";
+import { compileTestRequest as compileBaseTestPlan, makeExecutionCall } from "../../fixtures/harness";
 import { macOSRuntimeFilesystem } from "#sandbox/runtime-filesystem";
 import { collectSensitivePaths } from "#sandbox/sensitive-paths";
 import { resolveHostPathIdentity } from "#sandbox/path";
@@ -110,9 +110,9 @@ describe.skipIf(!nativeReady)("native macOS Seatbelt execution", () => {
       "if cat secret-dir/data >/dev/null 2>&1; then exit 12; fi; " +
       "if cat secret-file >/dev/null 2>&1; then exit 13; fi; " +
       "if stat secret-file >/dev/null 2>&1; then exit 14; fi";
-    const invocation = makeInvocation({ toolName: "bash", toolCallId: "macos-sensitive",
+    const invocation = makeExecutionCall({ toolName: "bash", toolCallId: "macos-sensitive",
       cwd: granted, args: { command } });
-    const plan = compileTestRequest({ invocation, operation: { kind: "shell", command, shell: "/bin/sh" },
+    const plan = compileTestRequest({ call: invocation, operation: { kind: "shell", command, shell: "/bin/sh" },
       workspace: granted, backendId: "macos-seatbelt", protectedPaths: [readonly],
       sensitivePaths: collectSensitivePaths({ agentDirectory: join(root!, "empty-agent"), cwd: granted,
         home: join(root!, "empty-home"), environment: {}, denyPaths: [secretDir, secretFile], platform: "linux" }),
@@ -133,10 +133,10 @@ describe.skipIf(!nativeReady)("native macOS Seatbelt execution", () => {
   it("writes a builtin-tool file inside the granted directory", async () => {
     const target = join(granted, "inside.txt");
     const argumentsValue = { path: target, content: "inside" };
-    const invocation = makeInvocation({ toolName: "write", toolCallId: "macos-write-inside",
+    const invocation = makeExecutionCall({ toolName: "write", toolCallId: "macos-write-inside",
       cwd: granted, args: argumentsValue });
     const plan = compileTestRequest({
-      invocation,
+      call: invocation,
       operation: { kind: "builtin-tool", name: "write", arguments: argumentsValue },
       workspace,
       baselineFilesystem: [
@@ -157,10 +157,10 @@ describe.skipIf(!nativeReady)("native macOS Seatbelt execution", () => {
   it("denies a write outside every grant without touching the host", async () => {
     const outside = join(root!, "outside.txt");
     const command = `printf denied > "${outside}"`;
-    const invocation = makeInvocation({ toolName: "bash", toolCallId: "macos-write-outside",
+    const invocation = makeExecutionCall({ toolName: "bash", toolCallId: "macos-write-outside",
       cwd: granted, args: { command } });
     const plan = compileTestRequest({
-      invocation,
+      call: invocation,
       operation: { kind: "shell", command, shell: "/bin/sh" },
       workspace,
       baselineFilesystem: [
@@ -190,10 +190,10 @@ describe.skipIf(!nativeReady)("native macOS Seatbelt execution", () => {
       "if head -c 16 /Library/Keychains/System.keychain >/dev/null 2>&1; then echo keychain-readable; else echo keychain-denied; fi",
       "head -1 /etc/passwd >/dev/null 2>&1 && echo passwd-readable",
     ].join("; ");
-    const invocation = makeInvocation({ toolName: "bash", toolCallId: "macos-credential-stores",
+    const invocation = makeExecutionCall({ toolName: "bash", toolCallId: "macos-credential-stores",
       cwd: granted, args: { command } });
     const plan = compileTestRequest({
-      invocation,
+      call: invocation,
       operation: { kind: "shell", command, shell: "/bin/sh" },
       workspace,
       baselineFilesystem: [

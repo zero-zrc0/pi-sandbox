@@ -19,7 +19,7 @@ const ARGUMENT_PREVIEW_CHARS = 2_000;
 /** Longest reason detail one line keeps. */
 const MAX_REASON_CHARS = 2_000;
 
-/** Per-call unit decisions kept only to name the deciding node on the deny line. */
+/** Denied units kept only to name the deciding node on the deny line. */
 const MAX_TRAILS = 512;
 const MAX_TRAIL_UNITS = 32;
 
@@ -67,7 +67,7 @@ interface UnitTrail {
 }
 
 interface CallTrail {
-  stepKey: string;
+  readonly stepKey: string;
   readonly units: UnitTrail[];
 }
 
@@ -78,6 +78,7 @@ function unitRecords(event: Extract<AuditEvent, { kind: "unit-change" }>): Recor
     sessionId: event.sessionId,
     generation: event.generation,
     stepKey: event.stepKey,
+    captureDigest: event.captureDigest,
     toolCallId: change.toolCallId,
     unitId: change.unitId,
     nodeId: change.nodeId,
@@ -93,6 +94,7 @@ function reviewRecords(event: Extract<AuditEvent, { kind: "review-change" }>): R
     sessionId: event.sessionId,
     generation: event.generation,
     stepKey: event.stepKey,
+    captureDigest: event.captureDigest,
     toolCallId: change.toolCallId,
     unitId: change.unitId,
     nodeId: change.nodeId,
@@ -138,7 +140,7 @@ function auditRecords(event: AuditEvent, trail: CallTrail | undefined): Record<s
   switch (event.kind) {
     case "chain-node":
       return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId,
-        generation: event.generation, stepKey: event.stepKey, nodeId: event.nodeId, outcome: event.outcome,
+        generation: event.generation, stepKey: event.stepKey, captureDigest: event.captureDigest, nodeId: event.nodeId, outcome: event.outcome,
         ...reasonFields(event.reason) }];
     case "step":
       return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId,
@@ -184,15 +186,19 @@ export function createReviewDebugAuditObserver(
   // Only the accepted unit decisions of a call still in flight; the deny line
   // consumes and drops the entry. A stale entry is bounded, never replayed.
   const trails = new Map<string, CallTrail>();
+  const keyFor = (sessionId: string, toolCallId: string): string => JSON.stringify([sessionId, toolCallId]);
 
   function remember(
+    sessionId: string,
     stepKey: string,
     change: { readonly toolCallId: string; readonly unitId: string; readonly nodeId: string;
       readonly decision: string; readonly reason?: string | Reason },
   ): void {
-    const trail = trails.get(change.toolCallId) ?? { stepKey, units: [] as UnitTrail[] };
-    trail.stepKey = stepKey;
-    if (trail.units.length < MAX_TRAIL_UNITS) {
+    const key = keyFor(sessionId, change.toolCallId);
+    const previous = trails.get(key);
+    const trail = previous?.stepKey === stepKey ? previous : { stepKey, units: [] as UnitTrail[] };
+    if (change.decision === "deny") {
+      if (trail.units.length === MAX_TRAIL_UNITS) trail.units.shift();
       trail.units.push({
         unitId: change.unitId,
         nodeId: change.nodeId,
@@ -200,7 +206,7 @@ export function createReviewDebugAuditObserver(
         ...(change.reason === undefined ? {} : { reason: change.reason }),
       });
     }
-    trails.set(change.toolCallId, trail);
+    trails.set(key, trail);
     while (trails.size > MAX_TRAILS) {
       const oldest = trails.keys().next();
       if (oldest.done === true) break;
@@ -213,14 +219,23 @@ export function createReviewDebugAuditObserver(
       if (!enabled(event.sessionId)) return;
       // Unit decisions and call reviews both name the node behind a later deny.
       if (event.kind === "unit-change" || event.kind === "review-change") {
-        for (const change of event.changes) remember(event.stepKey, change);
+        for (const change of event.changes) remember(event.sessionId, event.stepKey, change);
+      }
+      const key = event.kind === "deny" || event.kind === "step"
+        ? keyFor(event.sessionId, event.toolCallId)
+        : undefined;
+      if (event.kind === "step" && event.decision === "deny" && event.denials !== undefined) {
+        trails.set(key!, {
+          stepKey: event.stepKey,
+          units: event.denials.slice(-MAX_TRAIL_UNITS).map((unit) => ({ ...unit, decision: "deny" })),
+        });
       }
       const trail = event.kind === "deny" || event.kind === "step"
-        ? trails.get(event.toolCallId)
+        ? trails.get(key!)
         : undefined;
       for (const record of auditRecords(event, trail)) report(record);
-      if (event.kind === "deny") trails.delete(event.toolCallId);
-      else if (event.kind === "step" && event.decision !== "deny") trails.delete(event.toolCallId);
+      if (event.kind === "deny") trails.delete(key!);
+      else if (event.kind === "step" && event.decision !== "deny") trails.delete(key!);
     },
   };
 }

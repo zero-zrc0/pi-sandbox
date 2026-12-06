@@ -3,7 +3,7 @@
  *
  * One chain run per step, one join promise per direct call. The runner owns the
  * host-side lifecycle: begin validation, generation fencing, capacity, abort
- * linking, result publication into the per-call joins, settled retention,
+ * linking, result publication into the per-call joins,
  * invalidation, deferred-learning release and the audit envelope around the
  * injected chain runtime.
  *
@@ -14,17 +14,18 @@
  */
 import type {
   ChainAuditEntry,
-  ChainNodeStartEntry,
   ChainReviewChange,
   ChainRunStatus,
   ChainUnitChange,
   HumanApprover,
   NodeBinding,
-  NodeHost,
   RunStepChainInput,
   RunStepChainResult,
   SessionReviewPort,
+  StepAuditEvent,
 } from "#approve-core/runtime";
+export type { StepAuditEvent } from "#approve-core/runtime";
+import { StepDelivery } from "./step-delivery";
 import type {
   BashProgramFactsView,
   FinalCallResult,
@@ -40,26 +41,22 @@ import type {
   ReviewerSessionFacts,
 } from "#approve-core/context/types";
 
-/** Host boundaries the runner applies; any positive integer override replaces one entry. */
+/** Internal bounds for a session's running approval steps. */
 export interface StepRunnerLimits {
   readonly nodeTimeoutMs: number;
   readonly resultTtlMs: number;
   readonly stepDeadlineMs: number;
   readonly maxActiveSteps: number;
   readonly maxPendingCalls: number;
-  readonly maxSettledCalls: number;
-  readonly settledRetentionMs: number;
 }
 
-/** Default host boundaries; any positive integer override replaces one entry. */
+/** Internal host boundaries. */
 export const STEP_RUNNER_LIMITS: Readonly<StepRunnerLimits> = Object.freeze({
   nodeTimeoutMs: 30_000,
   resultTtlMs: 5 * 60_000,
   stepDeadlineMs: 5 * 60_000,
   maxActiveSteps: 64,
   maxPendingCalls: 512,
-  maxSettledCalls: 512,
-  settledRetentionMs: 60_000,
 });
 
 export type StepBlockedReason =
@@ -77,41 +74,13 @@ export type StepBlockedReason =
   | "approval-unavailable"
   | "no-result"
   | "capacity"
-  | "duplicate-step";
+  | "duplicate-step"
+  | "duplicate-call"
+  | "expired";
 
 export type StepOutcome =
   | { readonly decision: "allow" | "deny" | "escalate"; readonly result: FinalCallResult }
   | { readonly decision: "blocked"; readonly reason: StepBlockedReason };
-
-export type StepAuditEvent =
-  | {
-      readonly kind: "node";
-      readonly generation: number;
-      readonly stepKey: string;
-      readonly captureDigest: string;
-      readonly entry: ChainAuditEntry;
-    }
-  | {
-      readonly kind: "node-start";
-      readonly generation: number;
-      readonly stepKey: string;
-      readonly captureDigest: string;
-      readonly entry: ChainNodeStartEntry;
-    }
-  | {
-      readonly kind: "unit-change";
-      readonly generation: number;
-      readonly stepKey: string;
-      readonly captureDigest: string;
-      readonly changes: readonly ChainUnitChange[];
-    }
-  | {
-      readonly kind: "review-change";
-      readonly generation: number;
-      readonly stepKey: string;
-      readonly captureDigest: string;
-      readonly changes: readonly ChainReviewChange[];
-    };
 
 export interface StepBeginInput {
   readonly capture: StepCapture;
@@ -169,33 +138,21 @@ export interface StepRunnerOptions {
   readonly currentGeneration: () => number | undefined;
   readonly runChain: (input: RunStepChainInput) => Promise<RunStepChainResult>;
   readonly now?: () => number;
-  readonly limits?: Partial<typeof STEP_RUNNER_LIMITS>;
   readonly learning?: StepRunnerLearningPort;
   readonly onAudit?: (event: StepAuditEvent) => void;
 }
 
 export interface StepRunner {
   begin(input: StepBeginInput): StepBeginResult;
-  join(input: {
-    readonly toolCallId: string;
-    readonly captureDigest?: string;
-    readonly cwd?: string;
-    readonly signal?: AbortSignal;
-  }): Promise<StepOutcome>;
   /** Active steps only. */
   hasStep(stepKey: string): boolean;
-  /** Active pending calls and settled results within TTL. */
-  hasCall(toolCallId: string): boolean;
   invalidate(): void;
   dispose(): void;
   state(): {
     readonly activeSteps: number;
     readonly pendingCalls: number;
-    readonly settledCalls: number;
   };
 }
-
-type ResolvedLimits = typeof STEP_RUNNER_LIMITS;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -205,9 +162,6 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function positiveInteger(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
-}
 
 const REVIEWER_MODES: readonly ReviewerMode[] = [
   "read-only",
@@ -261,19 +215,6 @@ function isValidBeginInput(input: StepBeginInput): boolean {
   return true;
 }
 
-function resolveLimits(overrides: Partial<ResolvedLimits> | undefined): ResolvedLimits {
-  const source = isRecord(overrides) ? overrides : {};
-  return Object.freeze({
-    nodeTimeoutMs: positiveInteger(source.nodeTimeoutMs, STEP_RUNNER_LIMITS.nodeTimeoutMs),
-    resultTtlMs: positiveInteger(source.resultTtlMs, STEP_RUNNER_LIMITS.resultTtlMs),
-    stepDeadlineMs: positiveInteger(source.stepDeadlineMs, STEP_RUNNER_LIMITS.stepDeadlineMs),
-    maxActiveSteps: positiveInteger(source.maxActiveSteps, STEP_RUNNER_LIMITS.maxActiveSteps),
-    maxPendingCalls: positiveInteger(source.maxPendingCalls, STEP_RUNNER_LIMITS.maxPendingCalls),
-    maxSettledCalls: positiveInteger(source.maxSettledCalls, STEP_RUNNER_LIMITS.maxSettledCalls),
-    settledRetentionMs: positiveInteger(source.settledRetentionMs, STEP_RUNNER_LIMITS.settledRetentionMs),
-  });
-}
-
 function blocked(reason: StepBlockedReason): StepOutcome {
   return Object.freeze({ decision: "blocked" as const, reason });
 }
@@ -294,20 +235,17 @@ function sanitizeAuditText(reason: string): string {
     .replace(/^(structure:bash:\d+):[\s\S]*$/, `$1:${AUDIT_OMISSION}`);
 }
 
-function sanitizeAuditReason(reason: string | Reason): string | Reason {
+export function sanitizeAuditReason(reason: Reason): Reason;
+export function sanitizeAuditReason(reason: string | Reason): string | Reason;
+export function sanitizeAuditReason(reason: string | Reason): string | Reason {
   if (typeof reason === "string") return sanitizeAuditText(reason);
-  if (reason.detail === undefined) return reason;
-  return Object.freeze({ ...reason, detail: sanitizeAuditText(reason.detail) });
-}
-
-function sanitizeStructuredReason(reason: Reason): Reason {
   if (reason.detail === undefined) return reason;
   return Object.freeze({ ...reason, detail: sanitizeAuditText(reason.detail) });
 }
 
 function sanitizeNodeAudit(entry: ChainAuditEntry): ChainAuditEntry {
   if (entry.reason === undefined) return entry;
-  return Object.freeze({ ...entry, reason: sanitizeStructuredReason(entry.reason) });
+  return Object.freeze({ ...entry, reason: sanitizeAuditReason(entry.reason) });
 }
 
 function sanitizeUnitChanges(changes: readonly ChainUnitChange[]): readonly ChainUnitChange[] {
@@ -322,15 +260,8 @@ function sanitizeReviewChanges(changes: readonly ChainReviewChange[]): readonly 
   return Object.freeze(changes.map((change) =>
     Object.freeze({
       ...change,
-      ...(change.reason === undefined ? {} : { reason: sanitizeStructuredReason(change.reason) }),
+      ...(change.reason === undefined ? {} : { reason: sanitizeAuditReason(change.reason) }),
     })));
-}
-
-/** A pending join of one direct call. The promise is created once and shared. */
-interface PendingCall {
-  readonly toolCallId: string;
-  readonly promise: Promise<StepOutcome>;
-  resolve(outcome: StepOutcome): void;
 }
 
 interface StepRecord {
@@ -345,58 +276,25 @@ interface StepRecord {
   readonly controller: AbortController;
   readonly deadlineAt: number | null;
   readonly callOrder: readonly string[];
-  readonly pending: Map<string, PendingCall>;
-  /** Calls whose final result already reached their join while the run was live. */
-  readonly delivered: Set<string>;
+  readonly delivery: StepDelivery;
   readonly done: Promise<readonly StepOutcome[]>;
   readonly resolveDone: (outcomes: readonly StepOutcome[]) => void;
   readonly handle: StepHandle;
-  readonly onFinal?: (result: FinalCallResult, state: StepState) => void;
   readonly externalCleanups: (() => void)[];
   readonly detachAbort: () => void;
-  /** Why the step is being torn down; `undefined` until an abort is requested. */
-  abortReason: StepBlockedReason | undefined;
+  readonly lifetime: { abortReason: StepBlockedReason | undefined };
   ended: boolean;
-}
-
-interface SettledCall {
-  readonly outcome: StepOutcome;
-  readonly captureDigest: string;
-  readonly stepKey: string;
-  readonly cwd: string;
-  readonly settledAt: number;
-}
-
-/** Link a caller abort signal into a join without losing the shared promise. */
-function withJoinSignal(promise: Promise<StepOutcome>, signal: AbortSignal | undefined): Promise<StepOutcome> {
-  if (signal === undefined) return promise;
-  if (signal.aborted) return Promise.resolve(blocked("aborted"));
-  return new Promise<StepOutcome>((resolve) => {
-    let settled = false;
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      resolve(blocked("aborted"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    void promise.then((outcome) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", onAbort);
-      resolve(outcome);
-    });
-  });
 }
 
 export function createStepRunner(options: StepRunnerOptions): StepRunner {
   const now = typeof options.now === "function" ? options.now : () => Date.now();
-  const limits = resolveLimits(options.limits);
+  const limits = STEP_RUNNER_LIMITS;
   const learning = options.learning;
   const onAudit = typeof options.onAudit === "function" ? options.onAudit : undefined;
 
   const steps = new Map<string, StepRecord>();
-  const pendingIndex = new Map<string, { readonly step: StepRecord; readonly pending: PendingCall }>();
-  const settled = new Map<string, SettledCall>();
+  let pendingCalls = 0;
+  let epoch = 0;
   let disposed = false;
 
   function notifyAudit(event: StepAuditEvent): void {
@@ -421,29 +319,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     return typeof value === "number" && Number.isFinite(value) ? value : 0;
   }
 
-  /** True when a settled entry may no longer be served to a join. */
-  function settledExpired(entry: SettledCall, at: number): boolean {
-    if (at - entry.settledAt >= limits.settledRetentionMs) return true;
-    if (entry.outcome.decision === "blocked") return false;
-    return at >= entry.outcome.result.expiresAt;
-  }
-
-  function pruneSettled(): void {
-    const at = readNow();
-    for (const [callId, entry] of settled) {
-      if (settledExpired(entry, at)) settled.delete(callId);
-    }
-  }
-
-  /** Keep the settled table inside its capacity, dropping the oldest entries first. */
-  function enforceSettledCapacity(): void {
-    while (settled.size > limits.maxSettledCalls) {
-      const oldest = settled.keys().next();
-      if (oldest.done === true) return;
-      settled.delete(oldest.value);
-    }
-  }
-
   function createStepRecord(input: StepBeginInput): StepRecord {
     const capture = input.capture;
     const controller = new AbortController();
@@ -451,16 +326,25 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       ? readNow() + limits.stepDeadlineMs
       : input.deadlineAt;
 
-    const pending = new Map<string, PendingCall>();
-    const callOrder: string[] = [];
-    for (const call of capture.directCalls) {
-      let resolvePending!: (outcome: StepOutcome) => void;
-      const promise = new Promise<StepOutcome>((resolve) => {
-        resolvePending = resolve;
-      });
-      pending.set(call.toolCallId, { toolCallId: call.toolCallId, promise, resolve: resolvePending });
-      callOrder.push(call.toolCallId);
-    }
+    const callOrder = capture.directCalls.map((call) => call.toolCallId);
+    const stepEpoch = epoch;
+    const generation = input.generation;
+    const externalSignal = input.signal;
+    const lifetime: StepRecord["lifetime"] = { abortReason: undefined };
+    const delivery = new StepDelivery({
+      capture,
+      generation,
+      cwd: input.cwd,
+      now: readNow,
+      invalidReason: () => {
+        if (disposed) return "disposed";
+        if (controller.signal.aborted || externalSignal?.aborted) return lifetime.abortReason ?? "aborted";
+        if (epoch !== stepEpoch || currentGeneration() !== generation) return "generation-stale";
+        return undefined;
+      },
+      onProduced: () => { pendingCalls -= 1; },
+      ...(input.onFinal === undefined ? {} : { onFinal: input.onFinal }),
+    });
 
     let resolveDone!: (outcomes: readonly StepOutcome[]) => void;
     const done = new Promise<readonly StepOutcome[]>((resolve) => {
@@ -472,8 +356,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       captureDigest: capture.digest,
       generation: input.generation,
       done,
-      join: (toolCallId, joinOptions) =>
-        joinStepCall(record, toolCallId, joinOptions?.signal, joinOptions?.cwd),
+      join: (toolCallId, joinOptions) => delivery.join(toolCallId, joinOptions),
     };
 
     const externalCleanups: (() => void)[] = [];
@@ -489,88 +372,28 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       controller,
       deadlineAt,
       callOrder,
-      pending,
-      delivered: new Set<string>(),
+      delivery,
       done,
       resolveDone,
       handle,
-      onFinal: input.onFinal,
       externalCleanups,
       detachAbort: () => {
         for (const cleanup of externalCleanups) cleanup();
         externalCleanups.length = 0;
       },
-      abortReason: undefined,
+      lifetime,
       ended: false,
     };
 
     // An aborted step stops delivering immediately, whatever the chain later reports.
-    controller.signal.addEventListener("abort", () => {
+    const onStepAbort = () => {
       if (record.ended) return;
-      finishStep(record, blockAll(record, record.abortReason ?? "aborted"), undefined);
-    }, { once: true });
+      finishStep(record, blockAll(record, lifetime.abortReason ?? "aborted"), undefined);
+    };
+    controller.signal.addEventListener("abort", onStepAbort, { once: true });
+    externalCleanups.push(() => controller.signal.removeEventListener("abort", onStepAbort));
 
     return record;
-  }
-
-  function joinStepCall(
-    step: StepRecord,
-    toolCallId: string,
-    signal: AbortSignal | undefined,
-    cwd: string | undefined,
-  ): Promise<StepOutcome> {
-    if (!nonEmptyString(toolCallId)) return Promise.resolve(blocked("invalid-input"));
-    if (cwd !== undefined && cwd !== step.cwd) return Promise.resolve(blocked("capture-mismatch"));
-    const pending = step.pending.get(toolCallId);
-    if (pending !== undefined) return withJoinSignal(pending.promise, signal);
-    pruneSettled();
-    const settledCall = settled.get(toolCallId);
-    if (settledCall !== undefined) {
-      if (cwd !== undefined && cwd !== settledCall.cwd) return Promise.resolve(blocked("capture-mismatch"));
-      return withJoinSignal(Promise.resolve(settledCall.outcome), signal);
-    }
-    return Promise.resolve(blocked("unknown-call"));
-  }
-
-  /**
-   * Deliver one call's final result as soon as the chain publishes it (§4: one
-   * call's allow must not wait for a sibling's human prompt). Delivery is
-   * fenced by the publication generation; the remaining calls are settled when
-   * the run ends.
-   */
-  function deliverReady(
-    step: StepRecord,
-    result: FinalCallResult,
-    finalState: StepState | undefined,
-  ): void {
-    if (step.ended) return;
-    if (step.delivered.has(result.toolCallId)) return;
-    if (currentGeneration() !== step.generation) return;
-    const pending = step.pending.get(result.toolCallId);
-    if (pending === undefined) return;
-    const outcome: StepOutcome = Object.freeze({ decision: result.decision, result });
-    step.delivered.add(result.toolCallId);
-    step.pending.delete(result.toolCallId);
-    pendingIndex.delete(result.toolCallId);
-    if (finalState !== undefined && step.onFinal !== undefined) {
-      try {
-        step.onFinal(result, finalState);
-      } catch {
-        // A final observer must never change the chain decision.
-      }
-    }
-    settled.set(
-      result.toolCallId,
-      Object.freeze({
-        outcome,
-        captureDigest: step.captureDigest,
-        stepKey: step.stepKey,
-        cwd: step.cwd,
-        settledAt: readNow(),
-      }),
-    );
-    enforceSettledCapacity();
-    pending.resolve(outcome);
   }
 
   function blockAll(step: StepRecord, reason: StepBlockedReason): readonly StepOutcome[] {
@@ -631,7 +454,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       signal: step.signal,
       deadline: step.deadlineAt,
     });
-    queueMicrotask(() => {
+    queueMicrotask(() => queueMicrotask(() => {
       try {
         const returned = port.finalize(input);
         if (
@@ -644,14 +467,9 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       } catch {
         // Deferred learning never changes a delivered decision.
       }
-    });
+    }));
   }
 
-  /**
-   * Install one step's final outcomes. Every call leaves the pending table
-   * exactly once; the outcome (allow, deny, escalate or blocked) stays joinable
-   * for the settled retention window.
-   */
   function finishStep(
     step: StepRecord,
     outcomes: readonly StepOutcome[],
@@ -661,40 +479,9 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     step.ended = true;
     steps.delete(step.stepKey);
     step.detachAbort();
-    for (const callId of step.callOrder) pendingIndex.delete(callId);
-    pruneSettled();
-
-    const settledAt = readNow();
-    for (let index = 0; index < step.callOrder.length; index += 1) {
-      const callId = step.callOrder[index];
-      const pending = step.pending.get(callId);
-      const outcome = outcomes[index] ?? blocked("no-result");
-      if (pending === undefined) continue;
-      step.pending.delete(callId);
-      // Observers and the audit write precede the join delivery; their failure
-      // never changes the published outcome.
-      if (outcome.decision !== "blocked" && finalState !== undefined && step.onFinal !== undefined) {
-        try {
-          step.onFinal(outcome.result, finalState);
-        } catch {
-          // A final observer must never change the chain decision.
-        }
-      }
-      settled.set(
-        callId,
-        Object.freeze({
-          outcome,
-          captureDigest: step.captureDigest,
-          stepKey: step.stepKey,
-          cwd: step.cwd,
-          settledAt,
-        }),
-      );
-      pending.resolve(outcome);
-    }
-    releaseLearning(step, outcomes, finalState);
-    enforceSettledCapacity();
-    step.resolveDone(outcomes);
+    const finalOutcomes = step.delivery.finish(outcomes, finalState);
+    releaseLearning(step, finalOutcomes, finalState);
+    step.resolveDone(finalOutcomes);
   }
 
   /** The blocked reason a chain ending leaves for calls it never published. */
@@ -742,30 +529,21 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
 
     const existing = steps.get(input.capture.stepKey);
     if (existing !== undefined) {
-      return existing.captureDigest === input.capture.digest
+      if (existing.generation !== input.generation) return { ok: false, reason: "generation-stale" };
+      return existing.captureDigest === input.capture.digest && existing.cwd === input.cwd
         ? { ok: true, handle: existing.handle }
-        : { ok: false, reason: "capture-mismatch" };
-    }
-    // A step whose results are still joinable is not started a second time.
-    pruneSettled();
-    for (const entry of settled.values()) {
-      if (entry.stepKey !== input.capture.stepKey) continue;
-      return entry.captureDigest === input.capture.digest
-        ? { ok: false, reason: "duplicate-step" }
         : { ok: false, reason: "capture-mismatch" };
     }
     // Capacity is decided before the chain starts: a rejected begin leaves no
     // pending call and no chain run behind.
     if (steps.size >= limits.maxActiveSteps) return { ok: false, reason: "capacity" };
-    if (pendingIndex.size + input.capture.directCalls.length > limits.maxPendingCalls) {
+    if (pendingCalls + input.capture.directCalls.length > limits.maxPendingCalls) {
       return { ok: false, reason: "capacity" };
     }
 
     const step = createStepRecord(input);
     steps.set(step.stepKey, step);
-    for (const callId of step.callOrder) {
-      pendingIndex.set(callId, { step, pending: step.pending.get(callId)! });
-    }
+    pendingCalls += step.callOrder.length;
 
     const external = input.signal;
     if (external !== undefined) {
@@ -781,41 +559,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     }
     // Aborting before the chain starts ends the step without any chain work.
     if (step.ended) return { ok: true, handle: step.handle };
-
-    const host: NodeHost = {
-      log: (entry) =>
-        notifyAudit({
-          kind: "node",
-          generation: step.generation,
-          stepKey: step.stepKey,
-          captureDigest: step.captureDigest,
-          entry: sanitizeNodeAudit(entry),
-        }),
-      nodeStarted: (entry) =>
-        notifyAudit({
-          kind: "node-start",
-          generation: step.generation,
-          stepKey: step.stepKey,
-          captureDigest: step.captureDigest,
-          entry,
-        }),
-      unitsAccepted: (changes) =>
-        notifyAudit({
-          kind: "unit-change",
-          generation: step.generation,
-          stepKey: step.stepKey,
-          captureDigest: step.captureDigest,
-          changes: sanitizeUnitChanges(changes),
-        }),
-      reviewsAccepted: (changes) =>
-        notifyAudit({
-          kind: "review-change",
-          generation: step.generation,
-          stepKey: step.stepKey,
-          captureDigest: step.captureDigest,
-          changes: sanitizeReviewChanges(changes),
-        }),
-    };
 
     const chainInput: RunStepChainInput = {
       capture: step.capture,
@@ -833,8 +576,13 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       bashPrograms: input.bashPrograms,
       powershellPrograms: input.powershellPrograms,
       selectedFilePaths: input.selectedFilePaths,
-      host,
-      onReady: (result, state) => deliverReady(step, result, state),
+      onAudit: (event) => {
+        if (event.kind === "node") notifyAudit({ ...event, entry: sanitizeNodeAudit(event.entry) });
+        else if (event.kind === "unit-change") notifyAudit({ ...event, changes: sanitizeUnitChanges(event.changes) });
+        else if (event.kind === "review-change") notifyAudit({ ...event, changes: sanitizeReviewChanges(event.changes) });
+        else notifyAudit(event);
+      },
+      delivery: step.delivery,
     };
     let chain: Promise<RunStepChainResult>;
     try {
@@ -854,58 +602,24 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     return { ok: true, handle: step.handle };
   }
 
-  function join(input: {
-    readonly toolCallId: string;
-    readonly captureDigest?: string;
-    readonly cwd?: string;
-    readonly signal?: AbortSignal;
-  }): Promise<StepOutcome> {
-    if (!isRecord(input) || !nonEmptyString(input.toolCallId)) {
-      return Promise.resolve(blocked("invalid-input"));
-    }
-    const indexed = pendingIndex.get(input.toolCallId);
-    if (indexed !== undefined) {
-      if (input.captureDigest !== undefined && input.captureDigest !== indexed.step.captureDigest) {
-        return Promise.resolve(blocked("capture-mismatch"));
-      }
-      if (input.cwd !== undefined && input.cwd !== indexed.step.cwd) {
-        return Promise.resolve(blocked("capture-mismatch"));
-      }
-      return withJoinSignal(indexed.pending.promise, input.signal);
-    }
-    pruneSettled();
-    const settledCall = settled.get(input.toolCallId);
-    if (settledCall !== undefined) {
-      if (input.captureDigest !== undefined && input.captureDigest !== settledCall.captureDigest) {
-        return Promise.resolve(blocked("capture-mismatch"));
-      }
-      // A retained result answers only the directory it was produced in.
-      if (input.cwd !== undefined && input.cwd !== settledCall.cwd) {
-        return Promise.resolve(blocked("capture-mismatch"));
-      }
-      return withJoinSignal(Promise.resolve(settledCall.outcome), input.signal);
-    }
-    return Promise.resolve(blocked(steps.size === 0 ? "unknown-step" : "unknown-call"));
-  }
-
   /** Force every active step into its blocked terminal state. */
   function tearDownActive(reason: StepBlockedReason): void {
     for (const step of [...steps.values()]) {
-      step.abortReason = reason;
+      step.lifetime.abortReason = reason;
       step.controller.abort();
     }
   }
 
   function invalidate(): void {
+    epoch += 1;
     tearDownActive("aborted");
-    settled.clear();
   }
 
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    epoch += 1;
     tearDownActive("disposed");
-    settled.clear();
     try {
       learning?.dispose?.();
     } catch {
@@ -915,22 +629,13 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
 
   return {
     begin,
-    join,
     hasStep: (stepKey) => typeof stepKey === "string" && steps.has(stepKey),
-    hasCall: (toolCallId) => {
-      if (typeof toolCallId !== "string") return false;
-      if (pendingIndex.has(toolCallId)) return true;
-      pruneSettled();
-      return settled.has(toolCallId);
-    },
     invalidate,
     dispose,
     state: () => {
-      pruneSettled();
       return {
         activeSteps: steps.size,
-        pendingCalls: pendingIndex.size,
-        settledCalls: settled.size,
+        pendingCalls,
       };
     },
   };

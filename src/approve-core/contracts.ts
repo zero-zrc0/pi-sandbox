@@ -24,11 +24,9 @@ export {
 } from "./contracts/types";
 export type {
   ApplyFailure,
-  ApplyNodeResultOptions,
   ApplyNodeResultResult,
   AskTarget,
   BashProgramBuiltinKey,
-  BashProgramFactsEntry,
   BashProgramFactsView,
   CallDecision,
   CallReason,

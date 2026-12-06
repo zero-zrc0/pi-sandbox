@@ -10,6 +10,7 @@ import {
 } from "#approve-core/contracts";
 import { isReasonCode } from "#approve-core/reasons";
 import type { ChainNode, StepContext } from "#approve-core/runtime";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { jsonDigest } from "../../../json";
 
 /**
@@ -285,9 +286,7 @@ function denyCall(call: CallState, detail: string): readonly UnitDecision[] {
  * consistent (no decision), or the affected original calls are denied whole.
  */
 export function createIdentityNode(options: IdentityNodeOptions = {}): ChainNode {
-  return Object.freeze({
-    apiVersion: "1" as const,
-    id: "builtin/identity",
+  return createBuiltinApprovalNode("builtin/identity", {
     evaluate: (context: StepContext) => {
       const { capture, state } = context;
       const expected = options.expected;

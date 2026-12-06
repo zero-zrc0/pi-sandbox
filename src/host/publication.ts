@@ -21,6 +21,7 @@ import type {
 import type { PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
 import { createDecisionApproverNode } from "#approve-core/nodes/decision-approver";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { isReviewDebugEnabled } from "../review-debug";
 import { boundedDebugPayload } from "../review-debug";
 import { compileJudgmentInputs } from "#config/judgment-inputs";
@@ -222,13 +223,20 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
       const loaded = nodeCandidate.publication;
       // Nodes and judgment inputs come from the same candidate, so one published
       // generation answers every later step from this one snapshot.
-      const judgmentInputs = compileJudgmentInputs({
-        configuration: snapshot.config,
-        effectiveNodes: loaded.effectiveNodes,
-        policy,
-        ruleSource: runtime.manager,
-        agent,
-      });
+      let judgmentInputs: ReturnType<typeof compileJudgmentInputs>;
+      try {
+        judgmentInputs = compileJudgmentInputs({
+          configuration: snapshot.config,
+          effectiveNodes: loaded.effectiveNodes,
+          policy,
+          ruleSource: runtime.manager,
+          agent,
+        });
+      } catch (error) {
+        modelNodes.dispose();
+        await nodeCandidate.dispose();
+        throw error;
+      }
       let disposed = false;
       let committed = false;
       return {
@@ -236,7 +244,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         nodes: [...loaded.bindings, ...modelNodes.nodes.map((binding) => {
           const node = binding.node;
           return { ...binding, timeoutMs: snapshot.config.approver.judge?.timeoutMs ?? snapshot.config.approver.timeoutMs,
-            node: { ...node, evaluate: async (step: Parameters<typeof node.evaluate>[0], host: Parameters<typeof node.evaluate>[1]) => {
+            node: createBuiltinApprovalNode(node.id, { evaluate: async (step: Parameters<typeof node.evaluate>[0], host: Parameters<typeof node.evaluate>[1]) => {
             const started = Date.now();
             const timeoutMs = snapshot.config.approver.judge?.timeoutMs ?? snapshot.config.approver.timeoutMs;
             const controller = new AbortController();
@@ -275,7 +283,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
             } finally {
               if (timer !== undefined) clearTimeout(timer);
             }
-          } } };
+          } }) };
         })],
         judgmentInputs,
         mode: snapshot.config.mode,
@@ -291,7 +299,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
           disposed = true;
           modelNodes.dispose();
           const warnings = committed
-            ? await runtime.nodeHost.release(loaded.generation)
+            ? await runtime.nodeHost.retire(loaded.generation)
             : await nodeCandidate.dispose();
           for (const warning of warnings) notify(runtime.ctx, warning.message);
         },

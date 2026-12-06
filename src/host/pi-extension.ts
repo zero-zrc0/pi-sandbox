@@ -1,4 +1,4 @@
-import type { ToolElevationRequest } from "../elevation";
+import type { ToolElevationRequest } from "../approve-core";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
 ﻿/**
  * Pi host integration (specs/host-integration.md §5, §6, §7, §9).
@@ -54,8 +54,10 @@ export { PATH_SESSION_TOOLS } from "./session-commands";
 export { humanPromptFacts } from "./human-approval";
 import { createStepFacts } from "./step-facts";
 import { createStepPreparation } from "./step-preparation";
+import { ApprovalNodeLoadError } from "#approve-core/node-loader/loader";
 import type { StepBlockedReason, StepOutcome } from "#approve-core/index";
-import { effectiveMode } from "./session-state";
+import { sanitizeAuditReason } from "#approve-core/step-runner";
+import { effectiveMode, releasePreparedCall } from "./session-state";
 import type {
   HostSession,
   PermissionMode,
@@ -322,6 +324,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   ): Promise<PermissionPublication | undefined> {
     const task = session.reload.then(async (): Promise<PermissionPublication | undefined> => {
       if (session.disposed) return session.publication;
+      if (!force && session.publicationBlocked) return undefined;
       if (!force && session.publication !== undefined) return session.publication;
       const generation = session.generation + 1;
       const sessionPort: PublicationSession = {
@@ -355,6 +358,14 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         });
       } catch (error) {
         auditError(session.id, "publication", error);
+        if (error instanceof ApprovalNodeLoadError) {
+          const previous = session.publication;
+          if (previous !== undefined) retire(session, previous);
+          session.publication = undefined;
+          session.generation = generation;
+          session.publicationBlocked = true;
+          invalidateHost(session, "approval-node-load-failed");
+        }
         return session.publication;
       }
       if (session.disposed) {
@@ -382,6 +393,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       // current count, so the new publication starts unreferenced.
       if (previous !== undefined) retire(session, previous);
       session.publication = next;
+      session.publicationBlocked = false;
       session.generation = generation;
       const mode = effectiveMode(session) ?? next.mode;
       if (previousMode === undefined || previousMode !== mode) {
@@ -698,7 +710,6 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
           ...(preparing.sessionReviews === undefined
             ? {}
             : { sessionReviews: preparing.sessionReviews }),
-          onFinal: () => undefined,
         });
       } catch (error) {
         auditError(session.id, "begin", error);
@@ -712,7 +723,6 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         capture: preparing.capture,
         generation: preparing.generation,
         cwd: preparing.cwd,
-        publication: preparing.publication,
         handle: begun.handle,
         calls: preparing.capture.directCalls.map((call) => call.toolCallId),
       };
@@ -725,14 +735,8 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       void begun.handle.done
         .then(() => undefined, () => undefined)
         .then(() => {
-          if (session.prepared.get(prepared.stepKey) === prepared) {
-            session.prepared.delete(prepared.stepKey);
-          }
-          for (const call of prepared.calls) {
-            if (session.preparedByCall.get(call) === prepared) session.preparedByCall.delete(call);
-          }
           if (session.pinned.get(prepared.stepKey) === pin) session.pinned.delete(prepared.stepKey);
-          releasePublication(session, prepared.publication);
+          releasePublication(session, preparing.publication);
         });
       return { kind: "prepared", value: prepared };
     } finally {
@@ -787,6 +791,13 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     event: ToolCallEvent,
     outcome: StepOutcome,
   ): void {
+    const denials = outcome.decision === "deny" ? outcome.result.reasons.flatMap((reason) => {
+      const review = reason.review?.decision === "deny" ? reason.review : undefined;
+      const nodeId = review?.nodeId ?? reason.nodeId;
+      const detail = review?.reason ?? reason.reason;
+      return nodeId === undefined ? [] : [{ unitId: reason.unitId, nodeId,
+        ...(detail === undefined ? {} : { reason: sanitizeAuditReason(detail) }) }];
+    }) : [];
     audit({
       kind: "step",
       sessionId: session.id,
@@ -797,6 +808,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       toolCallId: event.toolCallId,
       toolName: event.toolName,
       decision: outcome.decision,
+      ...(denials.length === 0 ? {} : { denials }),
       ...(outcome.decision === "blocked" ? { reason: reasonForBlockedOutcome(outcome.reason) } : {}),
     });
   }
@@ -826,10 +838,10 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       toolName: event.toolName,
       arguments: event.input,
       ...(answer.reasonCode === undefined ? {} : {
-        reason: {
+        reason: sanitizeAuditReason({
           code: answer.reasonCode,
           ...(answer.reasonDetail === undefined ? {} : { detail: answer.reasonDetail }),
-        },
+        }),
       }),
     });
   }
@@ -970,11 +982,6 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         ...(event.parentToolCallId === undefined ? {} : { parentToolCallId: event.parentToolCallId }),
         isError: event.isError === true,
       });
-      // A finished call no longer pins its step association; the step itself
-      // stays alive until its own run settles.
-      if (session.preparedByCall.get(event.toolCallId) !== undefined) {
-        session.preparedByCall.delete(event.toolCallId);
-      }
     });
     api.on("input", (event, ctx) => {
       const session = ensureSession(ctx);
@@ -1010,7 +1017,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       // "Best effort": only load a publication when there is none. External
       // config changes arrive through resources_discover; a reload here would
       // create a new generation before every agent run.
-      await ensurePublication(ctx, session, session.publication === undefined);
+      await ensurePublication(ctx, session, session.publication === undefined && !session.publicationBlocked);
     });
     api.on("resources_discover", async (event, ctx) => {
       if (event.reason !== "reload") return;
@@ -1043,9 +1050,28 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       }
       invalidateHost(session, "session-compact");
     });
+    api.on("turn_end", (event, ctx) => {
+      const session = sessions.get(ctx.sessionManager.getSessionId());
+      if (session === undefined) return;
+      for (const prepared of session.prepared.values()) {
+        if (prepared.capture.sourceEntryId !== event.messageEntryId) continue;
+        for (const callId of prepared.calls) {
+          if (session.preparedByCall.get(callId) !== prepared) continue;
+          session.handledToolCallIds.add(callId);
+          releasePreparedCall(session, prepared, callId);
+        }
+      }
+    });
     api.on("agent_end", (_event, ctx) => {
       const session = sessions.get(ctx.sessionManager.getSessionId());
       if (session === undefined) return;
+      for (const prepared of session.prepared.values()) {
+        for (const callId of prepared.calls) {
+          if (session.preparedByCall.get(callId) !== prepared) continue;
+          session.handledToolCallIds.add(callId);
+          releasePreparedCall(session, prepared, callId);
+        }
+      }
       session.reminder.agentEnd(currentBranch(session));
     });
     api.on("session_shutdown", async (_event, ctx) => {

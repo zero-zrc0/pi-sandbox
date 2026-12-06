@@ -9,6 +9,7 @@
  * the implementation.
  */
 import { describe, expect, it } from "vitest";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import {
   STEP_RUNNER_LIMITS,
   createStepRunner,
@@ -104,11 +105,7 @@ function makeUnits(toolCallIds: readonly string[]): readonly UnitPreparation[] {
 
 const NODES: readonly NodeBinding[] = [
   {
-    node: {
-      apiVersion: "1",
-      id: "builtin/test-node",
-      evaluate: () => ({ decisions: [] }),
-    },
+    node: createBuiltinApprovalNode("builtin/test-node", { evaluate: () => ({ decisions: [] }) }),
     position: "front",
     priority: null,
   },
@@ -295,7 +292,6 @@ function makeRunner(
   options: {
     readonly clock?: TestClock;
     readonly generation?: () => number | undefined;
-    readonly limits?: Partial<typeof STEP_RUNNER_LIMITS>;
     readonly learning?: StepRunnerLearningPort;
     readonly chain?: FakeChain;
     readonly onAudit?: (event: StepAuditEvent) => void;
@@ -308,7 +304,6 @@ function makeRunner(
     currentGeneration: options.generation ?? (() => DEFAULT_GENERATION),
     runChain: chain.runChain,
     now: clock.now,
-    limits: options.limits,
     learning: options.learning,
     onAudit: options.onAudit ?? ((event) => audit.push(event)),
   } satisfies StepRunnerOptions);
@@ -358,8 +353,6 @@ describe("createStepRunner: limits and first chain run", () => {
       stepDeadlineMs: 5 * 60_000,
       maxActiveSteps: 64,
       maxPendingCalls: 512,
-      maxSettledCalls: 512,
-      settledRetentionMs: 60_000,
     });
     expect(Object.isFrozen(STEP_RUNNER_LIMITS)).toBe(true);
   });
@@ -400,41 +393,13 @@ describe("createStepRunner: limits and first chain run", () => {
     expect(input.signal).not.toBe(external.signal);
     expect(input.signal?.aborted).toBe(false);
 
-    expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 1, settledCalls: 0 });
+    expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 1 });
     expect(runner.hasStep("step-1")).toBe(true);
     expect(runner.hasStep("step-2")).toBe(false);
-    expect(runner.hasCall("call-1")).toBe(true);
-    expect(runner.hasCall("call-2")).toBe(false);
     expect(handle.done).toBeInstanceOf(Promise);
 
     external.abort();
     expect(input.signal?.aborted).toBe(true);
-  });
-
-  it("applies positive integer limit overrides and keeps defaults for invalid ones", () => {
-    const { runner, clock, chain } = makeRunner({
-      limits: {
-        nodeTimeoutMs: 5_000,
-        resultTtlMs: 60_000,
-        stepDeadlineMs: 7_000,
-        maxPendingCalls: 0,
-      },
-    });
-
-    const first = beginOk(runner);
-    void first;
-    expect(chain.runs[0].input.nodeTimeoutMs).toBe(5_000);
-    expect(chain.runs[0].input.resultTtlMs).toBe(60_000);
-    expect(chain.runs[0].input.deadlineAt).toBe(CLOCK_START + 7_000);
-
-    // `maxPendingCalls: 0` is not a positive integer, so the default applies
-    // and a two-call capture still fits.
-    expect(clock.now()).toBe(CLOCK_START);
-    const second = beginOk(runner, {
-      capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-2"] }),
-      units: makeUnits(["call-2"]),
-    });
-    void second;
   });
 
   it("forwards an explicit deadline and the human approver to the chain run", () => {
@@ -451,19 +416,19 @@ describe("createStepRunner: limits and first chain run", () => {
     expect(nullDeadlineChain.runs[0].input.deadlineAt).toBeNull();
   });
 
-  it("shares one join promise per direct call across handle and runner joins", () => {
-    const { runner } = makeRunner();
+  it("delivers each direct call to only one concurrent join", async () => {
+    const { runner, chain } = makeRunner();
     const capture = makeCapture({ toolCallIds: ["call-1", "call-2"] });
     const handle = beginOk(runner, { capture, units: makeUnits(["call-1", "call-2"]) });
 
-    const handleJoin = handle.join("call-1");
-    const runnerJoin = runner.join({ toolCallId: "call-1" });
-    expect(handleJoin).toBe(runnerJoin);
-    expect(runner.join({ toolCallId: "call-1" })).toBe(handleJoin);
-    expect(handle.join("call-1")).toBe(handleJoin);
-    // A different direct call has its own independent join.
-    expect(handle.join("call-2")).not.toBe(handleJoin);
-    expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 2, settledCalls: 0 });
+    const joins = [handle.join("call-1"), handle.join("call-1"), handle.join("call-2")];
+    const results = [makeFinalResult("call-1", "allow"), makeFinalResult("call-2", "deny")];
+    chain.runs[0].resolve(chainOk(makeState(["call-1", "call-2"]), results));
+    expect(await Promise.all(joins)).toEqual([
+      { decision: "allow", result: results[0] },
+      { decision: "blocked", reason: "duplicate-call" },
+      { decision: "deny", result: results[1] },
+    ]);
   });
 });
 
@@ -502,7 +467,7 @@ describe("createStepRunner: begin validation and generation fence", () => {
     for (const overrides of cases) {
       expect(beginFailure(runner, overrides)).toBe("invalid-input");
     }
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 0 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
     expect(chain.runs).toHaveLength(0);
   });
 
@@ -523,7 +488,7 @@ describe("createStepRunner: begin validation and generation fence", () => {
     });
     expect(beginFailure(unavailable, { generation: 3 })).toBe("generation-stale");
     expect(unavailableChain.runs).toHaveLength(0);
-    expect(unavailable.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 0 });
+    expect(unavailable.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 });
 
@@ -532,6 +497,12 @@ describe("createStepRunner: begin validation and generation fence", () => {
 // ---------------------------------------------------------------------------
 
 describe("createStepRunner: same-step handle reuse and digest mismatch", () => {
+  it("does not reuse an in-flight step from a different directory", () => {
+    const { runner } = makeRunner();
+    beginOk(runner);
+    expect(beginFailure(runner, { cwd: "/elsewhere" })).toBe("capture-mismatch");
+  });
+
   it("returns the existing handle for the same stepKey and captureDigest without rerunning the chain", () => {
     const { runner, chain } = makeRunner();
     const first = beginOk(runner);
@@ -541,7 +512,7 @@ describe("createStepRunner: same-step handle reuse and digest mismatch", () => {
     if (!second.ok) throw new Error("expected the existing handle");
     expect(second.handle).toBe(first);
     expect(chain.runs).toHaveLength(1);
-    expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 1, settledCalls: 0 });
+    expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 1 });
   });
 
   it("rejects a same-step begin whose captureDigest differs", () => {
@@ -552,7 +523,7 @@ describe("createStepRunner: same-step handle reuse and digest mismatch", () => {
       "capture-mismatch",
     );
     expect(chain.runs).toHaveLength(1);
-    expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 1, settledCalls: 0 });
+    expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 1 });
   });
 });
 
@@ -562,50 +533,53 @@ describe("createStepRunner: same-step handle reuse and digest mismatch", () => {
 
 describe("createStepRunner: capacity", () => {
   it("rejects a new step while the active step limit is reached", async () => {
-    const { runner, chain } = makeRunner({ limits: { maxActiveSteps: 1 } });
-    beginOk(runner);
+    const { runner, chain } = makeRunner();
+    for (let index = 0; index < 64; index += 1) {
+      beginOk(runner, {
+        capture: makeCapture({ stepKey: `step-${index}`, digest: `digest-${index}`, toolCallIds: [`call-${index}`] }),
+        units: makeUnits([`call-${index}`]),
+      });
+    }
     expect(
       beginFailure(runner, {
-        capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2" }),
+        capture: makeCapture({ stepKey: "step-extra", digest: "digest-extra" }),
       }),
     ).toBe("capacity");
-    expect(chain.runs).toHaveLength(1);
+    expect(chain.runs).toHaveLength(64);
 
-    chain.runs[0].resolve(chainOk(makeState(["call-1"]), [makeFinalResult("call-1", "allow")]));
+    chain.runs[0].resolve(chainOk(makeState(["call-0"]), [makeFinalResult("call-0", "allow")]));
     await flushAsync();
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
+    expect(runner.state()).toEqual({ activeSteps: 63, pendingCalls: 63 });
 
     beginOk(runner, {
-      capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2" }),
+      capture: makeCapture({ stepKey: "step-extra", digest: "digest-extra" }),
       units: makeUnits(["call-1"]),
     });
-    expect(chain.runs).toHaveLength(2);
+    expect(chain.runs).toHaveLength(65);
   });
 
   it("rejects a begin whose direct calls would exceed the pending call limit", () => {
-    const { runner, chain } = makeRunner({ limits: { maxPendingCalls: 2 } });
+    const { runner, chain } = makeRunner();
+    const calls = Array.from({ length: 512 }, (_, index) => `call-${index}`);
     beginOk(runner, {
-      capture: makeCapture({ toolCallIds: ["call-1", "call-2"] }),
-      units: makeUnits(["call-1", "call-2"]),
+      capture: makeCapture({ toolCallIds: calls }),
+      units: makeUnits(calls),
     });
     expect(
       beginFailure(runner, {
-        capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-3"] }),
-        units: makeUnits(["call-3"]),
+        capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-extra"] }),
+        units: makeUnits(["call-extra"]),
       }),
     ).toBe("capacity");
     expect(chain.runs).toHaveLength(1);
 
-    const { runner: fresh, chain: freshChain } = makeRunner({
-      limits: { maxPendingCalls: 2 },
+    chain.runs[0]!.input.delivery?.deliver(makeFinalResult("call-0", "allow"), makeState(calls));
+    expect(runner.state().pendingCalls).toBe(511);
+    beginOk(runner, {
+      capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-extra"] }),
+      units: makeUnits(["call-extra"]),
     });
-    expect(
-      beginFailure(fresh, {
-        capture: makeCapture({ toolCallIds: ["call-1", "call-2", "call-3"] }),
-        units: makeUnits(["call-1", "call-2", "call-3"]),
-      }),
-    ).toBe("capacity");
-    expect(freshChain.runs).toHaveLength(0);
+    expect(chain.runs).toHaveLength(2);
   });
 });
 
@@ -653,7 +627,7 @@ describe("createStepRunner: published chain results", () => {
     });
     const chain = createInlineChain(async (input) => {
       const first = makeFinalResult("call-1", "allow");
-      input.onReady?.(first, makeState(["call-1", "call-2"]));
+      input.delivery?.deliver(first, makeState(["call-1", "call-2"]));
       await siblingGate;
       return chainOk(
         makeState(["call-1", "call-2"]),
@@ -692,7 +666,7 @@ describe("createStepRunner: published chain results", () => {
     });
   });
 
-  it("retires the active step and keeps its settled results joinable", async () => {
+  it("retires the active step and prevents a result from being claimed twice", async () => {
     const { runner, chain } = makeRunner();
     const handle = beginOk(runner);
     const joinBeforeSettled = handle.join("call-1");
@@ -701,17 +675,10 @@ describe("createStepRunner: published chain results", () => {
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
 
     expect(await joinBeforeSettled).toEqual({ decision: "allow", result: results[0] });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
     expect(runner.hasStep("step-1")).toBe(false);
-    expect(runner.hasCall("call-1")).toBe(true);
-
-    const late = await runner.join({ toolCallId: "call-1" });
-    expect(late).toEqual({ decision: "allow", result: results[0] });
-    expect(await handle.join("call-1")).toEqual({ decision: "allow", result: results[0] });
-    expect(await runner.join({ toolCallId: "call-missing" })).toEqual({
-      decision: "blocked",
-      reason: "unknown-step",
-    });
+    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "duplicate-call" });
+    expect(await handle.join("call-missing")).toEqual({ decision: "blocked", reason: "unknown-call" });
   });
 
   it("orders the collected outcomes by the capture's direct calls, not by result order", async () => {
@@ -736,6 +703,25 @@ describe("createStepRunner: published chain results", () => {
 // ---------------------------------------------------------------------------
 
 describe("createStepRunner: blocked endings", () => {
+  it("blocks an unclaimed early result if the step is cancelled", async () => {
+    const { runner, chain } = makeRunner();
+    const controller = new AbortController();
+    const handle = beginOk(runner, { signal: controller.signal });
+    chain.runs[0]!.input.delivery?.deliver(makeFinalResult("call-1", "allow"), makeState(["call-1"]));
+    controller.abort();
+    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "aborted" });
+  });
+
+  it("blocks an unclaimed result if cancellation arrives after the chain completes", async () => {
+    const { runner, chain } = makeRunner();
+    const controller = new AbortController();
+    const handle = beginOk(runner, { signal: controller.signal });
+    chain.runs[0].resolve(chainOk(makeState(["call-1"]), [makeFinalResult("call-1", "allow")]));
+    await handle.done;
+    controller.abort();
+    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "aborted" });
+  });
+
   it("blocks every pending call when the chain run reports failure", async () => {
     const { runner, chain } = makeRunner();
     const toolCallIds = ["call-1", "call-2"];
@@ -748,7 +734,7 @@ describe("createStepRunner: blocked endings", () => {
 
     expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "chain-failed" });
     expect(await handle.join("call-2")).toEqual({ decision: "blocked", reason: "chain-failed" });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 2 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 
   it("blocks every pending call when the chain run rejects", async () => {
@@ -779,7 +765,7 @@ describe("createStepRunner: blocked endings", () => {
 
       expect(await handle.join("call-1")).toEqual({ decision: "allow", result: results[0] });
       expect(await handle.join("call-2")).toEqual({ decision: "blocked", reason: expectedReason });
-      expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 2 });
+      expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
     }
   });
 
@@ -798,7 +784,7 @@ describe("createStepRunner: blocked endings", () => {
       result: expect.objectContaining({ toolCallId: "call-1" }),
     });
     expect(await handle.join("call-2")).toEqual({ decision: "blocked", reason: "no-result" });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 2 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 
   it("blocks pending calls when the caller's signal aborts and ignores the late chain result", async () => {
@@ -814,12 +800,12 @@ describe("createStepRunner: blocked endings", () => {
     external.abort();
     expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "aborted" });
     expect(await handle.join("call-2")).toEqual({ decision: "blocked", reason: "aborted" });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 2 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
 
     // A late allow from the still-running chain never reaches the joins.
     chain.runs[0].resolve(chainOk(makeState(toolCallIds), [makeFinalResult("call-1", "allow")]));
     await flushAsync();
-    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "aborted" });
+    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "duplicate-call" });
   });
 
   it("ends an already-aborted step without starting a chain run", async () => {
@@ -831,7 +817,7 @@ describe("createStepRunner: blocked endings", () => {
 
     expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "aborted" });
     expect(chain.runs).toHaveLength(0);
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 });
 
@@ -840,97 +826,46 @@ describe("createStepRunner: blocked endings", () => {
 // ---------------------------------------------------------------------------
 
 describe("createStepRunner: settled results", () => {
-  it("joins a settled result inside the retention window and forgets it afterwards", async () => {
-    const { runner, chain, clock } = makeRunner({ limits: { settledRetentionMs: 1_000 } });
+  it("keeps an undelivered result on its original handle until the result expires and delivers it once", async () => {
+    const { runner, chain, clock } = makeRunner();
     const handle = beginOk(runner);
-    const results = [makeFinalResult("call-1", "allow")];
-    chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
+    const result = makeFinalResult("call-1", "allow");
+    chain.runs[0].resolve(chainOk(makeState(["call-1"]), [result]));
     await handle.done;
 
-    clock.advance(999);
-    expect(runner.hasCall("call-1")).toBe(true);
-    expect(await runner.join({ toolCallId: "call-1" })).toEqual({
-      decision: "allow",
-      result: results[0],
-    });
-
-    clock.advance(1);
-    expect(runner.hasCall("call-1")).toBe(false);
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 0 });
-    expect(await runner.join({ toolCallId: "call-1" })).toEqual({
-      decision: "blocked",
-      reason: "unknown-step",
-    });
+    clock.advance(61_000);
+    expect(await handle.join("call-1")).toEqual({ decision: "allow", result });
+    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "duplicate-call" });
   });
 
-  it("stops joining a settled result whose published TTL has elapsed", async () => {
-    const { runner, chain, clock } = makeRunner({
-      limits: { resultTtlMs: 1_000, settledRetentionMs: 60_000 },
-    });
+  it("blocks an unclaimed result once its published validity expires", async () => {
+    const { runner, chain, clock } = makeRunner();
     const handle = beginOk(runner);
-    const results = [makeFinalResult("call-1", "allow", { expiresAt: CLOCK_START + 1_000 })];
-    chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
+    const result = makeFinalResult("call-1", "allow", { expiresAt: CLOCK_START + 1_000 });
+    chain.runs[0].resolve(chainOk(makeState(["call-1"]), [result]));
     await handle.done;
 
     clock.advance(1_000);
-    expect(runner.hasCall("call-1")).toBe(false);
-    expect(await runner.join({ toolCallId: "call-1" })).toEqual({
-      decision: "blocked",
-      reason: "unknown-step",
-    });
+    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "expired" });
   });
 
-  it("evicts the oldest settled results beyond the settled call capacity", async () => {
-    const { runner, chain } = makeRunner({ limits: { maxSettledCalls: 2 } });
-    const toolCallIds = ["call-1", "call-2", "call-3"];
-    const handle = beginOk(runner, {
-      capture: makeCapture({ toolCallIds }),
-      units: makeUnits(toolCallIds),
-    });
-    chain.runs[0].resolve(
-      chainOk(
-        makeState(toolCallIds),
-        toolCallIds.map((toolCallId) => makeFinalResult(toolCallId, "allow")),
-      ),
-    );
-    await handle.done;
-
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 2 });
-    expect(runner.hasCall("call-1")).toBe(false);
-    expect(runner.hasCall("call-2")).toBe(true);
-    expect(runner.hasCall("call-3")).toBe(true);
-
-    // Keep one active step so a forgotten call is reported as an unknown call.
-    beginOk(runner, {
-      capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-4"] }),
-      units: makeUnits(["call-4"]),
-    });
-    expect(await runner.join({ toolCallId: "call-1" })).toEqual({
-      decision: "blocked",
-      reason: "unknown-call",
-    });
-  });
-
-  it("requires the supplied captureDigest to match on both pending and settled joins", async () => {
+  it("keeps more than 512 finished results on their own handles", async () => {
     const { runner, chain } = makeRunner();
-    const handle = beginOk(runner);
-
-    expect(await runner.join({ toolCallId: "call-1", captureDigest: "cap-2" })).toEqual({
-      decision: "blocked",
-      reason: "capture-mismatch",
+    const calls = Array.from({ length: 512 }, (_, index) => `call-${index}`);
+    const first = beginOk(runner, { capture: makeCapture({ toolCallIds: calls }), units: makeUnits(calls) });
+    const firstResults = calls.map((callId) => makeFinalResult(callId, "allow"));
+    chain.runs[0].resolve(chainOk(makeState(calls), firstResults));
+    await first.done;
+    const second = beginOk(runner, {
+      capture: makeCapture({ stepKey: "step-2", digest: "digest-2", toolCallIds: ["last"] }),
+      units: makeUnits(["last"]),
     });
+    const last = makeFinalResult("last", "deny", { stepKey: "step-2" });
+    chain.runs[1].resolve(chainOk(makeState(["last"]), [last]));
+    await second.done;
 
-    const results = [makeFinalResult("call-1", "allow")];
-    chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
-    await handle.done;
-
-    expect(await runner.join({ toolCallId: "call-1", captureDigest: "cap-2" })).toEqual({
-      decision: "blocked",
-      reason: "capture-mismatch",
-    });
-    expect(
-      await runner.join({ toolCallId: "call-1", captureDigest: "capture-digest-1" }),
-    ).toEqual({ decision: "allow", result: results[0] });
+    expect(await first.join("call-0")).toEqual({ decision: "allow", result: firstResults[0] });
+    expect(await second.join("last")).toEqual({ decision: "deny", result: last });
   });
 });
 
@@ -955,10 +890,6 @@ describe("createStepRunner: step directory", () => {
     const { runner, chain } = makeRunner();
     const handle = beginOk(runner);
 
-    expect(await runner.join({ toolCallId: "call-1", cwd: "/elsewhere" })).toEqual({
-      decision: "blocked",
-      reason: "capture-mismatch",
-    });
     expect(await handle.join("call-1", { cwd: "/elsewhere" })).toEqual({
       decision: "blocked",
       reason: "capture-mismatch",
@@ -979,11 +910,11 @@ describe("createStepRunner: step directory", () => {
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
     await handle.done;
 
-    expect(await runner.join({ toolCallId: "call-1", cwd: "/elsewhere" })).toEqual({
+    expect(await handle.join("call-1", { cwd: "/elsewhere" })).toEqual({
       decision: "blocked",
       reason: "capture-mismatch",
     });
-    expect(await runner.join({ toolCallId: "call-1", cwd: STEP_CWD })).toEqual({
+    expect(await handle.join("call-1", { cwd: STEP_CWD })).toEqual({
       decision: "allow",
       result: results[0],
     });
@@ -995,6 +926,13 @@ describe("createStepRunner: step directory", () => {
 // ---------------------------------------------------------------------------
 
 describe("createStepRunner: audit envelope", () => {
+  function emit(input: RunStepChainInput, event:
+    | { readonly kind: "node"; readonly entry: ChainAuditEntry }
+    | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
+    | { readonly kind: "unit-change"; readonly changes: readonly ChainUnitChange[] }): void {
+    input.onAudit?.({ sessionId: input.capture.sessionId, generation: input.generation,
+      stepKey: input.capture.stepKey, captureDigest: input.capture.digest, ...event });
+  }
   const nodeEntry: ChainAuditEntry = {
     kind: "node",
     nodeId: "builtin/rules",
@@ -1025,9 +963,9 @@ describe("createStepRunner: audit envelope", () => {
 
   it("completes node events with the step identity and omits embedded command fragments", () => {
     const chain = createInlineChain((input) => {
-      input.host?.log(nodeEntry);
-      input.host?.nodeStarted?.(startEntry);
-      input.host?.unitsAccepted?.(unitChanges);
+      emit(input, { kind: "node", entry: nodeEntry });
+      emit(input, { kind: "node-start", entry: startEntry });
+      emit(input, { kind: "unit-change", changes: unitChanges });
       return new Promise<RunStepChainResult>(() => undefined);
     });
     const { runner, audit } = makeRunner({ chain });
@@ -1038,6 +976,7 @@ describe("createStepRunner: audit envelope", () => {
     expect(audit).toEqual([
       {
         kind: "node",
+        sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
         captureDigest: "capture-digest-1",
@@ -1045,6 +984,7 @@ describe("createStepRunner: audit envelope", () => {
       },
       {
         kind: "node-start",
+        sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
         captureDigest: "capture-digest-1",
@@ -1052,6 +992,7 @@ describe("createStepRunner: audit envelope", () => {
       },
       {
         kind: "unit-change",
+        sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
         captureDigest: "capture-digest-1",
@@ -1062,7 +1003,7 @@ describe("createStepRunner: audit envelope", () => {
 
   it("leaves reasons without embedded commands untouched", () => {
     const chain = createInlineChain((input) => {
-      input.host?.log({
+      emit(input, { kind: "node", entry: {
         kind: "node",
         nodeId: "builtin/mode",
         position: "post",
@@ -1071,7 +1012,7 @@ describe("createStepRunner: audit envelope", () => {
         revisionAfter: 3,
         outcome: "noop",
         reason: { code: "MODE_ELEVATION_DENIED", detail: "network-needs-approval" },
-      });
+      } });
       return new Promise<RunStepChainResult>(() => undefined);
     });
     const { runner, audit } = makeRunner({ chain });
@@ -1088,7 +1029,7 @@ describe("createStepRunner: audit envelope", () => {
 
   it("redacts the Bash fragment embedded by the structure-analysis reason format", () => {
     const chain = createInlineChain((input) => {
-      input.host?.log({
+      emit(input, { kind: "node", entry: {
         kind: "node",
         nodeId: "builtin/structure-analysis",
         position: "front",
@@ -1097,7 +1038,7 @@ describe("createStepRunner: audit envelope", () => {
         revisionAfter: 1,
         outcome: "fault",
         reason: { code: "APPROVAL_ERROR", detail: "structure:bash:2:rm -rf /tmp/secret" },
-      });
+      } });
       return new Promise<RunStepChainResult>(() => undefined);
     });
     const { runner, audit } = makeRunner({ chain });
@@ -1120,12 +1061,12 @@ describe("createStepRunner: audit envelope", () => {
     });
     const handle = beginOk(runner);
 
-    chain.runs[0].input.host?.log(nodeEntry);
+    emit(chain.runs[0].input, { kind: "node", entry: nodeEntry });
     const results = [makeFinalResult("call-1", "allow")];
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
 
     expect(await handle.join("call-1")).toEqual({ decision: "allow", result: results[0] });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 });
 
@@ -1183,7 +1124,7 @@ describe("createStepRunner: onFinal observer", () => {
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
 
     expect(await handle.join("call-1")).toEqual({ decision: "deny", result: results[0] });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 });
 
@@ -1204,12 +1145,7 @@ describe("createStepRunner: generation fencing at publication", () => {
 
     expect(await join).toEqual({ decision: "blocked", reason: "generation-stale" });
     expect(onFinalSeen).toHaveLength(0);
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
-    // A late join never sees the old allow either.
-    expect(await runner.join({ toolCallId: "call-1" })).toEqual({
-      decision: "blocked",
-      reason: "generation-stale",
-    });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 
   it("treats an unavailable current generation as stale at publication", async () => {
@@ -1246,21 +1182,14 @@ describe("createStepRunner: invalidate and dispose", () => {
     runner.invalidate();
 
     expect(await secondJoin).toEqual({ decision: "blocked", reason: "aborted" });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 0 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
     expect(runner.hasStep("step-2")).toBe(false);
-    expect(runner.hasCall("call-1")).toBe(false);
-    expect(await runner.join({ toolCallId: "call-1" })).toEqual({
-      decision: "blocked",
-      reason: "unknown-step",
-    });
+    expect(await first.join("call-1")).toEqual({ decision: "blocked", reason: "generation-stale" });
 
     // The still-running chain cannot satisfy a join after invalidation.
     chain.runs[1].resolve(chainOk(makeState(["call-2"]), [makeFinalResult("call-2", "allow")]));
     await flushAsync();
-    expect(await runner.join({ toolCallId: "call-2" })).toEqual({
-      decision: "blocked",
-      reason: "unknown-step",
-    });
+    expect(await second.join("call-2")).toEqual({ decision: "blocked", reason: "duplicate-call" });
   });
 
   it("disposes idempotently, blocks active calls as disposed and releases learning once", async () => {
@@ -1273,14 +1202,14 @@ describe("createStepRunner: invalidate and dispose", () => {
     runner.dispose();
 
     expect(await join).toEqual({ decision: "blocked", reason: "disposed" });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 0 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
     expect(learning.disposeCount()).toBe(1);
     expect(beginFailure(runner)).toBe("invalid-input");
 
     // A chain result arriving after dispose is ignored; the step facts are gone.
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), [makeFinalResult("call-1", "allow")]));
     await flushAsync();
-    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "unknown-call" });
+    expect(await handle.join("call-1")).toEqual({ decision: "blocked", reason: "duplicate-call" });
   });
 });
 
@@ -1289,22 +1218,15 @@ describe("createStepRunner: invalidate and dispose", () => {
 // ---------------------------------------------------------------------------
 
 describe("createStepRunner: duplicate step", () => {
-  it("rejects re-beginning a step while its settled results are still joinable", async () => {
-    const { runner, chain, clock } = makeRunner({ limits: { settledRetentionMs: 1_000 } });
+  it("allows a completed step to release capacity while its handle retains results", async () => {
+    const { runner, chain } = makeRunner();
     const first = beginOk(runner);
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), [makeFinalResult("call-1", "allow")]));
     await first.done;
 
-    expect(beginFailure(runner)).toBe("duplicate-step");
-    expect(beginFailure(runner, { capture: makeCapture({ digest: "capture-digest-2" }) })).toBe(
-      "capture-mismatch",
-    );
-    expect(chain.runs).toHaveLength(1);
-
-    // The new step can only start once the previous step's window is gone.
-    clock.advance(1_000);
     beginOk(runner, { capture: makeCapture({ digest: "capture-digest-2" }) });
     expect(chain.runs).toHaveLength(2);
+    expect(await first.join("call-1")).toMatchObject({ decision: "allow" });
   });
 });
 
@@ -1403,7 +1325,7 @@ describe("createStepRunner: deferred learning", () => {
 
     expect(await join).toEqual({ decision: "allow", result: results[0] });
     await flushAsync();
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
 
     const rejecting: StepRunnerLearningPort = {
       finalize: () => Promise.reject(new Error("commit down")),
@@ -1442,7 +1364,7 @@ describe("createStepRunner: join boundaries", () => {
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
     // The step still delivers its own result to a caller that did not abort.
     expect(await handle.join("call-1")).toEqual({ decision: "allow", result: results[0] });
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0, settledCalls: 1 });
+    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
   });
 
   it("answers an already aborted join signal with a blocked aborted outcome", async () => {
@@ -1455,11 +1377,6 @@ describe("createStepRunner: join boundaries", () => {
       decision: "blocked",
       reason: "aborted",
     });
-    expect(await runner.join({ toolCallId: "call-1", signal: caller.signal })).toEqual({
-      decision: "blocked",
-      reason: "aborted",
-    });
-
     const results = [makeFinalResult("call-1", "allow")];
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), results));
     expect(await handle.join("call-1")).toEqual({ decision: "allow", result: results[0] });
@@ -1467,10 +1384,6 @@ describe("createStepRunner: join boundaries", () => {
 
   it("rejects an empty tool call id with invalid-input", async () => {
     const { runner } = makeRunner();
-    expect(await runner.join({ toolCallId: "" })).toEqual({
-      decision: "blocked",
-      reason: "invalid-input",
-    });
     const handle = beginOk(runner);
     expect(await handle.join("")).toEqual({ decision: "blocked", reason: "invalid-input" });
   });

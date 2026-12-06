@@ -9,7 +9,7 @@ import { EgressService } from "#sandbox/egress/index";
 import type { SandboxExecutionRequest } from "#sandbox/types";
 import {
   compileTestRequest,
-  makeInvocation,
+  makeExecutionCall,
 } from "../fixtures/harness";
 
 const PLAN_WORKSPACE = join(tmpdir(), "egress-service-plan-workspace");
@@ -17,20 +17,10 @@ const PLAN_WORKSPACE = join(tmpdir(), "egress-service-plan-workspace");
 function destinationPlan(workspace: string, host: string, port?: number): SandboxExecutionRequest {
   const destination = port === undefined ? { host } : { host, port };
   return compileTestRequest({
-    invocation: makeInvocation({
+    call: makeExecutionCall({
       cwd: workspace,
       toolName: "bash",
       args: { command: "curl example" },
-      scopes: [
-        {
-          id: "scope-1",
-          surface: "test",
-          target: port === undefined ? host : `${host}:${port}`,
-          access: "network",
-          state: "allow",
-          source: "test",
-        },
-      ],
     }),
     operation: { kind: "shell", command: "curl example" },
     workspace,

@@ -13,7 +13,7 @@ import {
   compileTestRequest,
   createTestLayout,
   makeController,
-  makeInvocation,
+  makeExecutionCall,
   removeTestLayout,
   waitFor,
   type TestLayout,
@@ -28,7 +28,7 @@ useInvalidationCleanup();
 
 function planFor(workspace: string, requestId: string) {
   return compileTestRequest({
-    invocation: makeInvocation({ cwd: workspace, requestId, toolCallId: requestId }),
+    call: makeExecutionCall({ cwd: workspace, requestId, toolCallId: requestId }),
     operation: { kind: "shell", command: "ignored" },
     workspace,
     deadlineMs: 10_000,
@@ -179,23 +179,17 @@ describe("the validity lease reaches every wait the controller owns", () => {
     }
   });
 
-  it("refuses a call whose final config read advanced the policy", async () => {
-    let policy = "r1";
+  it("refuses a call when config changes during plan preparation", async () => {
+    let config = "c1";
     let armed = false;
     const harness = await createInvalidationHarness({
-      policy: () => policy,
-      approvedScope: () => {
-        armed = true;
-        return { filesystem: [] };
-      },
+      beforePlan: () => { armed = true; },
       readConfigRevision: () => {
-        // The reader's own observable effect moves a different revision, so
-        // the policy value read just before it is already stale.
         if (armed) {
           armed = false;
-          policy = "r2";
+          config = "c2";
         }
-        return "c1";
+        return config;
       },
     });
     const target = join(harness.layout.workspace, "mixed-facts.txt");
@@ -207,7 +201,7 @@ describe("the validity lease reaches every wait the controller owns", () => {
 
     expect(result).not.toContain("private-value");
     expect(harness.records).toHaveLength(0);
-    expect(policy).toBe("r2");
+    expect(config).toBe("c2");
   });
 
   it("refuses a host that never reports the same revisions twice, within a bounded number of reads", async () => {
@@ -217,8 +211,7 @@ describe("the validity lease reaches every wait the controller owns", () => {
       configRevision: "c1",
       readConfigRevision: () => {
         configReads += 1;
-        // Every read hands back a different value, so no two consecutive
-        // passes can agree and the snapshot can never settle.
+        // Every read hands back a different value, so the config cannot settle.
         config = config === "c1" ? "c2" : "c1";
         return config;
       },
@@ -233,19 +226,18 @@ describe("the validity lease reaches every wait the controller owns", () => {
     expect(result).toBe("Host check failed.");
     expect(result).not.toContain("private-value");
     expect(harness.records).toHaveLength(0);
-    // One capture read plus the bounded validation passes; never a spin.
+    // One execution-entry read plus bounded validity checks; never a spin.
     expect(configReads).toBeLessThanOrEqual(8);
     expect(harness.adapter.outstandingWork()).toEqual({
       leasedSessions: 0,
-      capturedExecutions: 0,
       activeCalls: 0,
     });
   });
 
-  it("refuses a real tool call whose policy advanced while it waited in the queue", async () => {
-    let policy = "r1";
+  it("refuses a real tool call whose config advanced while it waited in the queue", async () => {
+    let config = "c1";
     const harness = await createInvalidationHarness({
-      policy: () => policy,
+      readConfigRevision: () => config,
       scenario: "slow",
       maxConcurrent: 1,
     });
@@ -259,7 +251,7 @@ describe("the validity lease reaches every wait the controller owns", () => {
     const pending = harness.runCall("read", "queued-policy", { path: target });
     await waitFor(() => harness.controller.queuedCount === 1);
 
-    policy = "r2";
+    config = "c2";
     await harness.controller.cancel("queue-holder");
     const result = await outcomeText(pending);
     await holder;
@@ -269,7 +261,6 @@ describe("the validity lease reaches every wait the controller owns", () => {
     expect(harness.controller.queuedCount).toBe(0);
     expect(harness.adapter.outstandingWork()).toEqual({
       leasedSessions: 0,
-      capturedExecutions: 0,
       activeCalls: 0,
     });
   }, 20_000);
@@ -305,7 +296,6 @@ describe("the validity lease reaches every wait the controller owns", () => {
     expect(records[0]?.code).toBe("sandbox-deadline-exceeded");
     expect(harness.adapter.outstandingWork()).toEqual({
       leasedSessions: 0,
-      capturedExecutions: 0,
       activeCalls: 0,
     });
   }, 30_000);
@@ -363,30 +353,21 @@ describe("outstanding work stays bounded", () => {
     expect(existsSync(target)).toBe(true);
     expect(harness.adapter.outstandingWork()).toEqual({
       leasedSessions: 0,
-      capturedExecutions: 0,
       activeCalls: 0,
     });
   });
 
-  it("releases the session index on dispose even with a capture outstanding", async () => {
-    const harness = await createInvalidationHarness({ holdVerification: () => true });
-    const target = join(harness.layout.workspace, "dispose-pending.txt");
-    const pending = harness.pendingCall(
-      "write",
-      "dispose-pending",
-      { path: target, content: "late" },
-    );
-    await harness.verificationEntered;
+  it("releases the session index on dispose while execution is active", async () => {
+    const harness = await createInvalidationHarness({ scenario: "slow", maxConcurrent: 1 });
+    const pending = harness.pendingCall("bash", "dispose-pending", { command: "ignored" });
+    await waitFor(() => harness.adapter.outstandingWork().activeCalls === 1);
     expect(harness.adapter.outstandingWork().leasedSessions).toBe(1);
 
     await harness.adapter.dispose();
-    harness.releaseVerification();
-    await pending;
+    await outcomeText(pending);
 
-    expect(existsSync(target)).toBe(false);
     expect(harness.adapter.outstandingWork()).toEqual({
       leasedSessions: 0,
-      capturedExecutions: 0,
       activeCalls: 0,
     });
   });
@@ -436,7 +417,6 @@ describe("outstanding work stays bounded", () => {
     expect(harness.records.filter((r) => r.toolCallId === "bound-third")).toHaveLength(0);
     expect(harness.adapter.outstandingWork()).toEqual({
       leasedSessions: 0,
-      capturedExecutions: 0,
       activeCalls: 0,
     });
   }, 20_000);
@@ -465,55 +445,37 @@ describe("outstanding work stays bounded", () => {
     }
   });
 
-  it("does not let a cleared session id reuse the identity of a new approval", async () => {
-    const harness = await createInvalidationHarness({
-      holdVerification: (toolCallId) => toolCallId === "aba-old",
-    });
-    const staleTarget = join(harness.layout.workspace, "aba-stale.txt");
+  it("lets a reused session id start a new call while the cleared call settles", async () => {
+    const harness = await createInvalidationHarness({ scenario: "slow", maxConcurrent: 2 });
     const freshTarget = join(harness.layout.workspace, "aba-fresh.txt");
 
-    const stale = harness.pendingCall(
-      "write",
-      "aba-old",
-      { path: staleTarget, content: "stale" },
-    );
-    await harness.verificationEntered;
-    await harness.adapter.clearSession(SESSION_ID);
-
-    // A fresh approval taken after the clear gets a different lease object.
-    await harness.runCall("write", "aba-new", { path: freshTarget, content: "fresh" });
-    harness.releaseVerification();
-    await outcomeText(stale);
+    const stale = harness.pendingCall("bash", "aba-old", { command: "ignored" });
+    const staleResult = outcomeText(stale);
+    await waitFor(() => harness.adapter.outstandingWork().activeCalls === 1);
+    const clearing = harness.adapter.clearSession(SESSION_ID);
+    const fresh = harness.runCall("write", "aba-new", { path: freshTarget, content: "fresh" });
+    await Promise.all([clearing, fresh]);
+    await staleResult;
 
     expect(readFileSync(freshTarget, "utf8")).toBe("fresh");
-    expect(existsSync(staleTarget)).toBe(false);
-    expect(harness.records.filter((r) => r.toolCallId === "aba-old")).toHaveLength(0);
+    expect(harness.records.find(r => r.toolCallId === "aba-old")?.state).toBe("cancelled");
     expect(harness.adapter.outstandingWork().leasedSessions).toBe(0);
   });
 
-  it("holds one session claim per session so a clear cannot free another's", async () => {
-    const harness = await createInvalidationHarness({
-      holdVerification: (toolCallId) => toolCallId.startsWith("mixed-"),
-      maxConcurrent: 2,
-    });
+  it("clears one session lease without canceling another session's execution", async () => {
+    const harness = await createInvalidationHarness({ scenario: "slow", maxConcurrent: 2 });
     const clearedTarget = join(harness.layout.workspace, "mixed-cleared.txt");
     const keptTarget = join(harness.layout.workspace, "mixed-kept.txt");
 
-    const cleared = harness.pendingCall(
-      "write",
-      "mixed-cleared",
-      { path: clearedTarget, content: "x" },
-      "session-a",
-    );
+    const cleared = harness.pendingCall("write", "mixed-cleared", { path: clearedTarget, content: "x" }, "session-a");
     const kept = harness.pendingCall(
       "write",
       "mixed-kept",
       { path: keptTarget, content: "y" },
       "session-b",
     );
-    await waitFor(() => harness.adapter.outstandingWork().leasedSessions === 2);
+    await waitFor(() => harness.adapter.outstandingWork().activeCalls === 2);
     await harness.adapter.clearSession("session-a");
-    harness.releaseVerification();
 
     await outcomeText(cleared);
     await kept;
@@ -522,7 +484,6 @@ describe("outstanding work stays bounded", () => {
     expect(existsSync(clearedTarget)).toBe(false);
     expect(harness.adapter.outstandingWork()).toEqual({
       leasedSessions: 0,
-      capturedExecutions: 0,
       activeCalls: 0,
     });
   });

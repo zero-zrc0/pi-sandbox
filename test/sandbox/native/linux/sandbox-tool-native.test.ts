@@ -13,7 +13,7 @@ import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
 import { parseRuntimeManifest } from "#sandbox/runtime-manifest";
 import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
 import type { SandboxExecutionRequest } from "#sandbox/types";
-import { compileTestRequest as compileBaseTestPlan, makeInvocation } from "../../fixtures/harness";
+import { compileTestRequest as compileBaseTestPlan, makeExecutionCall } from "../../fixtures/harness";
 import { installLinuxTestRuntime } from "../../fixtures/runtime";
 import {
   COUNTER_MODULE,
@@ -127,19 +127,15 @@ describe.skipIf(process.platform !== "linux")("native Linux sandbox tool", () =>
     readonly config?: Record<string, string>;
     readonly deadlineMs?: number;
   }): SandboxExecutionRequest {
-    const invocation = makeInvocation({
+    const invocation = makeExecutionCall({
       cwd: layout.workspace,
       toolName: TOOL_NAME,
       args: options.arguments ?? {},
       requestId: options.requestId,
       toolCallId: options.toolCallId,
-      scopes: [
-        { id: "sandbox-tool:module", surface: "path_read", target: layout.modules, access: "read", state: "allow", source: "native-test" },
-        { id: "sandbox-tool:state", surface: "path_write", target: layout.stateDirectory, access: "write", state: "allow", source: "native-test" },
-      ],
     });
     return compileTestRequest({
-      invocation,
+      call: invocation,
       operation: {
         kind: "sandbox-tool",
         name: TOOL_NAME,
