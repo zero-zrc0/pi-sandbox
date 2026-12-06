@@ -10,7 +10,7 @@ import {
 const CWD = "/work/project";
 
 function unit(unitId: string): UnitState {
-  return { unitId, decision: "ask", reason: "initial", source: "initial", history: [] };
+  return { unitId, reason: "initial" };
 }
 
 function callState(
@@ -23,6 +23,9 @@ function callState(
     arguments: args,
     argumentsDigest: "arguments-digest",
     digest: "call-digest",
+    decision: "unknown",
+    source: "",
+    history: [],
     units: [unit("call-1:u1")],
   };
 }

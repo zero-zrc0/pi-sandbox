@@ -43,13 +43,10 @@ function callState(
     arguments: { command },
     argumentsDigest: "arguments-digest",
     digest: CALL_DIGEST,
-    units: unitIds.map((unitId) => ({
-      unitId,
-      decision: "ask",
-      reason: "initial",
-      source: "initial",
-      history: [],
-    })),
+    decision: "unknown",
+    source: "",
+    history: [],
+    units: unitIds.map((unitId) => ({ unitId, reason: "initial" })),
   };
 }
 
@@ -289,6 +286,8 @@ describe("call and view selection", () => {
         workingDirectory: WINDOWS_CWD,
         pathRuleCandidates: [],
         externalAccesses: [],
+        parsed: true,
+        parseUnresolved: false,
       },
       options: { platform: "win32", cwd: WINDOWS_CWD },
     });
@@ -817,7 +816,7 @@ describe("powershell access facts", () => {
       ...fixture.call,
       units: [
         ...fixture.call.units,
-        { unitId: extraUnitId, decision: "ask", reason: "initial", source: "initial", history: [] },
+        { unitId: extraUnitId, reason: "initial" },
       ],
     };
     const projection = requireProjection(await projectShellFacts({

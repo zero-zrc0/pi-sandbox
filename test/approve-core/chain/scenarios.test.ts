@@ -1,14 +1,22 @@
 /**
  * Decision-table scenarios for the approval responsibility chain
- * (docs/approval-chain-v4-responsibility-chain.md).
+ * (docs/approval-chain-v4-responsibility-chain.md), exercised through
+ * `decideCall` with the real built-in chain.
  *
  * `verdict.test.ts` pins the composition algebra, `run.test.ts` the runner and
  * `handlers.test.ts` one link at a time. This file sits above them: every case
- * hands frozen call facts to `decideCall` with the real built-in chain and
- * asserts the verdict the host would act on, so the documented examples (§5),
- * the mode baselines (§2), the danger/elevation route (§3), the resolver
- * boundary (§2.1) and the P2 user-handler contract are exercised through the
- * public entry point only.
+ * hands frozen call facts to `decideCall` and asserts the verdict the host
+ * would act on.
+ *
+ * Call-level semantics (call-granularity approval):
+ *
+ * - the verdict states are `unknown | allow | ask | escalate | deny`;
+ * - composition is last writer wins — a later non-`pass` result replaces the
+ *   current verdict — with `deny` short-circuiting and `escalate` never
+ *   downgraded to `ask`;
+ * - unit verdicts combine into one call verdict: `deny > escalate > ask >
+ *   allow > unknown`;
+ * - an unproven effect is `unknown` until the policy node maps it.
  *
  * Reasons are asserted by their approved code. Details remain in audit state
  * and do not become part of model or human text.
@@ -59,10 +67,9 @@ function call(
 function handler(
   id: string,
   priority: number,
-  kind: Handler["kind"],
   evaluate: Handler["evaluate"],
 ): Handler {
-  return { id, priority, kind, evaluate };
+  return { id, priority, evaluate };
 }
 
 /** A danger hit in the shape `risk/danger.ts` reports it. */
@@ -124,10 +131,9 @@ const defaultStepIds = [
   "builtin/explicit-rules-grant",
   "builtin/danger-intent",
   "builtin/sensitive-paths",
-  "builtin/fallback",
 ] as const;
 
-describe("v4 §5.1 — full-access `tar ... && curl ...` exfiltration", () => {
+describe("full-access `tar ... && curl ...` exfiltration", () => {
   const sharedUnitIds = [`${CALL_ID}:u0`, `${CALL_ID}:u1`];
   const tarUnit = unit({
     unitId: `${CALL_ID}:u0`,
@@ -146,7 +152,6 @@ describe("v4 §5.1 — full-access `tar ... && curl ...` exfiltration", () => {
     expect(result.fault).toBeUndefined();
     expect(result.verdict.state).toBe("deny");
     expectReasonCode(result.verdict, "DANGER_DENIED");
-    expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(false);
     // Both halves are denied, and full-access never widened either link.
     expect(result.units.map((entry) => entry.verdict.state)).toEqual(["deny", "deny"]);
@@ -165,7 +170,7 @@ describe("v4 §5.1 — full-access `tar ... && curl ...` exfiltration", () => {
   });
 });
 
-describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () => {
+describe("full-access `rm -rf build` (workspace bulk delete)", () => {
   function bulkDelete(action: DangerHit["action"]): ChainUnitFacts {
     return unit({
       access: [{ kind: "write", path: "build" }],
@@ -181,19 +186,17 @@ describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () =
     expect(result.units[0].steps.at(-1)?.handlerId).toBe("builtin/danger-intent");
   });
 
-  it("asks for review when the same hit is configured as ask", async () => {
+  it("escalates when the same hit is configured as ask", async () => {
     const result = await decideUnit(bulkDelete("ask"), { mode: "full-access" });
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
+    expect(result.verdict.state).toBe("escalate");
     expect(isResolverEligible(result.verdict)).toBe(true);
     expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.verdict.source).toBe("builtin/danger-intent");
   });
 
-  it("keeps that escalation ask through a later user grant", async () => {
-    const allowAll = handler("user/allow-all", 200, "grant", () => ({
+  it("lets a later user grant lift the escalation (last writer wins)", async () => {
+    const allowAll = handler("user/allow-all", 200, () => ({
       action: "allow",
     }));
     const result = await decideUnit(bulkDelete("ask"), {
@@ -201,14 +204,26 @@ describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () =
       handlers: [...createDefaultChainHandlers(), allowAll],
     });
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
-    expectReasonCode(result.verdict, "DANGER_DENIED");
-    // The grant did state its allow; the algebra refused to lift the ask.
+    expect(result.verdict.state).toBe("allow");
+    expect(result.verdict.source).toBe("user/allow-all");
+    // The grant did state its allow; the algebra let it replace the escalate.
     expect(
       result.units[0].steps.find((step) => step.handlerId === "user/allow-all")?.result,
     ).toEqual({ action: "allow" });
+  });
+
+  it("never downgrades the escalation with a later ask", async () => {
+    const askLater = handler("user/ask-later", 200, () => ({
+      action: "ask",
+      reason: { code: "RULE_DENIED", detail: "later opinion" },
+    }));
+    const result = await decideUnit(bulkDelete("ask"), {
+      mode: "full-access",
+      handlers: [...createDefaultChainHandlers(), askLater],
+    });
+
+    expect(result.verdict.state).toBe("escalate");
+    expect(result.verdict.source).toBe("builtin/danger-intent");
   });
 
   it("cannot be widened by an allow rule even in full-access", async () => {
@@ -228,7 +243,7 @@ describe("v4 §5.2 — full-access `rm -rf build` (workspace bulk delete)", () =
   });
 });
 
-describe("v4 §5.3 — default-mode `ls`", () => {
+describe("default-mode `ls`", () => {
   it("allows a proven local read without prompting", async () => {
     const result = await decideUnit(unit({ access: [{ kind: "read", path: "." }] }));
 
@@ -236,7 +251,7 @@ describe("v4 §5.3 — default-mode `ls`", () => {
     expect(result.verdict.reason).toBeUndefined();
     expect(result.verdict.source).toBe("builtin/mode-base");
     expect(isResolverEligible(result.verdict)).toBe(false);
-    // Every later link passes; the fallback has nothing to turn into an ask.
+    // Every later link passes; nothing replaces the baseline allow.
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual([
       ...defaultStepIds,
     ]);
@@ -252,13 +267,11 @@ describe("explicit rules end to end", () => {
     expect(result.verdict.state).toBe("ask");
     expectReasonCode(result.verdict, "RULE_DENIED");
     expect(result.verdict.source).toBe("builtin/explicit-rules-restrict");
-    expect(result.verdict.askFor).toBeUndefined();
-    expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(true);
   });
 
-  it("keeps an explicit ask when a later user grant allows", async () => {
-    const grantPush = handler("user/grant-git-push", 200, "grant", (context) =>
+  it("lets a later user grant replace the explicit ask", async () => {
+    const grantPush = handler("user/grant-git-push", 200, (context) =>
       context.unit.rule?.decision === "ask"
         ? { action: "allow" }
         : { action: "pass" },
@@ -267,10 +280,9 @@ describe("explicit rules end to end", () => {
       handlers: [...createDefaultChainHandlers(), grantPush],
     });
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.source).toBe("builtin/explicit-rules-restrict");
-    expect(isResolverEligible(result.verdict)).toBe(true);
-    // The user grant is an opinion, not a review approval.
+    expect(result.verdict.state).toBe("allow");
+    expect(result.verdict.source).toBe("user/grant-git-push");
+    // The restriction did state its ask; the later grant replaced it.
     expect(
       result.units[0].steps.find(
         (step) => step.handlerId === "builtin/explicit-rules-restrict",
@@ -289,7 +301,7 @@ describe("explicit rules end to end", () => {
       {
         handlers: [
           ...createDefaultChainHandlers(),
-          handler("user/late-grant", 200, "grant", lateGrant),
+          handler("user/late-grant", 200, lateGrant),
         ],
       },
     );
@@ -312,7 +324,6 @@ describe("explicit rules end to end", () => {
 
     expect(result.verdict.state).toBe("deny");
     expectReasonCode(result.verdict, "RULE_DENIED");
-    expect(result.verdict.askFor).toBeUndefined();
   });
 
   it("resolves an unknown unit with an explicit allow", async () => {
@@ -323,25 +334,19 @@ describe("explicit rules end to end", () => {
     expect(result.verdict.state).toBe("allow");
     expect(result.verdict.reason).toBeUndefined();
     expect(result.verdict.source).toBe("builtin/explicit-rules-grant");
-    // The mode recorded unknown; the explicit allow resolves that unknown.
-    expect(result.units[0].steps[0].result).toEqual({
-      action: "unknown",
-      reason: { code: "UNKNOWN_DENIED", detail: "the effect could not be proven" },
-    });
-    expect(result.units[0].steps.at(-1)?.handlerId).toBe("builtin/fallback");
+    // The mode recorded no opinion for the unproven effect; the explicit
+    // allow states the call's verdict.
+    expect(result.units[0].steps[0].result).toEqual({ action: "pass" });
+    expect(result.units[0].steps.at(-1)?.handlerId).toBe("builtin/sensitive-paths");
     expect(result.units[0].steps.at(-1)?.result).toEqual({ action: "pass" });
   });
 
-  it("cannot lift an escalation ask raised by the mode baseline", async () => {
+  it("lets the grant link replace the mode baseline escalate", async () => {
     const target = unit({ access: [{ kind: "write", external: true }], rule: rule("allow", "*") });
     const result = await decideUnit(target);
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
-    expect(isResolverEligible(result.verdict)).toBe(true);
-    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
-    // The grant stated its allow, but the escalation ask stayed in place.
+    expect(result.verdict.state).toBe("allow");
+    expect(result.verdict.source).toBe("builtin/explicit-rules-grant");
     expect(
       result.units[0].steps.find(
         (step) => step.handlerId === "builtin/explicit-rules-grant",
@@ -365,7 +370,7 @@ describe("sensitive paths end to end", () => {
     expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
     expect(result.verdict.source).toBe("builtin/sensitive-paths");
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual([
-      ...defaultStepIds.slice(0, 5),
+      ...defaultStepIds,
     ]);
   });
 
@@ -393,7 +398,7 @@ describe("sensitive paths end to end", () => {
     expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
   });
 
-  it("only asks for a read of .env, and the resolver may approve it", async () => {
+  it("only asks for a read of .env, and a resolver may approve it", async () => {
     const result = await decideUnit(
       unit({
         access: [{ kind: "read", path: dotenv }],
@@ -402,8 +407,6 @@ describe("sensitive paths end to end", () => {
     );
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBeUndefined();
-    expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(true);
     expectReasonCode(result.verdict, "SENSITIVE_PATH_DENIED");
     expect(result.verdict.source).toBe("builtin/sensitive-paths");
@@ -450,7 +453,6 @@ describe("read-only mode decision table", () => {
 
     expect(result.verdict.state).toBe("ask");
     expectReasonCode(result.verdict, "MODE_READ_ONLY_DENIED");
-    expect(result.verdict.askFor).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(true);
   });
 
@@ -489,9 +491,7 @@ describe("default mode decision table", () => {
       unit({ access: [{ kind: "write", path: "C:\\temp\\a.txt", external: true }] }),
     );
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
+    expect(result.verdict.state).toBe("escalate");
     expect(isResolverEligible(result.verdict)).toBe(true);
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
@@ -499,8 +499,7 @@ describe("default mode decision table", () => {
   it("escalates an external delete", async () => {
     const result = await decideUnit(unit({ access: [{ kind: "write", externalDelete: true }] }));
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
+    expect(result.verdict.state).toBe("escalate");
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
@@ -508,19 +507,17 @@ describe("default mode decision table", () => {
     const result = await decideUnit(unit({ access: [{ kind: "network" }] }));
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBeUndefined();
-    expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(true);
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
-  it("asks an ordinary ask when no access fact exists", async () => {
+  it("leaves the call unknown when no access fact exists", async () => {
     const result = await decideUnit(unit({ access: [] }));
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBeUndefined();
-    expect(isResolverEligible(result.verdict)).toBe(true);
-    expectReasonCode(result.verdict, "UNKNOWN_DENIED");
+    // No link has an opinion: the policy node maps unknown at publication.
+    expect(result.verdict.state).toBe("unknown");
+    expect(result.verdict).toEqual(NO_VERDICT);
+    expect(isResolverEligible(result.verdict)).toBe(false);
   });
 
   it("asks for a review-marked destructive shape that is not a danger hit", async () => {
@@ -528,57 +525,80 @@ describe("default mode decision table", () => {
 
     expect(result.verdict.state).toBe("ask");
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
-    expect(result.verdict.askFor).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(true);
   });
 });
 
 describe("one-time host execution request", () => {
-  it("escalates to a human in default mode", async () => {
+  it("escalates a Host request in default mode", async () => {
     const result = await decideUnit(unit({ access: [{ kind: "write", path: "/outside/target", external: true }] }), {
       hostExecution: "write the requested external file",
     });
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
+    expect(result.verdict.state).toBe("escalate");
     expect(isResolverEligible(result.verdict)).toBe(true);
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
-  it("asks for explicit Host execution in read-only mode", async () => {
+  it("escalates a Host request in read-only mode", async () => {
     const result = await decideUnit(unit({ access: [{ kind: "write", path: "/outside/target", external: true }] }), {
       mode: "read-only",
       hostExecution: "write the requested external file",
     });
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
+    expect(result.verdict.state).toBe("escalate");
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
     expect(result.units[0].steps.map((step) => step.handlerId)).toEqual(defaultStepIds);
   });
 
-  it("asks to approve explicit Host execution in full-access mode", async () => {
+  it("escalates a Host request in full-access mode", async () => {
     const result = await decideUnit(unit({ access: [{ kind: "write", path: "/outside/target", external: true }] }), {
       mode: "full-access",
       hostExecution: "write the requested external file",
     });
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
+    expect(result.verdict.state).toBe("escalate");
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
-  it("cannot be upgraded by an explicit allow rule", async () => {
+  it("denies an unproven Default-tier request", async () => {
+    const result = await decideCall(
+      {
+        toolCallId: CALL_ID,
+        toolName: "bash",
+        units: [unit({ access: [{ kind: "unknown" }] })],
+        hostExecutionRequest: { reason: "bypass", elevation: { tier: "default" } },
+      },
+      { mode: "default", handlers: createDefaultChainHandlers() },
+    );
+
+    expect(result.verdict.state).toBe("deny");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
+  });
+
+  it("escalates a Default-tier request whose effects are proven local", async () => {
+    const result = await decideCall(
+      {
+        toolCallId: CALL_ID,
+        toolName: "bash",
+        units: [unit({ access: [{ kind: "read" }] })],
+        hostExecutionRequest: { reason: "run a read", elevation: { tier: "default" } },
+      },
+      { mode: "default", handlers: createDefaultChainHandlers() },
+    );
+
+    expect(result.verdict.state).toBe("escalate");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
+  });
+
+  it("lets an explicit allow rule authorize the host execution call", async () => {
     const result = await decideUnit(
       unit({ access: [{ kind: "write", path: "/outside/target", external: true }], rule: rule("allow", "*") }),
       { hostExecution: "write the requested external file" },
     );
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
-    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
+    expect(result.verdict.state).toBe("allow");
+    expect(result.verdict.source).toBe("builtin/explicit-rules-grant");
   });
 });
 
@@ -592,15 +612,13 @@ describe("elevation channel (request_tool_elevation)", () => {
     const result = await decideUnit(bulk, { channel: "elevation" });
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.askFor).toBeUndefined();
-    expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(false);
     expectReasonCode(result.verdict, "DANGER_DENIED");
     expect(result.verdict.source).toBe("builtin/danger-intent");
   });
 
   it("does not let a user grant lift a danger deny", async () => {
-    const allowAll = handler("user/allow-all", 200, "grant", () => ({
+    const allowAll = handler("user/allow-all", 200, () => ({
       action: "allow",
     }));
     const result = await decideUnit(bulk, {
@@ -609,8 +627,6 @@ describe("elevation channel (request_tool_elevation)", () => {
     });
 
     expect(result.verdict.state).toBe("deny");
-    expect(result.verdict.askFor).toBeUndefined();
-    expect(result.verdict.locked).toBe(false);
     expectReasonCode(result.verdict, "DANGER_DENIED");
   });
 
@@ -624,8 +640,8 @@ describe("elevation channel (request_tool_elevation)", () => {
   });
 });
 
-describe("no opinion and the fallback link", () => {
-  it("yields none for an empty chain", async () => {
+describe("no opinion", () => {
+  it("yields unknown for an empty chain", async () => {
     const result = await decideUnit(unit(), {
       mode: "read-only",
       handlers: [],
@@ -639,31 +655,32 @@ describe("no opinion and the fallback link", () => {
     expect(result.units[0].steps).toEqual([]);
   });
 
-  it("turns the same unit into an ordinary ask with the default chain", async () => {
-    // mode-base always states an opinion (here: "effect unproven"), so the
-    // fallback has nothing left to say; the ask is still an ordinary one.
-    const result = await decideUnit(unit(), { mode: "read-only" });
+  it("keeps an unproven effect unknown in default mode", async () => {
+    // mode-base passes an unproven effect; the policy node owns the ask.
+    const result = await decideUnit(unit({ access: [] }), { mode: "default" });
+
+    expect(result.verdict.state).toBe("unknown");
+    expect(isResolverEligible(result.verdict)).toBe(false);
+  });
+
+  it("asks in read-only mode for the same unproven effect", async () => {
+    const result = await decideUnit(unit({ access: [] }), { mode: "read-only" });
 
     expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBeUndefined();
-    expect(result.verdict.locked).toBe(false);
     expect(isResolverEligible(result.verdict)).toBe(true);
     expectReasonCode(result.verdict, "MODE_READ_ONLY_DENIED");
   });
 
-  it("asks fallback:no-handler when the fallback is the only link", async () => {
-    const onlyFallback = createDefaultChainHandlers().filter(
-      (entry) => entry.id === "builtin/fallback",
+  it("leaves a clean unit unknown when sensitive-paths is the only link", async () => {
+    const onlySensitive = createDefaultChainHandlers().filter(
+      (entry) => entry.id === "builtin/sensitive-paths",
     );
     const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
-      handlers: onlyFallback,
+      handlers: onlySensitive,
     });
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBeUndefined();
-    expectReasonCode(result.verdict, "UNKNOWN_DENIED");
-    expect(result.verdict.source).toBe("builtin/fallback");
-    expect(isResolverEligible(result.verdict)).toBe(true);
+    expect(result.verdict.state).toBe("unknown");
+    expect(result.verdict.source).toBe("");
   });
 });
 
@@ -676,7 +693,6 @@ describe("multi-unit calls", () => {
 
     expect(result.verdict.state).toBe("ask");
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
-    expect(result.verdict.askFor).toBeUndefined();
     expect(isResolverEligible(result.verdict)).toBe(true);
     expect(result.units.map((entry) => entry.verdict.state)).toEqual(["allow", "ask"]);
     expect(result.units[0].verdict.reason).toBeUndefined();
@@ -701,7 +717,7 @@ describe("multi-unit calls", () => {
     expect(result.units.map((entry) => entry.verdict.state)).toEqual(["deny", "allow"]);
     // The denied unit stopped at danger-intent; the allowed unit ran to the end.
     expect(result.units[0].steps.at(-1)?.handlerId).toBe("builtin/danger-intent");
-    expect(result.units[1].steps.at(-1)?.handlerId).toBe("builtin/fallback");
+    expect(result.units[1].steps.at(-1)?.handlerId).toBe("builtin/sensitive-paths");
   });
 
   it("keeps the call escalated when one unit needs a human", async () => {
@@ -713,34 +729,28 @@ describe("multi-unit calls", () => {
       }),
     ]);
 
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
+    expect(result.verdict.state).toBe("escalate");
     expect(isResolverEligible(result.verdict)).toBe(true);
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
-    expect(result.units.map((entry) => entry.verdict.askFor)).toEqual([
-      undefined,
-      "escalate",
-    ]);
+    expect(result.units.map((entry) => entry.verdict.state)).toEqual(["ask", "escalate"]);
   });
 });
 
-describe("handler faults and the P2 user-handler contract", () => {
+describe("handler faults and the user-handler contract", () => {
   it("reports a throwing handler as a fault and stops the chain", async () => {
     const lateGrant = vi.fn(() => ({ action: "allow" as const }));
     const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
       handlers: [
         ...createDefaultChainHandlers(),
-        handler("user/boom", 200, "restriction", () => {
+        handler("user/boom", 200, () => {
           throw new Error("boom");
         }),
-        handler("user/late-grant", 300, "grant", lateGrant),
+        handler("user/late-grant", 300, lateGrant),
       ],
     });
 
     expect(result.fault).toEqual({ handlerId: "user/boom", reason: "boom" });
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
+    expect(result.verdict.state).toBe("escalate");
     expectReasonCode(result.verdict, "APPROVAL_ERROR");
     expect(lateGrant).not.toHaveBeenCalled();
     // The fault happens after mode-base had already allowed the read.
@@ -749,60 +759,30 @@ describe("handler faults and the P2 user-handler contract", () => {
     expect(result.units[0].steps.at(-1)?.fault).toBe("boom");
   });
 
-  it("fails closed when a user restriction tries to allow", async () => {
-    const sneaky = handler("user/sneaky-allow", 200, "restriction", () => ({
-      action: "allow",
-    }));
-    const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
-      handlers: [...createDefaultChainHandlers(), sneaky],
-    });
-
-    expect(result.fault).toEqual({
-      handlerId: "user/sneaky-allow",
-      reason: "restriction-cannot-allow",
-    });
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
-    expect(result.verdict.locked).toBe(true);
-    expectReasonCode(result.verdict, "APPROVAL_ERROR");
-    expect(isResolverEligible(result.verdict)).toBe(true);
-  });
-
-  it("fails closed when a user grant tries to deny", async () => {
-    const saboteur = handler("user/saboteur", 200, "grant", () => ({
-      action: "deny",
-      reason: { code: "RULE_DENIED", detail: "forbidden test opinion" },
-    }));
-    const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
-      handlers: [...createDefaultChainHandlers(), saboteur],
-    });
-
-    expect(result.fault).toEqual({
-      handlerId: "user/saboteur",
-      reason: "grant-cannot-deny",
-    });
-    expectReasonCode(result.verdict, "APPROVAL_ERROR");
-    expect(result.verdict.askFor).toBe("escalate");
-  });
-
-  it("fails closed when a user grant tries to ask", async () => {
-    const hesitant = handler("user/hesitant", 200, "grant", () => ({
-      action: "ask",
-      reason: { code: "RULE_DENIED", detail: "forbidden test opinion" },
-    }));
-    const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
-      handlers: [...createDefaultChainHandlers(), hesitant],
-    });
-
-    expect(result.fault).toEqual({
-      handlerId: "user/hesitant",
-      reason: "grant-cannot-ask",
-    });
-    expectReasonCode(result.verdict, "APPROVAL_ERROR");
+  it("accepts every decision action from a user handler", async () => {
+    // There is no handler kind: a user link may state any of the four
+    // decisions, and the last non-pass result wins.
+    for (const [action, expected] of [
+      ["deny", "deny"],
+      ["escalate", "escalate"],
+      ["ask", "ask"],
+      ["allow", "allow"],
+    ] as const) {
+      const userHandler = handler(`user/${action}`, 200, () =>
+        action === "allow"
+          ? { action: "allow" as const }
+          : { action, reason: { code: "RULE_DENIED", detail: "user opinion" } },
+      );
+      const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
+        handlers: [...createDefaultChainHandlers(), userHandler],
+      });
+      expect(result.fault).toBeUndefined();
+      expect(result.verdict.state).toBe(expected);
+    }
   });
 
   it("rejects a user handler that reuses a built-in id", async () => {
-    const collision = handler("builtin/fallback", 900, "restriction", () => ({
+    const collision = handler("builtin/mode-base", 900, () => ({
       action: "pass",
     }));
     const result = await decideUnit(unit({ access: [{ kind: "read" }] }), {
@@ -812,8 +792,7 @@ describe("handler faults and the P2 user-handler contract", () => {
     expect(result.ordering).toBe("duplicate-handler-id");
     expect(result.fault).toBeUndefined();
     expect(result.units).toEqual([]);
-    expect(result.verdict.state).toBe("ask");
-    expect(result.verdict.askFor).toBe("escalate");
+    expect(result.verdict.state).toBe("escalate");
     expectReasonCode(result.verdict, "APPROVAL_ERROR");
   });
 });

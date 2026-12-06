@@ -25,6 +25,7 @@ import {
   allowVerdict,
   askVerdict,
   denyVerdict,
+  escalateVerdict,
   NO_VERDICT,
   unknownVerdict,
   type HandlerResult,
@@ -367,7 +368,6 @@ describe("sandbox-default-run metadata", () => {
     expect(handler.id).toBe(SANDBOX_DEFAULT_RUN_ID);
     expect(handler.priority).toBe(60);
     expect(handler.priority).toBe(SANDBOX_DEFAULT_RUN_PRIORITY);
-    expect(handler.kind).toBe("base");
     expect(Object.isFrozen(handler)).toBe(true);
   });
 });
@@ -375,6 +375,11 @@ describe("sandbox-default-run metadata", () => {
 describe("sandbox-default-run allows", () => {
   it("resolves an unknown verdict with a valid receipt in default", async () => {
     const context = makeContext({ unit: { access: [{ kind: "write" }] } });
+    expect(await opinion(context)).toEqual({ action: "allow" });
+  });
+
+  it("resolves a verdict no link has spoken with a valid receipt", async () => {
+    const context = makeContext({ accumulated: NO_VERDICT });
     expect(await opinion(context)).toEqual({ action: "allow" });
   });
 
@@ -419,7 +424,7 @@ describe("sandbox-default-run allows", () => {
 
   it("preserves an explicit ask instead of default-running it", async () => {
     const context = makeContext({
-      accumulated: askVerdict(reason("rule asks for review", "RULE_DENIED"), "builtin/explicit-rules-restrict", { askFor: "allow" }),
+      accumulated: askVerdict(reason("rule asks for review", "RULE_DENIED"), "builtin/explicit-rules-restrict"),
     });
     expect(await opinion(context)).toEqual({ action: "pass" });
   });
@@ -467,11 +472,6 @@ describe("sandbox-default-run stays silent", () => {
     expect(await opinion(context)).toEqual({ action: "pass" });
   });
 
-  it("does not resolve a missing mode opinion", async () => {
-    const context = makeContext({ accumulated: NO_VERDICT });
-    expect(await opinion(context)).toEqual({ action: "pass" });
-  });
-
   it("passes when the ask was already lifted", async () => {
     const context = makeContext({ accumulated: allowVerdict("builtin/mode-base") });
     expect(await opinion(context)).toEqual({ action: "pass" });
@@ -484,14 +484,9 @@ describe("sandbox-default-run stays silent", () => {
 
   it("passes on an escalation ask", async () => {
     const context = makeContext({
-      accumulated: askVerdict(reason("host elevation", "MODE_ELEVATION_DENIED"), "builtin/mode-base", { askFor: "escalate" }),
+      accumulated: escalateVerdict(reason("host elevation", "MODE_ELEVATION_DENIED"), "builtin/mode-base"),
     });
     expect(await opinion(context)).toEqual({ action: "pass" });
-  });
-
-  it("passes on a locked ask", async () => {
-    const locked: Verdict = { state: "ask", locked: true, reason: reason("human denial", "HUMAN_DENIED"), source: "user" };
-    expect(await opinion(makeContext({ accumulated: locked }))).toEqual({ action: "pass" });
   });
 
   it("passes when the host issued no receipt", async () => {
