@@ -14,7 +14,9 @@ A Pi agent tool call can read or modify files, run shell commands, start child p
 
 ### Configurable approval pipeline
 
-The pipeline evaluates a tool call through ordered stages with distinct roles. Built-in stages cover structural analysis, caller and tool identity, rule evaluation, access assessment, and mode decisions. Bash, PowerShell, and external-command analysis can be enabled by configuration. LLM review, Decision review, and human approval can also be enabled as needed.
+The pipeline evaluates each tool call through ordered stages with distinct roles. Built-in stages cover structural analysis, caller and tool identity, and the policy node, which runs the responsibility chain over the call's facts. Bash, PowerShell, and external-command analysis can be enabled by configuration. LLM review, classifier review, and human approval can also be enabled as needed.
+
+Approval is per call: one tool call has at most one decision and one review, and the parsed fragments, access facts, and matched rules are analysis metadata only.
 
 ```text
 Tool call
@@ -23,7 +25,7 @@ Tool call
   → Filesystem, network, process, and other access assessment
   → Optional shell analysis and model review
   → Human review for requests that still need confirmation
-  → allow / ask / deny result
+  → allow / ask / escalate / deny result
 ```
 
 #### Why the pipeline is needed
@@ -34,9 +36,15 @@ The pipeline handles these questions in stages: it identifies the caller and too
 
 #### Approval results
 
+A call starts `unknown` and ends in one of the following states:
+
+- `unknown`: No node has an opinion yet. Publishing maps it to `allow`, or to `escalate` when the call carries a host-execution request.
 - `allow`: Continue to controlled execution within the approved scope.
-- `ask`: Request additional review; in Pi, the human approval node handles unresolved requests.
+- `ask`: Request additional review; in Pi, the human approval stage handles unresolved requests. An unresolved `ask` is never published.
+- `escalate`: An unresolved escalation request. Host execution happens only for a final `allow` on a call that carries a host-execution request; an unresolved `escalate` is blocked.
 - `deny`: Block the operation; later nodes cannot change it to allow.
+
+`deny` is terminal. `allow`, `ask`, and `escalate` can overwrite each other, except that `escalate` is never downgraded to `ask`. `llm-approver`, `classifier-approver`, and `human` may approve an escalation; `session-memory` may only deny one.
 
 #### Pipeline design goals
 

@@ -7,6 +7,24 @@
 
 Pi 工具调用可能同时读写文件、启动进程或联网，按工具名审批无法区分具体目标。pi-sandbox 在执行前分析调用并运行审批链，把批准范围绑定到实际执行。
 
+## 审批粒度与结果
+
+审批对象是一次工具调用（call）。命令解析出的片段、访问事实和命中的规则只是分析元数据；每个 call 最多有一个决定和一个评审。
+
+一个 call 的决定依次是：
+
+| 决定 | 含义 |
+| --- | --- |
+| `unknown` | 初始状态，尚未有节点表态。发布时映射为 `allow`；带 host 执行请求时映射为 `escalate`。 |
+| `allow` | 获准，在批准范围内执行。 |
+| `ask` | 仍需确认，交给模型或人工评审；没有评审结果时不发布。 |
+| `escalate` | 未解决的升级请求。最终 `escalate` 会被阻止。 |
+| `deny` | 拒绝，终态。 |
+
+`deny` 之后不能再写入；`allow`、`ask`、`escalate` 之间按后写覆盖，但 `escalate` 不能降回 `ask`。host 执行只由「最终 `allow` + host 执行请求」触发；`llm-approver`、`classifier-approver` 和 `human` 可以批准升级请求，`session-memory` 只能拒绝升级请求。
+
+内置节点是 `builtin/structure-analysis`、`builtin/identity`、`builtin/policy`、`builtin/session-memory`、`builtin/llm-approver`、`builtin/classifier-approver` 和 `builtin/human`；`builtin/policy` 内部按优先级运行责任链，`builtin/session-memory` 应用会话内已记住的批准和拒绝。旧内置 id 不再接受。
+
 ## Quick start
 
 运行环境：Node.js `>=22.19.0`；Pi 宿主需满足 `@earendil-works/pi-ai >=1.4.0`、`@earendil-works/pi-coding-agent >=1.5.0`、`@earendil-works/pi-tui >=1.0.0`。
