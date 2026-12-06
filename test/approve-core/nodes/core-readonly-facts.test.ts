@@ -5,12 +5,11 @@ import {
   prepareStep,
   readyCallResults,
   type CallSummary,
-  type StepState,
 } from "#approve-core/contracts";
 import { analyzeStep, createBashProgramProvider } from "#approve-core/nodes/analysis";
-import { createDecisionNode } from "#approve-core/nodes/decision";
+import { createPolicyNode } from "#approve-core/nodes/policy";
 import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
-import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
+import { bashFactViews } from "../helpers/bash-fact-views";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { POSIX_PATH_FLAVOR as POSIX } from "#approve-core/utils/path/path-flavor";
 import { jsonDigest } from "../../../src/json";
@@ -20,8 +19,8 @@ const CWD = "/work/project";
 /**
  * Run the production front chain for one Bash command: the same unit
  * preparation, shared parse provider and facts view the extension uses, then the
- * single decision node (`structure-analysis`/`identity` add nothing here), with
- * its batch applied to the step state.
+ * single policy node (`structure-analysis`/`identity` add nothing here), with its
+ * batch applied to the step state.
  */
 async function runChain(
   command: string,
@@ -43,11 +42,8 @@ async function runChain(
   const units = await analyzeStep(capture.capture, { getBashProgram: provider });
   const prepared = prepareStep(capture.capture, units);
   if (!prepared.ok) throw Error(prepared.reason);
-  const bashPrograms = await collectStepBashFacts({
-    calls: capture.capture.directCalls,
-    provider,
-  });
-  const node = createDecisionNode({
+  const bashPrograms = await bashFactViews(capture.capture.directCalls, provider);
+  const node = createPolicyNode({
     mode,
     cwd: CWD,
     platform: "linux",
@@ -75,7 +71,7 @@ async function runChain(
     { node: { id: node.id, priority: null }, evaluatedRevision: prepared.state.revision, result },
   );
   if (!applied.ok) throw Error(applied.reason);
-  const summary = readyCallResults(applied.state as StepState)[0];
+  const summary = readyCallResults(applied.state)[0];
   if (summary === undefined) throw Error("no-summary");
   return summary;
 }
@@ -95,7 +91,7 @@ describe("core read-only Bash facts", () => {
     "git status && ls",
     "ls && cat README.md",
     "echo hi > out.txt",
-  ])("allows proven read-only command %s in default mode", async (command) => {
+  ])("allows proven local work %s in default mode", async (command) => {
     expect((await runChain(command)).decision).toBe("allow");
   });
 
@@ -107,9 +103,16 @@ describe("core read-only Bash facts", () => {
     "sed -i s/a/b/ f.txt",
     "find . -exec rm {} \\;",
     "eval ls",
-    "ls \"",
-  ])("keeps uncertain or write-capable command %s on the ask path", async (command) => {
-    expect((await runChain(command)).decision).toBe("ask");
+  ])("leaves the unproven effect of %s unknown", async (command) => {
+    // No link proves the effect, so the call stays unknown for the publisher to
+    // map; it is not an ask and not a silent allow from a rule.
+    expect((await runChain(command)).decision).toBe("unknown");
+  });
+
+  it("asks when the parse is incomplete", async () => {
+    const summary = await runChain('ls "');
+    expect(summary.decision).toBe("ask");
+    expect(summary.reasons[0].reason).toMatchObject({ code: "UNKNOWN_DENIED" });
   });
 
   it("denies a host-control command instead of asking", async () => {
@@ -118,14 +121,22 @@ describe("core read-only Bash facts", () => {
     expect(summary.reasons[0].reason).toMatchObject({ code: "DANGER_DENIED" });
   });
 
+  it("denies a catastrophic delete", async () => {
+    const summary = await runChain("rm -rf /");
+    expect(summary.decision).toBe("deny");
+    expect(summary.reasons[0].reason).toMatchObject({ code: "DANGER_DENIED" });
+  });
+
   it("escalates a redirect outside the workspace", async () => {
     const summary = await runChain("echo hi > ../outside.txt");
-    expect(summary.decision).toBe("ask");
-    expect(summary.askFor).toBe("escalate");
+    expect(summary.decision).toBe("escalate");
+    expect(summary.reasons[0].reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
   it("denies a proven workspace write in read-only mode and allows a core read", async () => {
     expect((await runChain("ls", "read-only")).decision).toBe("allow");
-    expect((await runChain("echo hi > out.txt", "read-only")).decision).toBe("deny");
+    const write = await runChain("echo hi > out.txt", "read-only");
+    expect(write.decision).toBe("deny");
+    expect(write.reasons[0].reason).toMatchObject({ code: "MODE_READ_ONLY_DENIED" });
   });
 });

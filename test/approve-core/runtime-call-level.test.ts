@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import { reviewDigest } from "#approve-core/context/types";
+import { captureStep } from "#approve-core/contracts";
+import { runStepChain } from "#approve-core/runtime";
+import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+import { BUILTIN_POLICY_NODE, BUILTIN_SESSION_MEMORY_NODE } from "#approve-core/node-ids";
+
+/* ------------------------------------------------------------------ */
+/* fixtures                                                            */
+/* ------------------------------------------------------------------ */
+
+/** A capture plus one analysis unit per call, ready for `runStepChain`. */
+function stepInput(callCount: number) {
+  const calls = Array.from({ length: callCount }, (_, index) => {
+    const args = { command: `echo ${index}` };
+    return {
+      toolCallId: `call-${index}`,
+      toolName: "bash",
+      arguments: args,
+      argumentsDigest: reviewDigest(args),
+    };
+  });
+  const captured = captureStep({
+    stepKey: "step",
+    sessionId: "session",
+    sourceEntryId: "entry",
+    manifestRevision: 0,
+    complete: true,
+    directCalls: calls,
+  });
+  if (!captured.ok) throw new Error(`capture failed: ${captured.reason}`);
+  const units = captured.capture.directCalls.map((call) => ({
+    toolCallId: call.toolCallId,
+    unitId: `${call.toolCallId}:u0`,
+    actionDigest: call.digest,
+    reason: "analysis fragment",
+  }));
+  return { capture: captured.capture, units };
+}
+
+/* ------------------------------------------------------------------ */
+/* one node, one pass, no chunking                                     */
+/* ------------------------------------------------------------------ */
+
+describe("call-level runtime", () => {
+  it("runs each node once for every call in the step", async () => {
+    // 300 calls exceed the old 256-unit node-result batch; a chunked runtime
+    // would invoke the node twice, a call-level runtime exactly once.
+    const { capture, units } = stepInput(300);
+    let invocations = 0;
+    let seenTargets = 0;
+    const result = await runStepChain({
+      capture,
+      units,
+      generation: 1,
+      nodes: [{
+        position: "user",
+        priority: 1,
+        node: createBuiltinApprovalNode("user/observer", {
+          evaluate: (context) => {
+            invocations += 1;
+            seenTargets = context.targetCallIds?.length ?? 0;
+            return { decisions: [] };
+          },
+        }),
+      }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(invocations).toBe(1);
+    expect(seenTargets).toBe(300);
+    expect(result.faults).toEqual([]);
+    expect(result.results).toHaveLength(300);
+    expect(result.results.every((entry) => entry.decision === "allow")).toBe(true);
+  });
+
+  it("maps an undecided call to allow and keeps only ask pending", async () => {
+    const { capture, units } = stepInput(3);
+    const [a, b, c] = capture.directCalls.map((call) => call.toolCallId);
+    const result = await runStepChain({
+      capture,
+      units,
+      generation: 1,
+      nodes: [{
+        position: "front",
+        priority: null,
+        node: createBuiltinApprovalNode(BUILTIN_POLICY_NODE, {
+          evaluate: () => ({
+            decisions: [
+              { toolCallId: a!, decision: "allow" },
+              { toolCallId: b!, decision: "ask", reason: { code: "UNKNOWN_DENIED", detail: "test" } },
+              // c is left undecided: it stays unknown and the publisher maps it.
+            ],
+          }),
+        }),
+      }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.results.map((entry) => [entry.toolCallId, entry.decision]))
+      .toEqual([[a, "allow"], [c, "allow"]]);
+    expect(result.pendingToolCallIds).toEqual([b]);
+  });
+
+  it("denies every call when the policy node faults", async () => {
+    const { capture, units } = stepInput(2);
+    let humanCalled = false;
+    const result = await runStepChain({
+      capture,
+      units,
+      generation: 1,
+      nodes: [{
+        position: "front",
+        priority: null,
+        node: createBuiltinApprovalNode(BUILTIN_POLICY_NODE, {
+          evaluate: () => {
+            throw new Error("policy failed");
+          },
+        }),
+      }],
+      human: async () => {
+        humanCalled = true;
+        return { decision: "approve" };
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // A policy fault fails closed to deny, so no call reaches the human stage.
+    expect(result.results.map((entry) => entry.decision)).toEqual(["deny", "deny"]);
+    expect(result.faults).toHaveLength(1);
+    expect(humanCalled).toBe(false);
+  });
+
+  it("denies every call when the session-memory node faults", async () => {
+    const { capture, units } = stepInput(1);
+    const result = await runStepChain({
+      capture,
+      units,
+      generation: 1,
+      nodes: [{
+        position: "post",
+        priority: null,
+        node: createBuiltinApprovalNode(BUILTIN_SESSION_MEMORY_NODE, {
+          evaluate: () => {
+            throw new Error("memory failed");
+          },
+        }),
+      }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.results.map((entry) => entry.decision)).toEqual(["deny"]);
+    expect(result.faults).toHaveLength(1);
+  });
+});

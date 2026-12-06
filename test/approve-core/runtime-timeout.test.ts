@@ -14,11 +14,11 @@ describe("reviewer timeout", () => {
     if (!capture.ok) throw new Error("valid call was rejected");
     class Node extends ApprovalNode {
       override execute(): never { throw new Error("override must not run"); }
-      evaluate() { return { decisions: [{ toolCallId: "call", unitId: "unit", decision: "deny" as const, reason: { code: "RULE_DENIED" as const } }] }; }
+      evaluate() { return { decisions: [{ toolCallId: "call", decision: "deny" as const, reason: { code: "RULE_DENIED" as const } }] }; }
     }
     const result = await runStepChain({ capture: capture.capture, generation: 1,
       units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
-      nodes: [{ position: "user", priority: 1, kind: "restriction", node: new Node({ id: "test/node" }) }],
+      nodes: [{ position: "user", priority: 1, node: new Node({ id: "test/node" }) }],
     });
     expect(result.ok && result.results).toMatchObject([{ toolCallId: "call", decision: "deny" }]);
   });
@@ -82,23 +82,25 @@ describe("approval runtime faults", () => {
     else expect(result).toMatchObject({ ok: true, pendingToolCallIds: ["call"] });
   });
 
-  it("does not let a grant node resubmit an already decided allow", async () => {
+  it("accepts a node resubmitting the same decision without fault", async () => {
     const args = { command: "read" };
     const capture = captureStep({ stepKey: "grant-step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
       directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }] });
     if (!capture.ok) throw new Error("valid call was rejected");
-    const allow = () => ({ decisions: [{ toolCallId: "call", unitId: "unit", decision: "allow" as const }] });
+    const allow = () => ({ decisions: [{ toolCallId: "call", decision: "allow" as const }] });
     const result = await runStepChain({ capture: capture.capture, generation: 1,
       units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
       nodes: [
         { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: allow }) },
-        { position: "user", priority: 1, kind: "grant", node: createBuiltinApprovalNode("grant", { evaluate: allow }) },
+        { position: "user", priority: 1, node: createBuiltinApprovalNode("grant", { evaluate: allow }) },
       ],
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.faults[0]?.reason.detail).toContain("node-permission-denied");
-    expect(result.pendingToolCallIds).toEqual(["call"]);
+    // There is no handler kind: a later node may restate the same decision, and
+    // last-writer-wins adopts it without a fault.
+    expect(result.faults).toEqual([]);
+    expect(result.results).toMatchObject([{ toolCallId: "call", decision: "allow" }]);
   });
 
   it("keeps an elevation denial atomic when a fault batch crosses the unit limit", async () => {
@@ -137,7 +139,10 @@ describe("approval runtime faults", () => {
       units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
       generation: 1,
       nodes: [
-        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "allow" }] }) }) },
+        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
+          { toolCallId: "a", decision: "allow" as const },
+          { toolCallId: "b", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+        ] }) }) },
         { position: "post", priority: null, node: createBuiltinApprovalNode("builtin/llm-approver", { evaluate: () => { throw new Error("model failed"); } }) },
         { position: "post", priority: null, node: createBuiltinApprovalNode("after-model", { evaluate: () => { nextRan = true; return { decisions: [] }; } }) },
       ],
@@ -163,10 +168,13 @@ describe("approval runtime faults", () => {
     const result = await runStepChain({ capture: capture.capture, generation: 1, delivery,
       units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
       nodes: [
-        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "allow" }] }) }) },
+        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
+          { toolCallId: "a", decision: "allow" as const },
+          { toolCallId: "b", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+        ] }) }) },
         { position: "post", priority: null, node: createBuiltinApprovalNode("builtin/llm-approver", { evaluate: (context) => {
           seen = context.state.calls.map((call) => call.toolCallId);
-          return { decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "deny", reason: { code: "RULE_DENIED" } }] };
+          return { decisions: [{ toolCallId: "a", decision: "deny", reason: { code: "RULE_DENIED" } }] };
         } }) },
       ],
     });
@@ -217,7 +225,7 @@ describe("approval runtime faults", () => {
       code: "APPROVAL_ERROR",
       detail: "plugin/fault: classifier transport closed",
     });
-    expect(result.state.calls[0]?.units[0]?.reason).toEqual(result.faults[0]?.reason);
+    expect(result.state.calls[0]?.reason).toEqual(result.faults[0]?.reason);
   });
 });
 
@@ -233,7 +241,7 @@ describe("step facts", () => {
       directCalls: [{ toolCallId: "facts-call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }],
     });
     if (!capture.ok) throw new Error("valid facts call was rejected");
-    const view = Object.freeze({ commandText: args.command, commands: [], programCalls: [], workingDirectory: "/workspace", pathRuleCandidates: [], externalAccesses: [] });
+    const view = Object.freeze({ commandText: args.command, commands: [], programCalls: [], workingDirectory: "/workspace", pathRuleCandidates: [], externalAccesses: [], parsed: true, parseUnresolved: false });
     const observed: Array<{ bashPrograms?: unknown; selectedFilePaths?: unknown }> = [];
     const result = await runStepChain({
       capture: capture.capture,
@@ -246,7 +254,11 @@ describe("step facts", () => {
         priority: index,
         node: createBuiltinApprovalNode(id, { evaluate: (context: { bashPrograms?: unknown; selectedFilePaths?: unknown }) => {
           observed.push(context);
-          return { decisions: [] };
+          // The first node parks the call as a pending ask so the human stage
+          // runs too; both nodes and the human still share the same facts.
+          return index === 0
+            ? { decisions: [{ toolCallId: "facts-call", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } }] }
+            : { decisions: [] };
         } }),
       })),
       human: (request) => {
@@ -282,7 +294,10 @@ describe("approval audit", () => {
       capture: capture.capture,
       units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
       generation: 3,
-      nodes: [{ position: "front" as const, priority: null, node: createBuiltinApprovalNode("deny-node", { evaluate: () => ({ decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "deny" as const, reason: { code: "RULE_DENIED" as const } }] }) }) }],
+      nodes: [{ position: "front" as const, priority: null, node: createBuiltinApprovalNode("deny-node", { evaluate: () => ({ decisions: [
+        { toolCallId: "a", decision: "deny" as const, reason: { code: "RULE_DENIED" as const } },
+        { toolCallId: "b", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+      ] }) }) }],
       onAudit: (event: Record<string, unknown>) => events.push(event),
       delivery: new StepDelivery({ capture: capture.capture, generation: 3, cwd: "/workspace", now: Date.now,
         invalidReason: () => undefined, onProduced: () => undefined,
@@ -291,7 +306,7 @@ describe("approval audit", () => {
     };
     const run = runStepChain(input);
     for (let index = 0; index < 50 && !delivered; index += 1) await Promise.resolve();
-    const accepted = events.findIndex((event) => event.kind === "unit-change" &&
+    const accepted = events.findIndex((event) => event.kind === "call-change" &&
       (event.changes as Array<{ nodeId: string }>).some((change) => change.nodeId === "deny-node"));
     expect(accepted).toBeGreaterThanOrEqual(0);
     expect(accepted).toBeLessThan(events.findIndex((event) => event.kind === "delivery"));
@@ -317,7 +332,12 @@ describe("per-call delivery", () => {
     const second = delivery.join("b").then((outcome) => { secondFinished = true; return outcome; });
     const run = runStepChain({ capture: capture.capture,
       units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
-      generation: 1, nodes: [], delivery,
+      generation: 1,
+      nodes: [{ position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
+        { toolCallId: "a", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+        { toolCallId: "b", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+      ] }) }) }],
+      delivery,
       human: (request) => new Promise((resolve) => { responses.set(request.call.toolCallId, resolve); }),
     });
     for (let index = 0; index < 50 && responses.size < 2; index += 1) await Promise.resolve();
@@ -350,11 +370,14 @@ describe("per-call delivery", () => {
       units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
       generation: 1,
       nodes: [
-        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "allow" }] }) }) },
-        { position: "user", priority: 1, kind: "restriction", node: createBuiltinApprovalNode("restriction", { evaluate: async () => {
+        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
+          { toolCallId: "a", decision: "allow" as const },
+          { toolCallId: "b", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+        ] }) }) },
+        { position: "user", priority: 1, node: createBuiltinApprovalNode("restriction", { evaluate: async () => {
           restrictionStarted = true;
           await restrictionGate;
-          return { decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "deny", reason: { code: "RULE_DENIED" } }] };
+          return { decisions: [{ toolCallId: "a", decision: "deny" as const, reason: { code: "RULE_DENIED" } }] };
         } }) },
         { position: "post", priority: null, node: createBuiltinApprovalNode("builtin/llm-approver", { evaluate: async () => {
           modelStarted = true;
@@ -393,7 +416,10 @@ describe("per-call delivery", () => {
       units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
       generation: 1,
       nodes: [
-        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "allow" }] }) }) },
+        { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
+          { toolCallId: "a", decision: "allow" as const },
+          { toolCallId: "b", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+        ] }) }) },
         { position: "post", priority: null, node: createBuiltinApprovalNode("builtin/llm-approver", { evaluate: async () => { modelStarted = true; await gate; throw new Error("model failed"); } }) },
       ],
       delivery: new StepDelivery({ capture: capture.capture, generation: 1, cwd: "/workspace", now: Date.now,
@@ -422,7 +448,10 @@ describe("human review endings", () => {
       units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
       generation: 1,
       nodes: [{ position: "front" as const, priority: null, node: createBuiltinApprovalNode("policy", {
-        evaluate: () => ({ decisions: [{ toolCallId: "a", unitId: "a-unit", decision: "allow" as const }] }),
+        evaluate: () => ({ decisions: [
+          { toolCallId: "a", decision: "allow" as const },
+          { toolCallId: "b", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
+        ] }),
       }) }],
     };
   }

@@ -95,6 +95,8 @@ describe("approval contract full flow", () => {
     expect(preparedState.captureDigest).toBe(capture.digest);
     expect(preparedState.revision).toBe(1);
     expect(preparedState.calls[0]!.digest).toBe(allowCall.digest);
+    // Every call starts undecided; the analysis reason is initial metadata only.
+    expect(preparedState.calls.every((call) => call.decision === "unknown")).toBe(true);
     expect(STATES.has(preparedState)).toBe(true);
 
     // The forged state has the same frozen facts and digest but is not ours.
@@ -103,9 +105,9 @@ describe("approval contract full flow", () => {
     expect(STATES.has(forgedState)).toBe(false);
     expect(readyCallResults(forgedState)).toEqual([]);
     expect(applyNodeResult(forgedState, {
-      node: { id: "builtin/decision", priority: 0 },
+      node: { id: "builtin/policy", priority: null },
       evaluatedRevision: preparedState.revision,
-      result: { decisions: [{ toolCallId: "call-allow", unitId: "unit-allow", decision: "allow" }] },
+      result: { decisions: [{ toolCallId: "call-allow", decision: "allow" }] },
     })).toEqual({ ok: false, reason: "invalid-state" });
     expect(mapCallReview(forgedState, { id: "builtin/human", priority: null }, {
       toolCallId: "call-review",
@@ -118,15 +120,15 @@ describe("approval contract full flow", () => {
       ttlMs: 1_000,
     })).toEqual({ ok: false, reason: "invalid-state" });
 
-    // ── 3. Apply the chain node result ─────────────────────────────────
+    // ── 3. Apply the policy node result ───────────────────────────────
     const ruleReason = { code: "RULE_DENIED" as const, detail: "rules:global:ask:bash:*" };
     const ruled = applyNodeResult(preparedState, {
-      node: { id: "builtin/decision", priority: 0 },
+      node: { id: "builtin/policy", priority: null },
       evaluatedRevision: preparedState.revision,
       result: {
         decisions: [
-          { toolCallId: "call-allow", unitId: "unit-allow", decision: "allow" },
-          { toolCallId: "call-review", unitId: "unit-review", decision: "ask", reason: ruleReason },
+          { toolCallId: "call-allow", decision: "allow" },
+          { toolCallId: "call-review", decision: "ask", reason: ruleReason },
         ],
       },
     });
@@ -140,20 +142,18 @@ describe("approval contract full flow", () => {
       ["call-allow", allowCall.digest],
       ["call-review", reviewCall.digest],
     ]);
+    expect(ruledState.calls.map((call) => call.decision)).toEqual(["allow", "ask"]);
 
     expect(readyCallResults(ruledState)).toEqual([
       {
         toolCallId: "call-allow",
         decision: "allow",
-        reasons: [],
-        pendingUnitIds: [],
+        reasons: [{ decision: "allow", nodeId: "builtin/policy" }],
       },
       {
         toolCallId: "call-review",
         decision: "ask",
-        askFor: "allow",
-        reasons: [{ unitId: "unit-review", decision: "ask", reason: ruleReason }],
-        pendingUnitIds: ["unit-review"],
+        reasons: [{ decision: "ask", nodeId: "builtin/policy", reason: ruleReason }],
       },
     ]);
 
@@ -175,7 +175,7 @@ describe("approval contract full flow", () => {
     expect(mapped.submission.evaluatedRevision).toBe(ruledState.revision);
     expect(mapped.submission.result.decisions).toEqual([]);
     expect(mapped.submission.result.reviews).toEqual([
-      { toolCallId: "call-review", unitId: "unit-review", decision: "approve" },
+      { toolCallId: "call-review", decision: "approve" },
     ]);
 
     const reviewed = applyNodeResult(ruledState, mapped.submission);
@@ -184,8 +184,9 @@ describe("approval contract full flow", () => {
     const reviewedState: StepState = reviewed.state;
     expect(reviewedState.revision).toBe(3);
     expect(STATES.has(reviewedState)).toBe(true);
-    expect(reviewedState.calls[1]!.units[0]!.decision).toBe("ask");
-    expect(reviewedState.calls[1]!.units[0]!.review).toEqual({
+    // The review resolves the call without rewriting its rule decision.
+    expect(reviewedState.calls[1]!.decision).toBe("ask");
+    expect(reviewedState.calls[1]!.review).toEqual({
       revision: 3,
       nodeId: "builtin/human",
       decision: "approve",
@@ -193,7 +194,7 @@ describe("approval contract full flow", () => {
     expect(mapCallReview(reviewedState, { id: "builtin/human", priority: null }, {
       toolCallId: "call-review",
       decision: "approve",
-    })).toEqual({ ok: false, reason: "no-pending-unit" });
+    })).toEqual({ ok: false, reason: "call-already-reviewed" });
 
     // ── 5. Ready summaries ────────────────────────────────────────────
     const summaries = readyCallResults(reviewedState);
@@ -205,12 +206,11 @@ describe("approval contract full flow", () => {
       toolCallId: "call-review",
       decision: "allow",
       reasons: [{
-        unitId: "unit-review",
         decision: "ask",
+        nodeId: "builtin/policy",
         reason: ruleReason,
         review: { decision: "approve", nodeId: "builtin/human" },
       }],
-      pendingUnitIds: [],
     });
 
     // ── 6. Publish final results ──────────────────────────────────────
@@ -230,7 +230,7 @@ describe("approval contract full flow", () => {
         revision: 3,
         generation: 9,
         decision: "allow",
-        reasons: [],
+        reasons: [{ decision: "allow", nodeId: "builtin/policy" }],
         publishedAt: nowMs,
         expiresAt: nowMs + ttlMs,
       },
@@ -242,8 +242,8 @@ describe("approval contract full flow", () => {
         generation: 9,
         decision: "allow",
         reasons: [{
-          unitId: "unit-review",
           decision: "ask",
+          nodeId: "builtin/policy",
           reason: ruleReason,
           review: { decision: "approve", nodeId: "builtin/human" },
         }],

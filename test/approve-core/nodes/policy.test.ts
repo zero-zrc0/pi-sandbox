@@ -5,14 +5,13 @@ import {
   prepareStep,
   readyCallResults,
   type CallSummary,
-  type StepState,
 } from "#approve-core/contracts";
 import { analyzeStep, createBashProgramProvider, createPowerShellProgramProvider } from "#approve-core/nodes/analysis";
-import { createDecisionNode, createSessionFallbackNode, type DecisionNodeOptions, type SandboxRunCapability } from "#approve-core/nodes/decision";
+import { createPolicyNode, type PolicyNodeOptions, type SandboxRunCapability } from "#approve-core/nodes/policy";
 import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
 import type { SessionReviewPort } from "#approve-core/runtime";
 import type { ToolElevationRequest } from "../../../src/approve-core";
-import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
+import { bashFactViews } from "../helpers/bash-fact-views";
 import { createDefaultAssessmentResolver, type AssessmentResolver } from "#approve-core/nodes/assessment";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { pathFlavorForPlatform, POSIX_PATH_FLAVOR as POSIX } from "#approve-core/utils/path/path-flavor";
@@ -47,7 +46,7 @@ interface RunOptions {
 /**
  * Run the production chain front for one call: the same unit preparation, the
  * same shared parse provider and the same facts views the extension builds, then
- * the single decision node, with its batch applied to the step state.
+ * the single policy node, with its batch applied to the step state.
  */
 async function decide(command: string, options: RunOptions = {}): Promise<CallSummary> {
   const mode = options.mode ?? "default";
@@ -81,15 +80,10 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
   const units = await analyzeStep(capture.capture, { getBashProgram: provider });
   const prepared = prepareStep(capture.capture, units);
   if (!prepared.ok) throw Error(prepared.reason);
-  const bashPrograms = await collectStepBashFacts({
-    calls: capture.capture.directCalls,
-    provider,
-  });
+  const bashPrograms = await bashFactViews(capture.capture.directCalls, provider);
   const rules = options.rules ?? [];
-  const unresolvedReasons = new Map();
-  const decisionOptions: DecisionNodeOptions = {
+  const policyOptions: PolicyNodeOptions = {
     mode,
-    unresolvedReasons,
     cwd,
     platform,
     rules,
@@ -110,11 +104,10 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
       ? {}
       : { shellPolicy: { rules: [], modes: { default: { defaultPolicy: options.defaultPolicy }, "auto-review": { defaultPolicy: options.defaultPolicy } } } }),
   };
-  const node = createDecisionNode(decisionOptions);
-  let state: StepState = prepared.state;
+  const node = createPolicyNode(policyOptions);
   const context = {
     capture: capture.capture,
-    state,
+    state: prepared.state,
     node: { id: node.id, position: "front", priority: null },
     signal: new AbortController().signal,
     deadlineAt: null,
@@ -122,19 +115,11 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
   };
   const result = await node.evaluate(context as never, {} as never);
   const applied = applyNodeResult(
-    state,
-    { node: { id: node.id, priority: null }, evaluatedRevision: state.revision, result },
+    prepared.state,
+    { node: { id: node.id, priority: null }, evaluatedRevision: prepared.state.revision, result },
   );
   if (!applied.ok) throw Error(`${applied.reason}`);
-  state = applied.state;
-  if (readyCallResults(state)[0]?.decision !== "deny") {
-    const fallback = createSessionFallbackNode({ mode, unresolvedReasons, ...(options.sessionReviews === undefined ? {} : { sessionReviews: options.sessionReviews }) });
-    const fallbackResult = await fallback.evaluate({ ...context, state, node: { id: fallback.id, position: "post", priority: null } } as never, {} as never);
-    const appliedFallback = applyNodeResult(state, { node: { id: fallback.id, priority: null }, evaluatedRevision: state.revision, result: fallbackResult });
-    if (!appliedFallback.ok) throw Error(appliedFallback.reason);
-    state = appliedFallback.state;
-  }
-  const summary = readyCallResults(state)[0];
+  const summary = readyCallResults(applied.state)[0];
   if (summary === undefined) throw Error("no-summary");
   return summary;
 }
@@ -164,7 +149,7 @@ async function decidePowerShell(
     const prepared = prepareStep(captured.capture, units);
     if (!prepared.ok) throw Error(prepared.reason);
     const powershellPrograms = await collectStepPowerShellFacts({ calls, provider, cwd });
-    const node = createDecisionNode({
+    const node = createPolicyNode({
       mode: "default",
       cwd,
       platform,
@@ -202,7 +187,7 @@ function rule(overrides: Partial<Rule> & Pick<Rule, "pattern" | "action">): Rule
   };
 }
 
-describe("decision node: MCP discovery", () => {
+describe("policy node: MCP discovery", () => {
   const denyMcp = rule({ surface: "mcp", pattern: "*", action: "deny" });
 
   it.each([
@@ -243,7 +228,7 @@ describe("decision node: MCP discovery", () => {
   });
 });
 
-describe("decision node: default mode", () => {
+describe("policy node: default mode", () => {
   it("projects Bash operations once for access, danger, and shell-policy checks", async () => {
     const analyze = vi.spyOn(shellPolicyModule, "analyzeBashProgramCalls");
     const evaluatePolicy = vi.spyOn(shellPolicyModule, "shellPolicyUnitDecisions");
@@ -274,8 +259,13 @@ describe("decision node: default mode", () => {
     expect(summary.decision).toBe("allow");
   });
 
-  it("asks for an unproven effect", async () => {
+  it("leaves an unproven effect unknown for the publisher to map", async () => {
     const summary = await decide("cd sub");
+    expect(summary.decision).toBe("unknown");
+  });
+
+  it("asks when the parse is incomplete", async () => {
+    const summary = await decide("echo 'unterminated");
     expect(summary.decision).toBe("ask");
     expect(summary.reasons[0].reason).toMatchObject({ code: "UNKNOWN_DENIED" });
   });
@@ -313,29 +303,15 @@ describe("decision node: default mode", () => {
         modelRequests: 0,
       }),
     });
-    expect(summary.decision).toBe("ask");
+    // The run opinion is withheld in strict mode; the unproven effect stays
+    // unknown instead of gaining a second ask from the assessment.
+    expect(summary.decision).toBe("unknown");
   });
 
-  it("does not let one allowed unit mask an unknown unit in strict mode", async () => {
-    const summary = await decide("./known-tool; ./unknown-tool", {
-      defaultPolicy: "ask",
-      rules: [rule({ pattern: "./known-tool", action: "allow" })],
-    });
-    expect(summary.decision).toBe("ask");
-    expect(summary.pendingUnitIds).toHaveLength(1);
-  });
-
-  it("keeps an explicit rule ask in the rule result after scoped session approval", async () => {
-    const summary = await decide("./custom-tool", {
-      rules: [rule({ pattern: "./custom-tool*", action: "ask" })],
-      sessionReviews: async () => ({ decision: "approve" }),
-    });
-    expect(summary.decision).toBe("allow");
-    expect(summary.reasons[0]).toMatchObject({
-      decision: "ask",
-      reason: { code: "RULE_DENIED" },
-      review: { decision: "approve" },
-    });
+  it("folds units into the strongest verdict: a denied unit decides the call", async () => {
+    const summary = await decide("echo done; rm -rf /", { defaultPolicy: "ask" });
+    expect(summary.decision).toBe("deny");
+    expect(summary.reasons[0].reason).toMatchObject({ code: "DANGER_DENIED" });
   });
 
   it("denies host control even where a shell write would be allowed", async () => {
@@ -356,10 +332,10 @@ describe("decision node: default mode", () => {
     expect(summary.reasons[0].reason).toMatchObject({ code: "DANGER_DENIED" });
   });
 
-  it("asks for the same bulk delete when the policy asks instead", async () => {
+  it("escalates the same bulk delete when the policy asks instead", async () => {
     const summary = await decide("rm -rf build", { bulkDeleteAction: "ask" });
-    expect(summary.decision).toBe("ask");
-    expect(summary.askFor).toBe("escalate");
+    expect(summary.decision).toBe("escalate");
+    expect(summary.reasons[0].reason).toMatchObject({ code: "DANGER_DENIED" });
   });
 
   it("denies an archive upload in one call", async () => {
@@ -369,7 +345,7 @@ describe("decision node: default mode", () => {
   });
 });
 
-describe("decision node: read-only and full-access", () => {
+describe("policy node: read-only and full-access", () => {
   it("allows a proven read in read-only", async () => {
     expect((await decide("ls", { mode: "read-only" })).decision).toBe("allow");
   });
@@ -404,7 +380,7 @@ describe("decision node: read-only and full-access", () => {
   });
 });
 
-describe("decision node: explicit rules", () => {
+describe("policy node: explicit rules", () => {
   it("denies on a matching deny rule", async () => {
     const summary = await decide("git push origin main", {
       rules: [rule({ pattern: "git push*", action: "deny" })],
@@ -429,7 +405,7 @@ describe("decision node: explicit rules", () => {
   });
 });
 
-describe("decision node: other tools", () => {
+describe("policy node: other tools", () => {
   it("allows a workspace read through the path tool", async () => {
     const summary = await decide("", { toolName: "read", arguments: { path: "README.md" } });
     expect(summary.decision).toBe("allow");
@@ -440,88 +416,13 @@ describe("decision node: other tools", () => {
     expect(summary.decision).toBe("allow");
   });
 
-  it("asks for a tool whose effect is unknown", async () => {
+  it("leaves a tool whose effect is unknown unknown", async () => {
     const summary = await decide("", { toolName: "mystery", arguments: {} });
-    expect(summary.decision).toBe("ask");
+    expect(summary.decision).toBe("unknown");
   });
 });
 
-
-describe("decision node: session review", () => {
-  it("applies a remembered approval as a separate resolution for the pending call", async () => {
-    const summary = await decide("cd sub", {
-      sessionReviews: async () => ({ decision: "approve" }),
-    });
-    expect(summary.decision).toBe("allow");
-    expect(summary.reasons[0]?.review).toEqual({
-      decision: "approve",
-      nodeId: "builtin/session-review",
-    });
-  });
-
-  it("records a remembered denial as a review outcome", async () => {
-    const summary = await decide("", {
-      toolName: "mystery",
-      arguments: {},
-      sessionReviews: async () => ({ decision: "deny" }),
-    });
-    expect(summary.decision).toBe("deny");
-    expect(summary.reasons[0]?.review?.reason).toEqual({ code: "HUMAN_DENIED" });
-  });
-
-  it("keeps read-only unknown effects inside the ask path until scoped review", async () => {
-    const summary = await decide("", {
-      toolName: "mystery",
-      arguments: {},
-      mode: "read-only",
-      sessionReviews: async () => ({ decision: "approve" }),
-    });
-    expect(summary.decision).toBe("allow");
-  });
-
-  it("does not use session approval to authorize an escalation ask", async () => {
-    const summary = await decide("", {
-      toolName: "write",
-      arguments: { path: "../outside.txt" },
-      sessionReviews: async () => ({ decision: "approve" }),
-    });
-    expect(summary.decision).toBe("ask");
-    expect(summary.askFor).toBe("escalate");
-    expect(summary.reasons[0]?.review).toBeUndefined();
-  });
-
-  it("treats a failing memory as no opinion", async () => {
-    const summary = await decide("cd sub", {
-      sessionReviews: async () => {
-        throw new Error("memory-unavailable");
-      },
-    });
-    expect(summary.decision).toBe("ask");
-  });
-
-  it("does not consult session review in full-access", async () => {
-    let asked = 0;
-    const summary = await decide("", {
-      mode: "full-access",
-      toolName: "bash",
-      arguments: { command: "ls" },
-      sessionReviews: async () => {
-        asked += 1;
-        return undefined;
-      },
-    });
-    expect(summary.decision).toBe("allow");
-    expect(asked).toBe(0);
-  });
-
-  it("passes the parent call id through the session review request", async () => {
-    const review = vi.fn(async () => undefined);
-    await decide("ls", { parentToolCallId: "codemode-outer", sessionReviews: review });
-    expect(review).toHaveBeenCalledWith(expect.objectContaining({ parentToolCallId: "codemode-outer" }));
-  });
-});
-
-describe("decision node: effective baseline", () => {
+describe("policy node: effective baseline", () => {
   const outside = "/outside/secret.txt";
   const outsideBaseline = { effectiveBaseline: { filesystem: [] } };
 
@@ -600,7 +501,9 @@ describe("decision node: effective baseline", () => {
       hostExecutionRequest: { reason: "edit external file", elevation: { tier: "host" } },
       sessionReviews: async () => ({ effectiveBaseline: { filesystem: [] } }),
     });
-    expect(summary.decision).toBe("ask");
+    // A Host request is always reviewer-gated, even when the target exceeds the
+    // grant: the reviewer approves the exact command text.
+    expect(summary.decision).toBe("escalate");
     expect(summary.reasons[0]?.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
@@ -610,8 +513,7 @@ describe("decision node: effective baseline", () => {
       arguments: {},
       sessionReviews: async () => ({ effectiveBaseline: { filesystem: [] } }),
     });
-    expect(summary.decision).toBe("ask");
-    expect(summary.reasons[0]?.review).toBeUndefined();
+    expect(summary.decision).toBe("unknown");
   });
 
   it("allows a child call through the chain so the sandbox plan decides reach", async () => {
@@ -637,29 +539,19 @@ describe("decision node: effective baseline", () => {
   });
 });
 
-
-const SANDBOX = {
+const SANDBOX: SandboxRunCapability = {
   backend: "linux-bwrap-landlock-seccomp",
   available: true,
-  networkPolicy: "none" as const,
+  networkPolicy: "none",
   planRevision: "generation:1",
   sessionId: "s",
   workspaceRoot: "/work/project",
 };
 
-describe("decision node: C2 sandbox default run", () => {
+describe("policy node: C2 sandbox default run", () => {
   it("runs an unblocked parsed command in the sandbox by default", async () => {
     const summary = await decide("cd sub", { sandboxRun: SANDBOX });
     expect(summary.decision).toBe("allow");
-  });
-
-  it("preserves a session deny when the sandbox baseline would allow an unknown command", async () => {
-    const summary = await decide("cd sub", {
-      sandboxRun: SANDBOX,
-      sessionReviews: async () => ({ decision: "deny" }),
-    });
-    expect(summary.decision).toBe("deny");
-    expect(summary.reasons[0]?.review?.reason).toEqual({ code: "HUMAN_DENIED" });
   });
 
   it.each(["default", "auto-review"] as const)("does not require a command allowlist in %s", async mode => {
@@ -680,8 +572,10 @@ describe("decision node: C2 sandbox default run", () => {
   });
 
   it("preserves an explicitly configured ask default", async () => {
+    // The ask default disables C2; the unproven effect stays unknown instead of
+    // being resolved by a sandbox receipt.
     const summary = await decide("./custom-tool", { sandboxRun: SANDBOX, defaultPolicy: "ask" });
-    expect(summary.decision).toBe("ask");
+    expect(summary.decision).toBe("unknown");
   });
 
   it("does not bypass an explicit ask rule", async () => {
@@ -696,7 +590,7 @@ describe("decision node: C2 sandbox default run", () => {
       sandboxRun: SANDBOX,
     });
     expect(summary.decision).toBe("allow");
-    expect(summary.reasons).toHaveLength(0);
+    expect(summary.reasons[0]?.decision).toBe("allow");
   });
 
   it("allows partially modeled commands without adding privileges", async () => {
@@ -712,7 +606,7 @@ describe("decision node: C2 sandbox default run", () => {
       defaultPolicy: "sandbox-run",
       sandboxRun: { ...SANDBOX, available: false },
     });
-    expect(summary.decision).toBe("ask");
+    expect(summary.decision).toBe("unknown");
   });
 
   it("does nothing in read-only mode", async () => {
@@ -749,7 +643,7 @@ describe("decision node: C2 sandbox default run", () => {
   });
 });
 
-describe("decision node: one path rule for every tool spelling", () => {
+describe("policy node: one path rule for every tool spelling", () => {
   const SECRET = "/work/project/secret.txt";
   const NOTES = "/work/project/notes.txt";
   /** Last-match-wins: the allow comes first so the deny is what decides. */

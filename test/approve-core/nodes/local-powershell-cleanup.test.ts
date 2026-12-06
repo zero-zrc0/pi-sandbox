@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { captureStep, prepareStep, applyNodeResult, readyCallResults } from "#approve-core/contracts";
 import { analyzeStep, createPowerShellProgramProvider } from "#approve-core/nodes/analysis";
 import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
-import { createDecisionNode } from "#approve-core/nodes/decision";
+import { createPolicyNode } from "#approve-core/nodes/policy";
 import { PowerShellParser, resolveTrustedPowerShellEngine } from "#approve-core/utils/access-intent/powershell/parser";
 import { projectShellFacts } from "#approve-core/chain/facts/shell";
 import { jsonDigest } from "../../../src/json";
@@ -28,7 +28,7 @@ describe.skipIf(resolveTrustedPowerShellEngine() === undefined)("local PowerShel
       const prepared = prepareStep(captured.capture, units);
       if (!prepared.ok) throw Error(prepared.reason);
       const powershellPrograms = await collectStepPowerShellFacts({ calls: captured.capture.directCalls, provider, cwd });
-      const node = createDecisionNode({ mode: "auto-review", cwd, workspaceRoot: cwd, platform: "win32", rules: [],
+      const node = createPolicyNode({ mode: "auto-review", cwd, workspaceRoot: cwd, platform: "win32", rules: [],
         sandboxRun: { backend: "windows-mxc", available: true, networkPolicy: "none", planRevision: "test",
           sessionId: "cleanup", workspaceRoot: cwd },
       });

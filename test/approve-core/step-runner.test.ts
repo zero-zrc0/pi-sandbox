@@ -30,8 +30,9 @@ import type {
 } from "#approve-core/contracts";
 import type {
   ChainAuditEntry,
+  ChainCallChange,
   ChainNodeStartEntry,
-  ChainUnitChange,
+  ChainReviewChange,
   HumanApprover,
   NodeBinding,
   RunStepChainInput,
@@ -119,6 +120,8 @@ const BASH_PROGRAMS: Readonly<Record<string, BashProgramFactsView>> = Object.fre
     workingDirectory: "C:/workspace",
     pathRuleCandidates: Object.freeze([]),
     externalAccesses: Object.freeze([]),
+    parsed: true,
+    parseUnresolved: false,
   }) as unknown as BashProgramFactsView,
 });
 
@@ -153,21 +156,27 @@ function makeState(toolCallIds: readonly string[]): StepState {
       arguments: {},
       argumentsDigest: "a".repeat(64),
       digest: `call-digest-${toolCallId}`,
+      decision: "allow",
+      source: "builtin/policy",
+      history: [
+        {
+          revision: 1,
+          nodeId: "structure-analysis",
+          priority: null,
+          decision: "unknown",
+          reason: "structure:analysis:whole-command",
+        },
+        {
+          revision: 2,
+          nodeId: "builtin/policy",
+          priority: null,
+          decision: "allow",
+        },
+      ],
       units: [
         {
           unitId: `${toolCallId}:unit-1`,
-          decision: "allow",
           reason: "structure:analysis:whole-command",
-          source: "structure-analysis",
-          history: [
-            {
-              revision: 1,
-              nodeId: "structure-analysis",
-              priority: null,
-              decision: "allow",
-              reason: "structure:analysis:whole-command",
-            },
-          ],
         },
       ],
     })),
@@ -929,7 +938,8 @@ describe("createStepRunner: audit envelope", () => {
   function emit(input: RunStepChainInput, event:
     | { readonly kind: "node"; readonly entry: ChainAuditEntry }
     | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
-    | { readonly kind: "unit-change"; readonly changes: readonly ChainUnitChange[] }): void {
+    | { readonly kind: "call-change"; readonly changes: readonly ChainCallChange[] }
+    | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] }): void {
     input.onAudit?.({ sessionId: input.capture.sessionId, generation: input.generation,
       stepKey: input.capture.stepKey, captureDigest: input.capture.digest, ...event });
   }
@@ -950,14 +960,22 @@ describe("createStepRunner: audit envelope", () => {
     priority: null,
     revision: 2,
   };
-  const unitChanges: readonly ChainUnitChange[] = [
+  const callChanges: readonly ChainCallChange[] = [
     {
       toolCallId: "call-1",
-      unitId: "call-1:unit-1",
       nodeId: "builtin/rules",
       revision: 2,
       decision: "deny",
       reason: { code: "RULE_DENIED", detail: "rules:bash:deny `git push --force`" },
+    },
+  ];
+  const reviewChanges: readonly ChainReviewChange[] = [
+    {
+      toolCallId: "call-1",
+      nodeId: "builtin/human",
+      revision: 3,
+      decision: "deny",
+      reason: { code: "HUMAN_DENIED", detail: "deny `git push --force`" },
     },
   ];
 
@@ -965,7 +983,8 @@ describe("createStepRunner: audit envelope", () => {
     const chain = createInlineChain((input) => {
       emit(input, { kind: "node", entry: nodeEntry });
       emit(input, { kind: "node-start", entry: startEntry });
-      emit(input, { kind: "unit-change", changes: unitChanges });
+      emit(input, { kind: "call-change", changes: callChanges });
+      emit(input, { kind: "review-change", changes: reviewChanges });
       return new Promise<RunStepChainResult>(() => undefined);
     });
     const { runner, audit } = makeRunner({ chain });
@@ -991,12 +1010,20 @@ describe("createStepRunner: audit envelope", () => {
         entry: startEntry,
       },
       {
-        kind: "unit-change",
+        kind: "call-change",
         sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
         captureDigest: "capture-digest-1",
-        changes: [{ ...unitChanges[0], reason: { code: "RULE_DENIED", detail: "rules:bash:deny …" } }],
+        changes: [{ ...callChanges[0], reason: { code: "RULE_DENIED", detail: "rules:bash:deny …" } }],
+      },
+      {
+        kind: "review-change",
+        sessionId: "session-1",
+        generation: DEFAULT_GENERATION,
+        stepKey: "step-1",
+        captureDigest: "capture-digest-1",
+        changes: [{ ...reviewChanges[0], reason: { code: "HUMAN_DENIED", detail: "deny …" } }],
       },
     ]);
   });

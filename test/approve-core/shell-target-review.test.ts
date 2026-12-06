@@ -16,6 +16,9 @@ function call(toolName: string, command: string): CallState {
     arguments: { command },
     argumentsDigest: "digest",
     digest: "digest",
+    decision: "unknown",
+    source: "structure-analysis",
+    history: [],
     units: [],
   };
 }

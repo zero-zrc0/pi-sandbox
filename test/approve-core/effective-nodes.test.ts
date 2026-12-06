@@ -20,16 +20,16 @@ describe("effective approval nodes", () => {
       "builtin/structure-analysis",
       "builtin/identity",
       "builtin/powershell",
-      "builtin/decision",
+      "builtin/policy",
       "global-first",
       "global-second",
       "project-first",
       "project-mid",
       "global-late",
       "builtin/llm-approver",
-      "builtin/decision-approver",
+      "builtin/classifier-approver",
     ]);
-    expect(result.configuration.nodes.find((node) => node.id === "builtin/decision-approver")?.enabled)
+    expect(result.configuration.nodes.find((node) => node.id === "builtin/classifier-approver")?.enabled)
       .toBe(false);
   });
 
@@ -62,6 +62,24 @@ describe("effective approval nodes", () => {
     });
   });
 
+  it("rejects the removed builtin ids without an alias", () => {
+    for (const id of ["builtin/decision", "builtin/decision-approver", "builtin/session-review"]) {
+      expect(describeEffectiveNodes([{ id, enabled: true }])).toEqual({
+        ok: false,
+        reason: "unknown-builtin-node",
+      });
+    }
+  });
+
+  it("rejects a kind key on any node declaration", () => {
+    expect(describeEffectiveNodes(
+      [{ id: "node", path: "/node.mjs", kind: "grant" } as never],
+    )).toEqual({ ok: false, reason: "invalid-user-node" });
+    expect(describeEffectiveNodes(
+      [{ id: "builtin/policy", enabled: true, kind: "base" } as never],
+    )).toEqual({ ok: false, reason: "builtin-immutable" });
+  });
+
   it("freezes a defensive copy of node options", () => {
     const options = { nested: { key: "value" } };
     const result = describeEffectiveNodes([{ id: "node", path: "/node.mjs", options }]);
@@ -81,7 +99,7 @@ describe("effective approval nodes", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.configuration.digest)
-      .toBe("38b02fcd05c8682a8d311a1a60cf7dff07ac3ab0b75041a0dfa52edd7aa6466d");
+      .toBe("230539f98da80f77efb750a2dc7464b789bbc4252b75fcb9681fa2d3843afd3e");
   });
 
   it("propagates a custom node description into the effective node", () => {
