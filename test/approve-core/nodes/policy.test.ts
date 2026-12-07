@@ -11,7 +11,7 @@ import { createPolicyNode, type PolicyNodeOptions, type SandboxRunCapability } f
 import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
 import type { SessionReviewPort } from "#approve-core/runtime";
 import type { ToolElevationRequest } from "../../../src/approve-core";
-import { bashFactViews } from "../helpers/bash-fact-views";
+import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
 import { createDefaultAssessmentResolver, type AssessmentResolver } from "#approve-core/nodes/assessment";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { pathFlavorForPlatform, POSIX_PATH_FLAVOR as POSIX } from "#approve-core/utils/path/path-flavor";
@@ -80,7 +80,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
   const units = await analyzeStep(capture.capture, { getBashProgram: provider });
   const prepared = prepareStep(capture.capture, units);
   if (!prepared.ok) throw Error(prepared.reason);
-  const bashPrograms = await bashFactViews(capture.capture.directCalls, provider);
+  const bashPrograms = await collectStepBashFacts({ calls: capture.capture.directCalls, provider });
   const rules = options.rules ?? [];
   const policyOptions: PolicyNodeOptions = {
     mode,

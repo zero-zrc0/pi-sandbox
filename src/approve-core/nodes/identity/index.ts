@@ -129,7 +129,11 @@ function verifyCallHistory(call: CallState, revision: number): readonly string[]
   ) {
     issues.push("call-origin");
   }
-  for (const [index, record] of call.history.entries()) {
+  // The initial record is `unknown` by design and its legality is checked by
+  // `call-origin` above; the "a node never writes unknown" rule only applies to
+  // the records a node appended after the analysis start.
+  for (let index = 1; index < call.history.length; index += 1) {
+    const record = call.history[index]!;
     if (
       typeof record.revision !== "number" ||
       !Number.isSafeInteger(record.revision) ||
@@ -144,12 +148,10 @@ function verifyCallHistory(call: CallState, revision: number): readonly string[]
       issues.push(`call-history-${index}`);
       break;
     }
-    if (index > 0) {
-      const previous = call.history[index - 1];
-      if (record.revision < previous.revision) {
-        issues.push("call-history-order");
-        break;
-      }
+    const previous = call.history[index - 1]!;
+    if (record.revision < previous.revision) {
+      issues.push("call-history-order");
+      break;
     }
   }
   const last = call.history.at(-1);

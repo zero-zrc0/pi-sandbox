@@ -23,6 +23,8 @@ export const BASH_FACT_KEYS = Object.freeze([
   "workingDirectory",
   "pathRuleCandidates",
   "externalAccesses",
+  "parsed",
+  "parseUnresolved",
 ] as const);
 
 function nullProtoRecord<T>(): Record<string, T> {
@@ -30,9 +32,9 @@ function nullProtoRecord<T>(): Record<string, T> {
 }
 
 /**
- * Project one parsed program into the frozen per-call view. The four built-in
- * keys are own data properties of a null-prototype dictionary; reading them
- * never recomputes or calls back into the program.
+ * Project one parsed program into the frozen per-call view. The built-in keys
+ * are own data properties of a null-prototype dictionary; reading them never
+ * recomputes or calls back into the program.
  */
 export function bashProgramFactsView(program: BashProgram): BashProgramFactsView {
   const view = nullProtoRecord<unknown>();
@@ -57,6 +59,8 @@ export function bashProgramFactsView(program: BashProgram): BashProgramFactsView
   view.workingDirectory = program.baseDir;
   view.pathRuleCandidates = program.pathRuleCandidates();
   view.externalAccesses = program.externalAccesses();
+  view.parsed = program.parsed;
+  view.parseUnresolved = program.parseUnresolved;
   return Object.freeze(view) as unknown as BashProgramFactsView;
 }
 

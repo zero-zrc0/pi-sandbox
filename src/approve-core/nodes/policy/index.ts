@@ -324,7 +324,6 @@ function shellPolicyOpinions(
   };
   const merge = (decisions: readonly ShellPolicyUnitOpinion[]): void => {
     for (const decision of decisions) {
-      if (decision.decision === "escalate") continue;
       const previous = opinions.get(decision.unitId);
       if (previous === undefined || rank(decision.decision) > rank(previous.decision)) {
         opinions.set(decision.unitId, {

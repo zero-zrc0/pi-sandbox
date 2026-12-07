@@ -39,7 +39,10 @@ interface FakeProgram {
   readonly externals: readonly object[];
 }
 
-function fakeProgram(source: string): FakeProgram {
+function fakeProgram(
+  source: string,
+  parse: { readonly parsed?: boolean; readonly parseUnresolved?: boolean } = {},
+): FakeProgram {
   const commands = [{ commandText: "ls", executable: "ls" }];
   const candidates = [{ path: { value: () => "/tmp/a" }, effect: { effect: "read" } }];
   const externals = [{ path: { value: () => "/etc/hosts" }, effect: { effect: "read" } }];
@@ -51,6 +54,8 @@ function fakeProgram(source: string): FakeProgram {
   };
   const program = {
     baseDir: "C:/workspace",
+    parsed: parse.parsed ?? true,
+    parseUnresolved: parse.parseUnresolved ?? false,
     get source(): string {
       counts.source += 1;
       return source;
@@ -86,6 +91,28 @@ describe("bashProgramFactsView", () => {
     expect(view.workingDirectory).toBe("C:/workspace");
     expect(view.pathRuleCandidates).toBe(fake.candidates);
     expect(view.externalAccesses).toBe(fake.externals);
+    // Regression: the policy node reads these two to detect an incomplete
+    // parse; omitting them made every parsed command look unparseable.
+    expect(view.parsed).toBe(true);
+    expect(view.parseUnresolved).toBe(false);
+  });
+
+  it("projects a failed parse status truthfully", () => {
+    const view = bashProgramFactsView(
+      fakeProgram("echo (", { parsed: false, parseUnresolved: true }).program,
+    );
+
+    expect(view.parsed).toBe(false);
+    expect(view.parseUnresolved).toBe(true);
+  });
+
+  it("projects a salvaged parse status truthfully", () => {
+    const view = bashProgramFactsView(
+      fakeProgram("echo (1", { parsed: true, parseUnresolved: true }).program,
+    );
+
+    expect(view.parsed).toBe(true);
+    expect(view.parseUnresolved).toBe(true);
   });
 
   it("is an ordinary frozen null-prototype dictionary with own data properties", () => {
@@ -96,7 +123,8 @@ describe("bashProgramFactsView", () => {
     expect(Object.getPrototypeOf(view)).toBeNull();
     expect(Object.isFrozen(view)).toBe(true);
     expect(Object.keys(record)).toEqual([
-      "commandText", "commands", "programCalls", "workingDirectory", "pathRuleCandidates", "externalAccesses",
+      "commandText", "commands", "programCalls", "workingDirectory", "pathRuleCandidates",
+      "externalAccesses", "parsed", "parseUnresolved",
     ]);
     expect(Object.hasOwn(record, "commandText")).toBe(true);
     expect("toString" in record).toBe(false);
@@ -149,6 +177,8 @@ describe("BASH_FACT_KEYS", () => {
       "workingDirectory",
       "pathRuleCandidates",
       "externalAccesses",
+      "parsed",
+      "parseUnresolved",
     ]);
     expect(Object.isFrozen(BASH_FACT_KEYS)).toBe(true);
   });

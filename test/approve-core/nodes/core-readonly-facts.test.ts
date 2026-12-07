@@ -9,7 +9,7 @@ import {
 import { analyzeStep, createBashProgramProvider } from "#approve-core/nodes/analysis";
 import { createPolicyNode } from "#approve-core/nodes/policy";
 import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
-import { bashFactViews } from "../helpers/bash-fact-views";
+import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
 import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
 import { POSIX_PATH_FLAVOR as POSIX } from "#approve-core/utils/path/path-flavor";
 import { jsonDigest } from "../../../src/json";
@@ -42,7 +42,7 @@ async function runChain(
   const units = await analyzeStep(capture.capture, { getBashProgram: provider });
   const prepared = prepareStep(capture.capture, units);
   if (!prepared.ok) throw Error(prepared.reason);
-  const bashPrograms = await bashFactViews(capture.capture.directCalls, provider);
+  const bashPrograms = await collectStepBashFacts({ calls: capture.capture.directCalls, provider });
   const node = createPolicyNode({
     mode,
     cwd: CWD,

@@ -3,6 +3,7 @@ import { reviewDigest } from "#approve-core/context/types";
 import { captureStep } from "#approve-core/contracts";
 import { runStepChain } from "#approve-core/runtime";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+import { createIdentityNode } from "#approve-core/nodes/identity";
 import { BUILTIN_POLICY_NODE, BUILTIN_SESSION_MEMORY_NODE } from "#approve-core/node-ids";
 
 /* ------------------------------------------------------------------ */
@@ -72,6 +73,37 @@ describe("call-level runtime", () => {
     expect(result.faults).toEqual([]);
     expect(result.results).toHaveLength(300);
     expect(result.results.every((entry) => entry.decision === "allow")).toBe(true);
+  });
+
+  it("accepts the initial unknown history record written by prepare (identity regression)", async () => {
+    // prepareStep writes {revision:1, nodeId:"structure-analysis", decision:"unknown"}.
+    // The identity node used to run the "a node never writes unknown" rule over
+    // that origin record and denied every call with HOST_CHECK_FAILED.
+    const { capture, units } = stepInput(2);
+    const result = await runStepChain({
+      capture,
+      units,
+      generation: 1,
+      nodes: [
+        { position: "front", priority: null, node: createIdentityNode() },
+        {
+          position: "front",
+          priority: null,
+          node: createBuiltinApprovalNode(BUILTIN_POLICY_NODE, {
+            evaluate: () => ({
+              decisions: capture.directCalls.map((call) => ({
+                toolCallId: call.toolCallId,
+                decision: "allow" as const,
+              })),
+            }),
+          }),
+        },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.faults).toEqual([]);
+    expect(result.results.map((entry) => entry.decision)).toEqual(["allow", "allow"]);
   });
 
   it("maps an undecided call to allow and keeps only ask pending", async () => {
