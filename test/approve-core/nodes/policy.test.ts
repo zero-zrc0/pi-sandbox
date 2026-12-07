@@ -507,6 +507,20 @@ describe("policy node: effective baseline", () => {
     expect(summary.reasons[0]?.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
   });
 
+  it("does not let an explicit allow rule authorize a Host elevation without a reviewer", async () => {
+    const summary = await decide("", {
+      toolName: "write",
+      arguments: { path: outside },
+      rules: [rule({ surface: "path_write", pattern: "*", action: "allow" })],
+      hostExecutionRequest: { reason: "edit external file", elevation: { tier: "host" } },
+      sessionReviews: async () => ({ effectiveBaseline: { filesystem: [] } }),
+    });
+    // An allow rule is not an escalation approval: the call stays escalated for
+    // a reviewer, never a silent allow.
+    expect(summary.decision).toBe("escalate");
+    expect(summary.reasons[0]?.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
+  });
+
   it("does not treat baseline-only data as an approval for an unknown operation", async () => {
     const summary = await decide("", {
       toolName: "mystery",

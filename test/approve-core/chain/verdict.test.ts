@@ -84,11 +84,12 @@ describe("composeVerdict — last writer wins", () => {
     expect(out).toEqual(allowVerdict("builtin/explicit-rules-grant"));
   });
 
-  it("lets a later allow replace an earlier escalate", () => {
+  it("keeps an earlier escalate when a later allow arrives", () => {
+    // Escalation approval is a reviewer/user-node decision, not a rule grant:
+    // a later allow must not resolve it inside the chain.
     const escalated = escalateVerdict(reason("one-time elevation"), "builtin/mode-base");
     const out = composeVerdict(escalated, { action: "allow" }, "user/grant");
-    expect(out.state).toBe("allow");
-    expect(out.source).toBe("user/grant");
+    expect(out).toBe(escalated);
   });
 
   it("lets an ask replace an allow", () => {

@@ -7,9 +7,9 @@
  *
  * 1. `deny` ends the chain immediately — later links never execute, so they can
  *    never revive the call.
- * 2. The last non-`pass` opinion wins; there is no ask-sticky rule and no
- *    handler kind. The link order alone expresses strength, and `escalate` is
- *    never downgraded to `ask`.
+ * 2. The last non-`pass` opinion wins, with one invariant: an `escalate` is
+ *    never downgraded (a later `ask` keeps it, and a later `allow` does not
+ *    resolve it — approving an escalation is a reviewer/user-node decision).
  * 3. A link that throws or returns a malformed result is a **fault**, not an
  *    opinion: the runner stops and reports it, so the caller fails the step
  *    closed instead of guessing what the link meant.

@@ -13,8 +13,9 @@
  *
  * - `deny` terminates the chain — the runner short-circuits it, so an already
  *   denied verdict is never revived.
- * - `escalate` is never downgraded to `ask`: once a unit needs an escalation
- *   decision, a later plain ask cannot lower it.
+ * - `escalate` is never downgraded to `ask`, and a later `allow` never resolves
+ *   it: approving an escalation belongs to a reviewer or a user node, not to a
+ *   rule grant inside the chain.
  *
  * `unknown` is the starting state ("no link has spoken yet"). A unit that ends
  * `unknown` is undecided; the policy node leaves such a call `unknown` and the
@@ -97,7 +98,9 @@ export function composeVerdict(
     case "pass":
       return current;
     case "allow":
-      return allowVerdict(source);
+      // An allow opinion cannot resolve an escalation: an escalated call is
+      // only approved by a reviewer or a user node, never by a rule grant.
+      return current.state === "escalate" ? current : allowVerdict(source);
     case "ask":
       // No downgrade: an escalation stays an escalation until something
       // resolves it to allow or deny.

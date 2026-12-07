@@ -195,7 +195,9 @@ describe("full-access `rm -rf build` (workspace bulk delete)", () => {
     expect(result.verdict.source).toBe("builtin/danger-intent");
   });
 
-  it("lets a later user grant lift the escalation (last writer wins)", async () => {
+  it("keeps the escalation when a later grant allows", async () => {
+    // A rule grant is not an escalation approval: the escalate survives and is
+    // resolved later by a reviewer or a user node, never by the chain.
     const allowAll = handler("user/allow-all", 200, () => ({
       action: "allow",
     }));
@@ -204,12 +206,8 @@ describe("full-access `rm -rf build` (workspace bulk delete)", () => {
       handlers: [...createDefaultChainHandlers(), allowAll],
     });
 
-    expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.source).toBe("user/allow-all");
-    // The grant did state its allow; the algebra let it replace the escalate.
-    expect(
-      result.units[0].steps.find((step) => step.handlerId === "user/allow-all")?.result,
-    ).toEqual({ action: "allow" });
+    expect(result.verdict.state).toBe("escalate");
+    expect(result.verdict.source).toBe("builtin/danger-intent");
   });
 
   it("never downgrades the escalation with a later ask", async () => {
@@ -341,12 +339,15 @@ describe("explicit rules end to end", () => {
     expect(result.units[0].steps.at(-1)?.result).toEqual({ action: "pass" });
   });
 
-  it("lets the grant link replace the mode baseline escalate", async () => {
+  it("keeps the mode baseline escalate when a grant matches", async () => {
     const target = unit({ access: [{ kind: "write", external: true }], rule: rule("allow", "*") });
     const result = await decideUnit(target);
 
-    expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.source).toBe("builtin/explicit-rules-grant");
+    // A rule grant is not an escalation approval: the escalate survives and
+    // waits for a reviewer or a user node.
+    expect(result.verdict.state).toBe("escalate");
+    expect(result.verdict.source).toBe("builtin/mode-base");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
     expect(
       result.units[0].steps.find(
         (step) => step.handlerId === "builtin/explicit-rules-grant",
@@ -591,14 +592,17 @@ describe("one-time host execution request", () => {
     expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 
-  it("lets an explicit allow rule authorize the host execution call", async () => {
+  it("keeps the host execution escalation when an explicit allow rule matches", async () => {
     const result = await decideUnit(
       unit({ access: [{ kind: "write", path: "/outside/target", external: true }], rule: rule("allow", "*") }),
       { hostExecution: "write the requested external file" },
     );
 
-    expect(result.verdict.state).toBe("allow");
-    expect(result.verdict.source).toBe("builtin/explicit-rules-grant");
+    // Host execution still needs an escalation approval: a matching allow rule
+    // must not turn the escalation into a silent allow.
+    expect(result.verdict.state).toBe("escalate");
+    expect(result.verdict.source).toBe("builtin/mode-base");
+    expectReasonCode(result.verdict, "MODE_ELEVATION_DENIED");
   });
 });
 

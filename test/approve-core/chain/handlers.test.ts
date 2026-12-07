@@ -239,15 +239,15 @@ describe("explicit-rules", () => {
     expect(verdict.source).toBe("builtin/explicit-rules-grant");
   });
 
-  it("lets the grant link replace the mode baseline escalate", async () => {
-    // Last writer wins: the allow rule states its allow after mode-base
-    // escalated the external write, and nothing holds the escalation.
+  it("keeps the mode baseline escalate when a grant matches", async () => {
+    // A rule grant is not an escalation approval: the later allow never
+    // resolves an escalate inside the chain.
     const verdict = await decide(unit({
       access: [{ kind: "write", external: true }],
       rule: { decision: "allow", pattern: "*", origin: "global" },
     }));
-    expect(verdict.state).toBe("allow");
-    expect(verdict.source).toBe("builtin/explicit-rules-grant");
+    expect(verdict.state).toBe("escalate");
+    expect(verdict.source).toBe("builtin/mode-base");
   });
 });
 
