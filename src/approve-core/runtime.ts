@@ -354,9 +354,6 @@ function isPendingReview(summary: CallSummary): boolean {
   return summary.decision === "ask" || summary.decision === "escalate";
 }
 
-function jsonBytes(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
-}
 
 function boundedReason(code: Reason["code"], detail: string): Reason {
   const clipped = detail.length > MAX_REASON_LENGTH

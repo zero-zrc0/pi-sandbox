@@ -13,11 +13,12 @@
  * Memory may not approve an escalated call: an escalation is approved by the
  * human, the LLM approver or the classifier approver.
  */
-import type { CallReviewEntry, CallState } from "#approve-core/contracts";
+import type { CallReviewEntry } from "#approve-core/contracts";
 import type { ChainNode, SessionReviewPort, StepContext } from "#approve-core/runtime";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import type { PermissionMode } from "../../../contracts";
 import { BUILTIN_SESSION_MEMORY_NODE } from "#approve-core/node-ids";
+import { readSessionMemory } from "./read";
 
 export interface SessionMemoryNodeOptions {
   readonly mode: PermissionMode;
@@ -36,7 +37,7 @@ export function createSessionMemoryNode(options: SessionMemoryNodeOptions): Chai
       const reviews: CallReviewEntry[] = [];
       for (const call of context.state.calls) {
         if (call.review !== undefined || call.decision === "deny") continue;
-        const remembered = await rememberedForCall(call, options);
+        const remembered = await readSessionMemory(call, options);
         if (remembered === undefined) continue;
         if (remembered.decision === "deny") {
           reviews.push({
@@ -55,25 +56,4 @@ export function createSessionMemoryNode(options: SessionMemoryNodeOptions): Chai
   });
 }
 
-/**
- * The host's memory, read once per call. A memory failure never decides a call:
- * an exception or a missing answer is "no opinion".
- */
-async function rememberedForCall(
-  call: CallState,
-  options: SessionMemoryNodeOptions,
-): Promise<Awaited<ReturnType<SessionReviewPort>> | undefined> {
-  if (options.mode === "full-access") return undefined;
-  const port = options.sessionReviews;
-  if (port === undefined) return undefined;
-  try {
-    return await port({
-      toolCallId: call.toolCallId,
-      toolName: call.toolName,
-      ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
-      arguments: call.arguments,
-    });
-  } catch {
-    return undefined;
-  }
-}
+

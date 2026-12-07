@@ -21,7 +21,7 @@ const MAX_REASON_CHARS = 2_000;
 
 /** Denied calls kept only to name the deciding node on the deny line. */
 const MAX_TRAILS = 512;
-const MAX_TRAIL_CALLS = 32;
+const MAX_TRAIL_DENIALS = 32;
 
 export interface ReviewDebugSink {
   write(event: Record<string, unknown>): void;
@@ -196,7 +196,7 @@ export function createReviewDebugAuditObserver(
     const previous = trails.get(key);
     const trail = previous?.stepKey === stepKey ? previous : { stepKey, denials: [] as DenyTrailEntry[] };
     if (change.decision === "deny") {
-      if (trail.denials.length === MAX_TRAIL_CALLS) trail.denials.shift();
+      if (trail.denials.length === MAX_TRAIL_DENIALS) trail.denials.shift();
       trail.denials.push({
         nodeId: change.nodeId,
         decision: change.decision,
@@ -224,7 +224,7 @@ export function createReviewDebugAuditObserver(
       if (event.kind === "step" && event.decision === "deny" && event.denials !== undefined) {
         trails.set(key!, {
           stepKey: event.stepKey,
-          denials: event.denials.slice(-MAX_TRAIL_CALLS).map((entry) => ({ ...entry, decision: "deny" })),
+          denials: event.denials.slice(-MAX_TRAIL_DENIALS).map((entry) => ({ ...entry, decision: "deny" })),
         });
       }
       const trail = event.kind === "deny" || event.kind === "step"

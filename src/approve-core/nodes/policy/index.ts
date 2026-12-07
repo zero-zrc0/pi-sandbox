@@ -70,6 +70,7 @@ import { projectRuleFacts } from "#approve-core/chain/facts/rules";
 import { projectSensitiveFacts } from "#approve-core/chain/facts/sensitive";
 import { projectShellFacts } from "#approve-core/chain/facts/shell";
 import { isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
+import { readSessionMemory } from "#approve-core/nodes/session-memory/read";
 import { BUILTIN_POLICY_NODE } from "#approve-core/node-ids";
 
 export const POLICY_NODE_ID = BUILTIN_POLICY_NODE;
@@ -224,7 +225,7 @@ async function decideOneCall(
     };
   });
 
-  const sessionMemory = await sessionMemoryForCall(call, options);
+  const sessionMemory = await readSessionMemory(call, options);
   const callFacts: ChainCallFacts = {
     toolCallId: call.toolCallId,
     toolName: call.toolName,
@@ -479,31 +480,6 @@ function buildHandlers(
     }),
     ...(sandboxHandler === undefined ? [] : [sandboxHandler]),
   ];
-}
-
-/**
- * The host's session memory, read once per call. A memory failure never decides
- * a call: an exception or a missing answer is "no opinion".
- */
-async function sessionMemoryForCall(
-  call: CallState,
-  options: Pick<PolicyNodeOptions, "mode" | "sessionReviews">,
-): Promise<Awaited<ReturnType<SessionReviewPort>> | undefined> {
-  if (options.mode === "full-access") return undefined;
-  const port = options.sessionReviews;
-  if (port === undefined) return undefined;
-  let decision;
-  try {
-    decision = await port({
-      toolCallId: call.toolCallId,
-      toolName: call.toolName,
-      ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
-      arguments: call.arguments,
-    });
-  } catch {
-    return undefined;
-  }
-  return decision;
 }
 
 /**

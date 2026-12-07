@@ -35,6 +35,16 @@ function serializeArguments(value: unknown): string {
     return "{}";
   }
 }
+
+/**
+ * True when the human prompt presents an unresolved escalation: the chain
+ * escalated this call, or it carries a one-time host-execution request. The
+ * prompt must never claim to be an escalation for an ordinary call.
+ */
+function isEscalationRequest(request: Pick<HumanRequest, "summary" | "call">): boolean {
+  return request.summary.decision === "escalate" ||
+    request.call.hostExecutionRequest !== undefined;
+}
 // Human request facts (§9)
 // ---------------------------------------------------------------------------
 
@@ -66,8 +76,7 @@ export interface HumanPromptFacts {
  */
 export function humanPromptFacts(request: HumanPromptRequest): HumanPromptFacts {
   const toolName = nonEmpty(request.call.toolName) ?? "tool";
-  const escalation = request.summary.decision === "escalate" ||
-    request.call.hostExecutionRequest !== undefined;
+  const escalation = isEscalationRequest(request);
   const tier = request.call.hostExecutionRequest?.elevation.tier;
   const reason = request.call.hostExecutionRequest?.reason.trim() ?? "";
   const reasonSuffix = reason.length === 0 ? "" : ` Reason: ${reason}`;
@@ -213,7 +222,7 @@ export function buildApprovalPreview(request: HumanRequest, cwd: string, text: A
 }
 
 export function renderHumanTitle(request: HumanPromptRequest, cwd: string, highlight: (value: string) => string, text: ApprovalText): string {
-  const escalation = request.call.hostExecutionRequest !== undefined || request.summary.decision === "escalate";
+  const escalation = isEscalationRequest(request);
   const reason = escalation ? request.call.hostExecutionRequest?.reason.trim() ?? "" : "";
   const args = request.call.arguments as Record<string, unknown> | undefined;
   const path = args !== undefined && typeof args.path === "string" ? args.path : "";
@@ -451,8 +460,7 @@ export function createHumanApprover(input: {
         emit("cancel");
         return { decision: "cancel" };
       }
-      const escalation = request.summary?.decision === "escalate"
-        || request.call?.hostExecutionRequest !== undefined;
+      const escalation = isEscalationRequest(request);
       const toolName = typeof request.call?.toolName === "string" ? request.call.toolName : "";
       const args = request.call?.arguments;
       let pathApproval: SessionPathApproval | undefined;

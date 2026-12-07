@@ -12,12 +12,12 @@ import type { JsonValue } from "../../json";
 import { isReasonCode, type Reason } from "../reasons";
 import {
   MAX_REASON_LENGTH,
-  type CallDecisionEntry,
+
   type CallDecisionState,
   type CallReason,
   type CallState,
   type Decision,
-  type ReviewDecision,
+
 } from "./types";
 
 /** Capture objects created by `captureStep` in this process. */
@@ -38,18 +38,6 @@ export function isDecision(value: unknown): value is Decision {
   return value === "allow" || value === "ask" || value === "escalate" || value === "deny";
 }
 
-export function isCallDecisionState(value: unknown): value is CallDecisionState {
-  return value === "unknown" || isDecision(value);
-}
-
-export function isCallDecisionEntry(value: unknown): value is CallDecisionEntry {
-  return isRecord(value) && isDecision(value.decision) &&
-    typeof value.toolCallId === "string";
-}
-
-export function isReviewDecision(value: unknown): value is ReviewDecision {
-  return value === "approve" || value === "deny" || value === "defer";
-}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -139,10 +127,6 @@ export function callDenied(call: CallState): boolean {
   return call.decision === "deny" || call.review?.decision === "deny";
 }
 
-/** A call still waits for a reviewer while it is an unreviewed ask/escalate. */
-export function callPendingReview(call: CallState): boolean {
-  return call.review === undefined && (call.decision === "ask" || call.decision === "escalate");
-}
 
 /** The call-level reason list of the current frozen state, for summaries. */
 export function summaryReasons(call: CallState): readonly CallReason[] {
@@ -161,7 +145,4 @@ export function summaryReasons(call: CallState): readonly CallReason[] {
   return Object.freeze([freezeTree(current)]);
 }
 
-/** True for the initial call history record `prepareStep` writes. */
-export function isInitialCall(call: CallState): boolean {
-  return call.history.length === 1 && call.history[0]?.nodeId === "structure-analysis";
-}
+

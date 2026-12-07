@@ -190,11 +190,6 @@ function verifyCall(
   if ((call.hostExecutionRequest === undefined) !== (captureCall.hostExecutionRequest === undefined)) {
     issues.push("call-host-execution");
   }
-  if (call.hostExecutionRequest !== undefined && call.decision === "ask") {
-    // The contract upgrades a host-execution ask to escalate; seeing an ask
-    // means somebody bypassed the call state machine.
-    issues.push("call-host-execution-ask");
-  }
   if (!Array.isArray(call.units) || call.units.length === 0) {
     issues.push("call-without-unit");
     return issues;
