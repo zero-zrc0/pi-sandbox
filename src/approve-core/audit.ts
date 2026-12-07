@@ -50,6 +50,18 @@ export type ApprovalAuditEvent =
       readonly reason?: string;
     }
   | {
+      /** One accepted call review, from the revision it produced. */
+      readonly kind: "review-change";
+      readonly at: number;
+      readonly generation: number;
+      readonly stepKey: string;
+      readonly toolCallId: string;
+      readonly nodeId: string;
+      readonly revision: number;
+      readonly decision: "approve" | "deny";
+      readonly reason?: string;
+    }
+  | {
       readonly kind: "call";
       readonly at: number;
       readonly generation: number;

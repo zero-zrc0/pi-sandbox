@@ -9,6 +9,7 @@
  * are installed here.
  */
 import type { EffectiveNode } from "#approve-core/contracts";
+import { BUILTIN_CLASSIFIER_APPROVER_NODE } from "#approve-core/node-ids";
 import type { NodeBinding } from "#approve-core/runtime";
 import type {
   ApprovalNodeConfigView,
@@ -118,7 +119,7 @@ function modelStates(nodes: readonly EffectiveNode[]): {
 } {
   return {
     llmApprover: nodes.find((node) => node.id === "builtin/llm-approver")?.enabled === true,
-    decisionApprover: nodes.find((node) => node.id === "builtin/decision-approver")?.enabled === true,
+    decisionApprover: nodes.find((node) => node.id === BUILTIN_CLASSIFIER_APPROVER_NODE)?.enabled === true,
   };
 }
 
