@@ -117,14 +117,6 @@ function assembleNodes(
   const ordered = orderPublishedNodes(input.publication.nodes);
   const userBindings = ordered.filter((binding) => binding.position === "user");
   const postBindings = ordered.filter((binding) => binding.position !== "user");
-  const reviewCache = new Map<string, ReturnType<SessionReviewPort>>();
-  const sessionReviews: SessionReviewPort | undefined = input.sessionReviews === undefined ? undefined : (request) => {
-    const existing = reviewCache.get(request.toolCallId);
-    if (existing !== undefined) return existing;
-    const result = input.sessionReviews!(request);
-    reviewCache.set(request.toolCallId, result);
-    return result;
-  };
   const mcpCandidates = new Map(input.capture.directCalls.map((call) => [call.toolCallId,
     normalizeToolTargets(call.toolName, call.arguments, { mcpConfigServers: judgment.mcpServerNames }).targets]));
   const mcpTargets = (call: { readonly toolCallId: string }) => mcpCandidates.get(call.toolCallId) ?? [];
@@ -168,7 +160,7 @@ function assembleNodes(
     {
       node: createSessionMemoryNode({
         mode: input.mode,
-        ...(sessionReviews === undefined ? {} : { sessionReviews }),
+        ...(input.sessionReviews === undefined ? {} : { sessionReviews: input.sessionReviews }),
       }),
       position: "post",
       priority: null,

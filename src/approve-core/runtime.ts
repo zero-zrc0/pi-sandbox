@@ -234,7 +234,12 @@ export interface RunStepChainInput {
   readonly resultTtlMs?: number;
   readonly now?: () => number;
   readonly human?: HumanApprover;
-  /** The host's scoped review result; deny can reject an allow, approve resolves asks. */
+  /**
+   * The host's scoped memory review; deny can reject an allow, approve resolves
+   * asks. Kept as the host→chain seam: the session-memory node calls it once per
+   * call and no step-level cache sits in between, so a test can drive the chain
+   * through this field directly.
+   */
   readonly sessionReviews?: SessionReviewPort;
   readonly delivery?: StepDelivery;
   readonly onAudit?: (event: StepAuditEvent) => void;
