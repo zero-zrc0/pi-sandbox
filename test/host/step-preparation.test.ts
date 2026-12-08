@@ -240,7 +240,7 @@ describe("step preparation", () => {
     ]);
   });
 
-  it("passes the session reviews to the policy and memory nodes", async () => {
+  it("keeps a step ready when the host supplies the session reviews", async () => {
     const analysis = recordingAnalysis();
     const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
     const reviews: SessionReviewPort = async () => undefined;
@@ -248,6 +248,19 @@ describe("step preparation", () => {
     const result = await preparation.prepare(prepareInput({ sessionReviews: reviews }));
 
     expect(result.kind).toBe("ready");
+    if (result.kind !== "ready") return;
+    expect(result.value.nodes.map((binding) => binding.node.id)).toContain("builtin/session-memory");
+  });
+
+  it("keeps a step ready when the host supplies the execution baseline", async () => {
+    const analysis = recordingAnalysis();
+    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
+
+    const result = await preparation.prepare(prepareInput({ executionBaseline: () => ({ filesystem: [] }) }));
+
+    expect(result.kind).toBe("ready");
+    if (result.kind !== "ready") return;
+    expect(result.value.nodes.map((binding) => binding.node.id)).toContain("builtin/policy");
   });
 
   // -------------------------------------------------------------------------

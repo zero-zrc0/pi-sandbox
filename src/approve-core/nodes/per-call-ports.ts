@@ -55,7 +55,15 @@ export async function readSessionMemory(
   }
 }
 
-/** Read the execution baseline once, if the host can confine this call. */
+/**
+ * Read the execution baseline once, if the host can confine this call.
+ *
+ * A throwing port is a host contract violation: `ExecutionBaselinePort` requires
+ * an empty baseline when the host can confine but cannot compute the reach. It
+ * reads as no input here, so the out-of-baseline check is skipped instead of
+ * failing the call — the production port already maps its own failures to
+ * `{ filesystem: [] }`.
+ */
 export function readEffectiveBaseline(
   call: CallState,
   options: ExecutionBaselineReadOptions,

@@ -545,6 +545,29 @@ describe("policy node: effective baseline", () => {
     expect(summary.decision).toBe("deny");
     expect(summary.reasons[0]?.reason).toMatchObject({ code: "RULE_DENIED" });
   });
+
+  it("ignores the baseline in full-access", async () => {
+    const summary = await decide("", {
+      mode: "full-access",
+      toolName: "write",
+      arguments: { path: outside },
+      rules: [rule({ surface: "path_write", pattern: outside, action: "allow" })],
+      executionBaseline: () => outsideBaseline,
+    });
+    expect(summary.decision).toBe("allow");
+  });
+
+  it("does not decide a call when the baseline port throws", async () => {
+    const throwing = await decide("", {
+      toolName: "write",
+      arguments: { path: outside },
+      executionBaseline: () => {
+        throw new Error("baseline unavailable");
+      },
+    });
+    const silent = await decide("", { toolName: "write", arguments: { path: outside } });
+    expect(throwing.decision).toBe(silent.decision);
+  });
 });
 
 const SANDBOX: SandboxRunCapability = {

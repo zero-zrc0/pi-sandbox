@@ -236,9 +236,10 @@ export interface RunStepChainInput {
   readonly human?: HumanApprover;
   /**
    * The host's scoped memory review; deny can reject an allow, approve resolves
-   * asks. Kept as the host→chain seam: the session-memory node calls it once per
-   * call and no step-level cache sits in between, so a test can drive the chain
-   * through this field directly.
+   * asks. This is the host→chain seam: `runStepChain` does not read the field
+   * itself, so it only reaches a chain implementation the host injects (and the
+   * tests that stub one). The assembled session-memory node gets the same port
+   * through its own options, once per call.
    */
   readonly sessionReviews?: SessionReviewPort;
   readonly delivery?: StepDelivery;
