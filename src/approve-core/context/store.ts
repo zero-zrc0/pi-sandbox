@@ -1,5 +1,5 @@
 /**
- * Full/Delta reviewer context store (specs/reviewer-context.md §8).
+ * Full/Delta reviewer context store.
  *
  * The store owns the per-owner/consumer evidence cursor shared by the reviewer
  * nodes. `begin` resolves one Full or Delta read from a frozen session view and

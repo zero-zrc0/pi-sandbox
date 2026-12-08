@@ -1,6 +1,5 @@
 /**
- * Tool invocation capture and shell capability re-validation
- * (specs/tool-access.md §1/§9).
+ * Tool invocation capture and shell capability re-validation.
  *
  * Capture keeps the public definition, the final JSON arguments and the cwd.
  * It never guesses a tool by name: an unresolved or ambiguous definition is an

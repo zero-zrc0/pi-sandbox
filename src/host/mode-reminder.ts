@@ -1,5 +1,5 @@
 /**
- * Host mode reminder (specs/host-integration.md §8).
+ * Host mode reminder.
  *
  * The host asks for a short, hidden informational message the first time a
  * non-extension user input arrives after a permission-mode change. The reminder

@@ -1,5 +1,5 @@
 /**
- * Public tool definitions (specs/tool-access.md §1/§5).
+ * Public tool definitions.
  *
  * A tool definition is the frozen public projection of one registered host
  * tool: its identity (name/origin/revision), description, JSON parameter

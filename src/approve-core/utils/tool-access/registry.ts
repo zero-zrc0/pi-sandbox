@@ -1,5 +1,5 @@
 /**
- * Exact-identity SDK adapter registry (specs/tool-access.md §6).
+ * Exact-identity SDK adapter registry.
  *
  * Adapters are keyed by the full `name/origin/revision` triple. A missing
  * registration is unbound and is reported as such; the caller decides what an

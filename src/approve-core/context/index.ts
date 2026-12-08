@@ -1,5 +1,5 @@
 /**
- * Reviewer context public surface (specs/reviewer-context.md).
+ * Reviewer context public surface.
  *
  * One entry point for the approval nodes and the host integration layer:
  * session memory, host/evidence projection, Full/Delta context store, token

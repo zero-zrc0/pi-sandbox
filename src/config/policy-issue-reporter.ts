@@ -1,5 +1,5 @@
 /**
- * Policy issue reporter (specs/config-loading.md §11).
+ * Policy issue reporter.
  *
  * Policy composition problems — a non-global configuration scope that failed
  * to load and must be clamped fail-closed, or a legacy MCP key that needs a

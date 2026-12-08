@@ -1,5 +1,5 @@
 /**
- * Restricted project-rule policy tools (specs/project-rule-learning.md §8).
+ * Restricted project-rule policy tools.
  *
  * The model may only list this project's rules and propose a revoke. Neither
  * tool can touch the rule file: `list` reads through the service and returns a

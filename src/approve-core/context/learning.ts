@@ -1,5 +1,5 @@
 /**
- * Deferred learning lifecycle (specs/reviewer-context.md §10).
+ * Deferred learning lifecycle.
  *
  * A model review may propose project-rule candidates, but nothing becomes
  * durable until the host's final decision for the step still allows the call.

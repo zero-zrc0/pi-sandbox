@@ -1,5 +1,5 @@
 /**
- * Project rule service layer (specs/project-rule-storage.md §5-§9).
+ * Project rule service layer.
  *
  * The service turns the storage seam into the operations the host and the
  * learning transaction consume: a safe rule list, exact-action evaluation,

@@ -1,5 +1,5 @@
 /**
- * Intent barrier state machine (specs/project-rule-learning.md §2).
+ * Intent barrier state machine.
  *
  * Learned project rules start closed: the session has not proven that older
  * rules still describe the current conversation. A new user input advances the

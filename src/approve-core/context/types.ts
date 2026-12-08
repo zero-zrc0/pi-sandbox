@@ -1,7 +1,7 @@
 import type { ToolElevationRequest } from "../elevation";
 import type { Reason } from "../reasons";
 /**
- * Reviewer context domain vocabulary (specs/reviewer-context.md).
+ * Reviewer context domain vocabulary.
  *
  * This module owns the frozen facts every reviewer-context consumer shares:
  * the session view, its revisions, projected evidence, the Full/Delta context

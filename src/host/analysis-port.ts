@@ -1,5 +1,5 @@
 /**
- * Step analysis port (specs/host-integration.md §2).
+ * Step analysis port.
  *
  * The host answers the approval core with the shared per-capture analysis of the
  * step and the structure units derived from it. Both come from one cache entry

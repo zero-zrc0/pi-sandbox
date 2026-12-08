@@ -1,6 +1,5 @@
 /**
- * Formal approval-chain configuration owner (specs/config-loading.md sections
- * 5-9).
+ * Formal approval-chain configuration owner.
  *
  * The owner is the single authority over the formal `config.json` of the
  * extension. It reads the global and project scopes, enforces the trust and

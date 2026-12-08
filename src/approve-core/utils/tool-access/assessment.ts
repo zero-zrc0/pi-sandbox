@@ -1,6 +1,5 @@
 /**
- * Controlled-execution assessment over file access facts
- * (specs/tool-access.md §8).
+ * Controlled-execution assessment over file access facts.
  *
  * The assessment adds only what the host did not already resolve: one ask per
  * fact access that no scope represents, and one tool-level unknown-effects ask

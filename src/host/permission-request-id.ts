@@ -1,5 +1,5 @@
 /**
- * Permission request identity (specs/host-integration.md §1).
+ * Permission request identity.
  *
  * A permission request id is not the host tool call id: one tool call can
  * visit several gates and produce several permission requests, so every

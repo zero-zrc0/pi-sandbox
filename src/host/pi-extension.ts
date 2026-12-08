@@ -1,7 +1,7 @@
 import type { ToolElevationRequest } from "../approve-core";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
 ﻿/**
- * Pi host integration (specs/host-integration.md §5, §6, §7, §9).
+ * Pi host integration.
  *
  * This module owns one extension instance: it opens a session record per Pi
  * session, keeps that session's reviewer memory, reviewer context store,

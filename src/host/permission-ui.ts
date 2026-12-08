@@ -1,5 +1,5 @@
 /**
- * Host interaction surface (specs/host-integration.md §7, §9).
+ * Host interaction surface.
  *
  * Every prompt the extension shows belongs here: the notification wrapper, the
  * option selector, the line prompt, the approver and classifier pickers, the

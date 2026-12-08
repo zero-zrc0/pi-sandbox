@@ -1,5 +1,5 @@
 /**
- * Published configuration schemas (specs/config-schema.md sections 3, 4 and 11).
+ * Published configuration schemas.
  *
  * Two schemas live here. `runtimeConfigSchema` is the runtime configuration
  * field table: every field is optional. `approvalChainConfigSchema` is the

@@ -1,5 +1,5 @@
 /**
- * Shared execution configuration (specs/config-schema.md §6).
+ * Shared execution configuration.
  *
  * Every controlled tool -- the built-in file tools and both shells -- reads the
  * same filesystem and network permissions from here. MCP services use host

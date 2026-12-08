@@ -1,5 +1,5 @@
 /**
- * Tool-name access extractor registry (specs/tool-access.md §6).
+ * Tool-name access extractor registry.
  *
  * Extractors live in two layers: local registrations owned by this runtime and
  * inherited ones supplied by the host, which a local registration shadows for

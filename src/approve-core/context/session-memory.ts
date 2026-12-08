@@ -1,5 +1,5 @@
 /**
- * Reviewer session memory (specs/reviewer-context.md §1, §2, §4, §5).
+ * Reviewer session memory.
  *
  * The memory is the only reader of the host session for the reviewer: it turns
  * one append-only host session into a sequence of frozen {@link ReviewView}
@@ -80,7 +80,7 @@ export type ReviewToolEvent =
 
 /**
  * Stable reasons one capture may fail. A failure describes that capture only:
- * nothing is sticky, so the next capture retries (specs/reviewer-context.md §4).
+ * nothing is sticky, so the next capture retries.
  */
 export type ReviewMemoryFailure =
   | "uninitialized"

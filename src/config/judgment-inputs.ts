@@ -1,5 +1,5 @@
 /**
- * Judgment-input compilation (specs/host-integration.md §5).
+ * Judgment-input compilation.
  *
  * One effective configuration and the current agent's merged policy compile into
  * one immutable value: everything the approval chain reads from configuration.

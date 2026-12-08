@@ -1,5 +1,5 @@
 /**
- * Active agent identity (specs/host-integration.md §1).
+ * Active agent identity.
  *
  * The host can name the active agent on two surfaces: the newest session
  * `custom/active_agent` entry, or a `<active_agent name="...">` tag in the

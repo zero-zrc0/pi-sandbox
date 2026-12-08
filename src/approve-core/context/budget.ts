@@ -1,6 +1,5 @@
 /**
- * Reviewer-context token budget and evidence selection
- * (specs/reviewer-context.md §7, §9).
+ * Reviewer-context token budget and evidence selection.
  *
  * The estimates here are conservative local capacity checks; they never claim
  * to equal provider usage. The decision budget derives the hard cap and the

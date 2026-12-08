@@ -1,5 +1,5 @@
 /**
- * Declarative tool bindings (specs/tool-access.md §4, specs/config-schema.md §7).
+ * Declarative tool bindings.
  *
  * A declaration may bind one captured tool by exact origin identity or by npm
  * package identity (package provenance itself is proven elsewhere). Compilation

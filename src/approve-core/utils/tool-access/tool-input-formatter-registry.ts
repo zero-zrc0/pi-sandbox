@@ -1,5 +1,5 @@
 /**
- * Tool-name input formatter registry (specs/tool-access.md §6).
+ * Tool-name input formatter registry.
  *
  * Same duplicate, stale-disposer and layered-lookup semantics as the access
  * extractor registry: local registrations shadow host-inherited ones, `resolve`

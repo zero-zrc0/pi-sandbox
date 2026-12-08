@@ -1,5 +1,5 @@
 /**
- * Configuration issue reporter (specs/config-loading.md §11).
+ * Configuration issue reporter.
  *
  * The formal owner and the unified loader produce displayable `ConfigMessage`
  * values; the host hands those to this reporter at session start and at turn

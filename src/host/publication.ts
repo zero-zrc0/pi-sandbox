@@ -1,5 +1,5 @@
 /**
- * Publication factory (specs/host-integration.md §5).
+ * Publication factory.
  *
  * One reload publishes one generation: it compiles the judgment inputs and the
  * node list from the same configuration candidate, then hands the host a frozen

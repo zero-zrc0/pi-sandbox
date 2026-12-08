@@ -1,5 +1,5 @@
 /**
- * Session/evidence projection (specs/reviewer-context.md §2, §3, §6).
+ * Session/evidence projection.
  *
  * This module owns the pure mapping from host session facts to the frozen
  * reviewer view: transcript entries, immutable authorization, the latest step

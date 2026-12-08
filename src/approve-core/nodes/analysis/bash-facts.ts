@@ -1,5 +1,5 @@
 /**
- * Bash fact view (specs/host-integration.md §2).
+ * Bash fact view.
  *
  * A step's BashProgram is already parsed once and shared through the step
  * provider. This module projects that program into the frozen plain dictionary

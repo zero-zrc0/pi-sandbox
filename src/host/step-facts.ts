@@ -1,6 +1,6 @@
 import type { ToolElevationRequest } from "../approve-core";
 /**
- * Step facts capture (specs/host-integration.md §3).
+ * Step facts capture.
  *
  * One host event becomes one frozen step capture. A complete step manifest is
  * the only evidence that may cover sibling calls; a nested call, a missing or

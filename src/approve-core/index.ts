@@ -1,5 +1,5 @@
 /**
- * Approval-core entry point (specs/host-integration.md).
+ * Approval-core entry point.
  *
  * The Pi host imports the core entry points and the types they expose from
  * here; core internals keep importing their implementation modules directly so

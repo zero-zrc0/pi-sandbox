@@ -1,5 +1,5 @@
 /**
- * `/permission` command (specs/host-integration.md §7).
+ * `/permission` command.
  *
  * The command reads the current session snapshot, edits the configuration
  * through the owner, and drives the reload so only a successful publication

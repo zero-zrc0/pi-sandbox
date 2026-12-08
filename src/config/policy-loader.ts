@@ -1,5 +1,5 @@
 /**
- * Policy loader (specs/config-loading.md section 4).
+ * Policy loader.
  *
  * Resolves the four permission scopes, the effective MCP server names and a
  * combined cache stamp for the policy manager. The manager only asks for a

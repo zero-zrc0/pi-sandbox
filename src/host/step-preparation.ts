@@ -1,5 +1,5 @@
 /**
- * Single-step fact preparation (specs/host-integration.md §2, §4).
+ * Single-step fact preparation.
  *
  * One preparation fixes its working directory, mode, publication and abort
  * signal at the start, then collects everything the chain run needs from that

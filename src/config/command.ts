@@ -1,5 +1,5 @@
 /**
- * `/permission` command handler (specs/config-loading.md §10).
+ * `/permission` command handler.
  *
  * This module renders the status report the host asks for. It never loads or
  * writes configuration itself: the host injects a structured snapshot, so the

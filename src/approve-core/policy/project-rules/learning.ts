@@ -1,5 +1,5 @@
 /**
- * Project rule learning transaction (specs/project-rule-learning.md §3-§9).
+ * Project rule learning transaction.
  *
  * This module is the only path that turns untrusted model output into durable
  * project rules. It has three seams:

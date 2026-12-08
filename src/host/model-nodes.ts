@@ -1,5 +1,5 @@
 /**
- * Model-node assembly (specs/host-integration.md §5).
+ * Model-node assembly.
  *
  * A publication generation owns at most two model nodes: the LLM approver and
  * the classifier approver. The assembly is a composition seam only: node

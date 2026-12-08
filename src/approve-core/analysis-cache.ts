@@ -1,5 +1,5 @@
 /**
- * Step analysis cache (specs/host-integration.md §2).
+ * Step analysis cache.
  *
  * One frozen step capture is analyzed once: the Bash program provider, the
  * PowerShell parse provider and the rule evaluator are built from the same

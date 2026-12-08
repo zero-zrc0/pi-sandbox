@@ -1,5 +1,5 @@
 /**
- * Builtin read/write/edit adapters (specs/tool-access.md §3).
+ * Builtin read/write/edit adapters.
  *
  * A tool is builtin only when both its name and its host origin look builtin:
  * a bare name match must never bind an arbitrary tool. The captured schema has

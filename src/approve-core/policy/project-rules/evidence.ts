@@ -3,7 +3,7 @@
  *
  * A model proposal may cite only a verbatim quote of a frozen user
  * authorization entry. This module decides whether that quote really proves the
- * requested persistent create/revoke (specs/project-rule-model.md §8-§11):
+ * requested persistent create/revoke:
  *
  * - the cited entry exists, is sourced from the user and contains the quote
  *   verbatim; paraphrases, transcript attributions and cloned quotes fail;

@@ -1,5 +1,5 @@
 /**
- * Multi-source fact ownership (specs/tool-access.md §7).
+ * Multi-source fact ownership.
  *
  * Selection is pure policy over already-built candidate reports: builtin
  * participates whenever it is not unbound, configured declarations replace the

@@ -1,5 +1,5 @@
 /**
- * npm source proof for registered tools (specs/tool-access.md §5).
+ * npm source proof for registered tools.
  *
  * A package declaration may only select a tool whose live source proves the
  * npm package it came from. The proof reads the raw tool's own data

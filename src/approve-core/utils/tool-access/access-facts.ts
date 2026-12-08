@@ -1,5 +1,5 @@
 /**
- * File access facts (specs/tool-access.md §1/§2).
+ * File access facts.
  *
  * Adapters report only what the host tool can prove: accesses, whether the
  * report is complete, and effects it could not model. This module turns that

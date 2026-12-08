@@ -1,5 +1,5 @@
 /**
- * Experiments dialog computation (specs/config-loading.md §10).
+ * Experiments dialog computation.
  *
  * Pure mapping from the checked experiments in the settings dialog to the next
  * approval-chain configuration, so the UI layer can stay thin and the policy

@@ -1,5 +1,5 @@
 /**
- * Per-session host runtime (specs/host-integration.md §5).
+ * Per-session host runtime.
  *
  * One Pi session owns one configuration owner, policy loader, permission manager
  * and permission service, plus the directories and path language its steps
