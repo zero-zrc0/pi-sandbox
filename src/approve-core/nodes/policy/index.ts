@@ -36,7 +36,7 @@ import type {
   Reason,
   UnitState,
 } from "#approve-core/contracts";
-import type { ChainNode, SessionReviewPort, StepContext } from "#approve-core/runtime";
+import type { ChainNode, ExecutionBaselinePort, StepContext } from "#approve-core/runtime";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import type { PermissionMode } from "../../../contracts";
 import type { ShellPolicy } from "#config/shell-policy-schema";
@@ -70,7 +70,7 @@ import { projectRuleFacts } from "#approve-core/chain/facts/rules";
 import { projectSensitiveFacts } from "#approve-core/chain/facts/sensitive";
 import { projectShellFacts } from "#approve-core/chain/facts/shell";
 import { isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
-import { readSessionMemory } from "#approve-core/nodes/session-memory/read";
+import { readEffectiveBaseline } from "#approve-core/nodes/per-call-ports";
 import { BUILTIN_POLICY_NODE } from "#approve-core/node-ids";
 
 export const POLICY_NODE_ID = BUILTIN_POLICY_NODE;
@@ -96,11 +96,11 @@ export interface PolicyNodeOptions {
   readonly workspaceRoot?: string;
   readonly workspaceBulkDeleteAction?: "deny" | "ask";
   /**
-   * The host's session memory. Its deny is stored as a review in the
-   * session-memory node; the policy node only reads the effective filesystem
-   * baseline the same port computes. Absent in `full-access`.
+   * The execution layer's per-call file reach. The policy node reads only this
+   * field: a remembered human review is applied by the session-memory node, not
+   * here, and the two inputs are separate ports. Absent in `full-access`.
    */
-  readonly sessionReviews?: SessionReviewPort;
+  readonly executionBaseline?: ExecutionBaselinePort;
   /**
    * C2: what the execution layer can confine. Present only when the host holds a
    * live sandbox session; the mode's `shellPolicy.modes.<mode>.defaultPolicy`
@@ -225,15 +225,13 @@ async function decideOneCall(
     };
   });
 
-  const sessionMemory = await readSessionMemory(call, options);
+  const effectiveBaseline = readEffectiveBaseline(call, options);
   const callFacts: ChainCallFacts = {
     toolCallId: call.toolCallId,
     toolName: call.toolName,
     ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
     units,
-    ...(sessionMemory?.effectiveBaseline === undefined
-      ? {}
-      : { effectiveBaseline: sessionMemory.effectiveBaseline }),
+    ...(effectiveBaseline === undefined ? {} : { effectiveBaseline }),
     ...(call.hostExecutionRequest === undefined
       ? {}
       : { hostExecutionRequest: call.hostExecutionRequest }),

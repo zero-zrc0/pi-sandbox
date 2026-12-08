@@ -1,7 +1,11 @@
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { Reason, StepCapture } from "#approve-core/contracts";
 import type { ReviewCaptureResult, ReviewToolEvent } from "#approve-core/context";
-import type { SessionReviewPort, SessionReviewRequest } from "#approve-core/runtime";
+import type {
+  ExecutionBaselinePort,
+  SessionReviewPort,
+  SessionReviewRequest,
+} from "#approve-core/runtime";
 import { reviewDigest } from "#approve-core/context/types";
 import type { ChainEffectiveBaseline } from "#approve-core/chain/facts";
 import type { ToolElevationRequest } from "../approve-core";
@@ -80,9 +84,6 @@ export function createSessionReviewPort(
   ports: {
     readonly audit: (event: SessionReviewAudit) => void;
     readonly recordToolEvent: (session: HostSession, event: ReviewToolEvent) => void;
-    readonly effectiveBaseline?: ChainEffectiveBaseline;
-    readonly baselineForCall?: (request: SessionReviewRequest) => ChainEffectiveBaseline | undefined;
-    readonly includeMemoryReviews: boolean;
   },
 ): SessionReviewPort {
   const parentToolCallId = nonEmpty((event as { parentToolCallId?: unknown }).parentToolCallId);
@@ -99,13 +100,6 @@ export function createSessionReviewPort(
     });
   };
   return async (request) => {
-    const baseline = request.toolCallId === event.toolCallId
-      ? ports.effectiveBaseline
-      : ports.baselineForCall?.(request);
-    const baselineResult = baseline === undefined
-      ? undefined
-      : { effectiveBaseline: baseline };
-    if (!ports.includeMemoryReviews) return baselineResult;
     const remembered = PATH_SESSION_TOOLS.has(request.toolName)
       ? undefined
       : session.askDecisions.lookup(request.toolName, request.arguments);
@@ -121,7 +115,6 @@ export function createSessionReviewPort(
       });
       return {
         decision: remembered.decision === "allow" ? "approve" : "deny",
-        ...baselineResult,
         ...(remembered.decision === "allow" ? {} : {
           reason: { code: "HUMAN_DENIED", detail: "A previous decision denied this call." },
         }),
@@ -145,12 +138,29 @@ export function createSessionReviewPort(
             decision: "allow",
             requestId: createPermissionRequestId(),
           });
-          return { decision: "approve", ...baselineResult };
+          return { decision: "approve" };
         }
       }
     }
-    return baselineResult;
+    return undefined;
   };
+}
+
+/**
+ * The execution layer's per-call file reach. Separate from the memory port on
+ * purpose: the policy node reads this baseline, the session-memory node reads
+ * remembered reviews, and each port answers only its own question.
+ */
+export function createExecutionBaselinePort(
+  event: ToolCallEvent,
+  ports: {
+    readonly effectiveBaseline?: ChainEffectiveBaseline;
+    readonly baselineForCall?: (request: SessionReviewRequest) => ChainEffectiveBaseline | undefined;
+  },
+): ExecutionBaselinePort {
+  return (request) => request.toolCallId === event.toolCallId
+    ? ports.effectiveBaseline
+    : ports.baselineForCall?.(request);
 }
 
 export function capturedCallMatches(
@@ -200,6 +210,7 @@ export interface CallReviewResolverDependencies {
       readonly publication: PermissionPublication;
       readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
       readonly sessionReviews?: SessionReviewPort;
+      readonly executionBaseline?: ExecutionBaselinePort;
     },
   ) => PreparingStep;
   readonly auditStep: (
@@ -303,13 +314,15 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
         effectiveBaseline = { filesystem: [] };
       }
     }
-    const sessionReviews = mode !== "full-access" || baselineProvider !== undefined
-      ? createSessionReviewPort(session, ctx, event, input, {
-          audit,
-          recordToolEvent,
-          includeMemoryReviews: mode !== "full-access",
+    const sessionReviews = mode === "full-access"
+      ? undefined
+      : createSessionReviewPort(session, ctx, event, input, { audit, recordToolEvent });
+
+    const executionBaseline = baselineProvider === undefined
+      ? undefined
+      : createExecutionBaselinePort(event, {
           ...(effectiveBaseline === undefined ? {} : { effectiveBaseline }),
-          ...(baselineProvider === undefined ? {} : { baselineForCall: (request: SessionReviewRequest) => {
+          baselineForCall: (request: SessionReviewRequest) => {
             try {
               const siblingEvent = { ...event, toolCallId: request.toolCallId, toolName: request.toolName,
                 input: request.arguments, parentToolCallId: request.parentToolCallId } as unknown as ToolCallEvent;
@@ -317,9 +330,8 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
             } catch {
               return { filesystem: [] };
             }
-          } }),
-        })
-      : undefined;
+          },
+        });
 
     const owner = resolveOwner(session);
     if (input.recordCallInMemory !== false) {
@@ -404,6 +416,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
           ? {}
           : { selectedFileTargets: options.sandbox.selectFileTargets(capture.directCalls, ctx) }),
       ...(sessionReviews === undefined ? {} : { sessionReviews }),
+      ...(executionBaseline === undefined ? {} : { executionBaseline }),
     });
     return deliver(await preparing.promise);
   };

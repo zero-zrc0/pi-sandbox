@@ -8,7 +8,7 @@ import type {
   ReviewerSessionMemory,
   ReviewCaptureResult,
 } from "#approve-core/context";
-import type { NodeBinding, SessionReviewPort } from "#approve-core/runtime";
+import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-core/runtime";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { AskSessionMemory } from "#approve-core/policy/ask-session-memory";
 import type { SessionCommandGrants } from "#approve-core/policy/session-command-grants";
@@ -85,6 +85,7 @@ export interface PreparingStep {
   readonly captured: Extract<ReviewCaptureResult, { readonly ok: true }>;
   readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
   readonly sessionReviews?: SessionReviewPort;
+  readonly executionBaseline?: ExecutionBaselinePort;
   readonly controller: AbortController;
   readonly promise: Promise<PreparationResult>;
   cancel(reason: string): void;

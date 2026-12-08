@@ -9,7 +9,7 @@ import {
 import { analyzeStep, createBashProgramProvider, createPowerShellProgramProvider } from "#approve-core/nodes/analysis";
 import { createPolicyNode, type PolicyNodeOptions, type SandboxRunCapability } from "#approve-core/nodes/policy";
 import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
-import type { SessionReviewPort } from "#approve-core/runtime";
+import type { ExecutionBaselinePort } from "#approve-core/runtime";
 import type { ToolElevationRequest } from "../../../src/approve-core";
 import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
 import { createDefaultAssessmentResolver, type AssessmentResolver } from "#approve-core/nodes/assessment";
@@ -34,7 +34,7 @@ interface RunOptions {
   readonly platform?: NodeJS.Platform;
   readonly parentToolCallId?: string;
   readonly hostExecutionRequest?: ToolElevationRequest;
-  readonly sessionReviews?: SessionReviewPort;
+  readonly executionBaseline?: ExecutionBaselinePort;
   readonly resolveAssessment?: AssessmentResolver;
   /** C2: the trusted `defaultPolicy` and the execution layer's capability. */
   readonly defaultPolicy?: "ask" | "sandbox-run";
@@ -96,7 +96,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
       cwd,
       getBashProgram: provider,
     }),
-    ...(options.sessionReviews === undefined ? {} : { sessionReviews: options.sessionReviews }),
+    ...(options.executionBaseline === undefined ? {} : { executionBaseline: options.executionBaseline }),
     ...(options.sandboxRun === undefined ? {} : { sandboxRun: options.sandboxRun }),
     ...(options.additionalLocalPaths === undefined ? {} : { additionalLocalPaths: options.additionalLocalPaths }),
     ...(options.enabledShellNodes === undefined ? {} : { enabledShellNodes: options.enabledShellNodes }),
@@ -424,14 +424,14 @@ describe("policy node: other tools", () => {
 
 describe("policy node: effective baseline", () => {
   const outside = "/outside/secret.txt";
-  const outsideBaseline = { effectiveBaseline: { filesystem: [] } };
+  const outsideBaseline = { filesystem: [] };
 
   it("denies a target outside the host-computed baseline before an explicit allow", async () => {
     const summary = await decide("", {
       toolName: "write",
       arguments: { path: outside },
       rules: [rule({ surface: "path_write", pattern: outside, action: "allow" })],
-      sessionReviews: async () => outsideBaseline,
+      executionBaseline: () => outsideBaseline,
     });
     expect(summary.decision).toBe("deny");
     expect(summary.reasons[0]?.reason).toEqual({ code: "SANDBOX_DENIED_OUTSIDE" });
@@ -441,10 +441,8 @@ describe("policy node: effective baseline", () => {
     const summary = await decide("", {
       toolName: "write",
       arguments: { path: "output.txt" },
-      sessionReviews: async () => ({
-        effectiveBaseline: {
-          filesystem: [{ path: CWD, access: "write", granularity: "directory" }],
-        },
+      executionBaseline: () => ({
+        filesystem: [{ path: CWD, access: "write", granularity: "directory" }],
       }),
     });
     expect(summary.decision).toBe("allow");
@@ -456,16 +454,14 @@ describe("policy node: effective baseline", () => {
       toolName: "write",
       arguments: { path: protectedTarget },
       rules: [rule({ surface: "path_write", pattern: protectedTarget, action: "allow" })],
-      sessionReviews: async () => ({
-        effectiveBaseline: {
-          filesystem: [{ path: CWD, access: "write", granularity: "directory" }],
-          restrictions: [{
-            path: `${CWD}/.git`,
-            access: "write",
-            granularity: "directory",
-            reasonCode: "SANDBOX_DENIED",
-          }],
-        },
+      executionBaseline: () => ({
+        filesystem: [{ path: CWD, access: "write", granularity: "directory" }],
+        restrictions: [{
+          path: `${CWD}/.git`,
+          access: "write",
+          granularity: "directory",
+          reasonCode: "SANDBOX_DENIED",
+        }],
       }),
     });
     expect(summary.decision).toBe("deny");
@@ -478,16 +474,14 @@ describe("policy node: effective baseline", () => {
       toolName: "write",
       arguments: { path: protectedTarget },
       hostExecutionRequest: { reason: "edit protected file", elevation: { tier: "host" } },
-      sessionReviews: async () => ({
-        effectiveBaseline: {
-          filesystem: [{ path: CWD, access: "write", granularity: "directory" }],
-          restrictions: [{
-            path: `${CWD}/host-protected`,
-            access: "write",
-            granularity: "directory",
-            reasonCode: "SANDBOX_DENIED",
-          }],
-        },
+      executionBaseline: () => ({
+        filesystem: [{ path: CWD, access: "write", granularity: "directory" }],
+        restrictions: [{
+          path: `${CWD}/host-protected`,
+          access: "write",
+          granularity: "directory",
+          reasonCode: "SANDBOX_DENIED",
+        }],
       }),
     });
     expect(summary.decision).toBe("deny");
@@ -499,7 +493,7 @@ describe("policy node: effective baseline", () => {
       toolName: "write",
       arguments: { path: outside },
       hostExecutionRequest: { reason: "edit external file", elevation: { tier: "host" } },
-      sessionReviews: async () => ({ effectiveBaseline: { filesystem: [] } }),
+      executionBaseline: () => ({ filesystem: [] }),
     });
     // A Host request is always reviewer-gated, even when the target exceeds the
     // grant: the reviewer approves the exact command text.
@@ -513,7 +507,7 @@ describe("policy node: effective baseline", () => {
       arguments: { path: outside },
       rules: [rule({ surface: "path_write", pattern: "*", action: "allow" })],
       hostExecutionRequest: { reason: "edit external file", elevation: { tier: "host" } },
-      sessionReviews: async () => ({ effectiveBaseline: { filesystem: [] } }),
+      executionBaseline: () => ({ filesystem: [] }),
     });
     // An allow rule is not an escalation approval: the call stays escalated for
     // a reviewer, never a silent allow.
@@ -525,7 +519,7 @@ describe("policy node: effective baseline", () => {
     const summary = await decide("", {
       toolName: "mystery",
       arguments: {},
-      sessionReviews: async () => ({ effectiveBaseline: { filesystem: [] } }),
+      executionBaseline: () => ({ filesystem: [] }),
     });
     expect(summary.decision).toBe("unknown");
   });
@@ -535,7 +529,7 @@ describe("policy node: effective baseline", () => {
       toolName: "write",
       arguments: { path: outside },
       parentToolCallId: "codemode-outer",
-      sessionReviews: async () => outsideBaseline,
+      executionBaseline: () => outsideBaseline,
     });
     expect(summary.decision).toBe("allow");
   });
@@ -546,7 +540,7 @@ describe("policy node: effective baseline", () => {
       arguments: { path: outside },
       parentToolCallId: "codemode-outer",
       rules: [rule({ surface: "path_write", pattern: outside, action: "deny" })],
-      sessionReviews: async () => outsideBaseline,
+      executionBaseline: () => outsideBaseline,
     });
     expect(summary.decision).toBe("deny");
     expect(summary.reasons[0]?.reason).toMatchObject({ code: "RULE_DENIED" });

@@ -18,7 +18,7 @@ import type { ChainNode, SessionReviewPort, StepContext } from "#approve-core/ru
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import type { PermissionMode } from "../../../contracts";
 import { BUILTIN_SESSION_MEMORY_NODE } from "#approve-core/node-ids";
-import { readSessionMemory } from "./read";
+import { readSessionMemory } from "#approve-core/nodes/per-call-ports";
 
 export interface SessionMemoryNodeOptions {
   readonly mode: PermissionMode;

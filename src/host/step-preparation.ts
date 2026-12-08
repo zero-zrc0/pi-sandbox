@@ -13,7 +13,7 @@
  * fatal, keeps the audit line and owns the preparation's lifecycle.
  */
 import type { BashProgramFactsView, StepCapture, UnitPreparation } from "#approve-core/contracts";
-import type { NodeBinding, SessionReviewPort } from "#approve-core/runtime";
+import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-core/runtime";
 import type { ReviewerMode, ShellTargetReview } from "#approve-core/context/types";
 import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
 import type { StepAnalysis } from "#approve-core/index";
@@ -78,6 +78,8 @@ export interface StepPreparationInput {
   readonly tempDir: string;
   readonly signal: AbortSignal;
   readonly sessionReviews?: SessionReviewPort;
+  /** The execution layer's per-call file reach; absent when the host cannot confine. */
+  readonly executionBaseline?: ExecutionBaselinePort;
   /** True once this preparation's own controller aborted. */
   readonly cancelled: () => boolean;
   /** False once a newer preparation or evidence revision superseded this one. */
@@ -156,7 +158,7 @@ function assembleNodes(
       getBashProgram: shared.bashPrograms,
       workspaceRoot: input.cwd,
       workspaceBulkDeleteAction: SANDBOX_BULK_DELETE_ACTION,
-      ...(sessionReviews === undefined ? {} : { sessionReviews }),
+      ...(input.executionBaseline === undefined ? {} : { executionBaseline: input.executionBaseline }),
       ...(sandboxRun === undefined ? {} : { sandboxRun }),
     },
   });

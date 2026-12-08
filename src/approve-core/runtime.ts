@@ -168,7 +168,7 @@ export type HumanApprover = (
   request: HumanRequest,
 ) => HumanResponse | Promise<HumanResponse>;
 
-/** Per-call input shared by session memory and the host-derived baseline. */
+/** Per-call input shared by the session memory and the execution baseline. */
 export interface SessionReviewRequest {
   readonly toolCallId: string;
   readonly toolName: string;
@@ -176,23 +176,31 @@ export interface SessionReviewRequest {
   readonly arguments: Readonly<Record<string, unknown>>;
 }
 
+/** One remembered human review of an equivalent call. */
 export interface SessionReviewDecision {
   /** A remembered review resolves eligible asks without changing rule verdicts. */
   readonly decision?: "approve" | "deny";
   readonly reason?: Reason;
-  /** Host-computed file reach and restrictions for the effective mode. */
-  readonly effectiveBaseline?: ChainEffectiveBaseline;
 }
 
 /**
  * The host's per-call session memory input. Returning `undefined` means there
- * is neither a matching review nor a baseline. A memory failure must not decide
- * a call; when a baseline cannot be computed, the host must provide an empty
- * baseline so known file access remains fail closed.
+ * is no matching review. A memory failure must not decide a call.
  */
 export type SessionReviewPort = (
   request: SessionReviewRequest,
 ) => Promise<SessionReviewDecision | undefined>;
+
+/**
+ * The execution layer's file reach for one call in the effective mode. This is
+ * not memory: the policy node reads it, the session-memory node reads reviews,
+ * and neither reads the other's input. `undefined` means the host cannot
+ * confine the call; when it can confine but cannot compute the baseline, it must
+ * return an empty baseline so known file access remains fail closed.
+ */
+export type ExecutionBaselinePort = (
+  request: SessionReviewRequest,
+) => ChainEffectiveBaseline | undefined;
 
 type HumanOutcome =
   | { readonly kind: "response"; readonly response: HumanResponse }

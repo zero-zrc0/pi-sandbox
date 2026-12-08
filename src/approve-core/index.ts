@@ -21,6 +21,7 @@ export type {
 } from "./analysis-cache";
 export type { StepCapture, UnitPreparation } from "./contracts";
 export type {
+  ExecutionBaselinePort,
   HumanApprover,
   NodeBinding,
   NodeHost,

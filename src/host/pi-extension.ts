@@ -32,6 +32,7 @@ import type {
 } from "#approve-core/contracts";
 import { isMcpAdapterTool } from "#approve-core/utils/access-intent/mcp-targets";
 import type {
+  ExecutionBaselinePort,
   HumanApprover,
   SessionReviewPort,
   StepContext,
@@ -589,6 +590,8 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
       /** The session memory link; absent on non-approval paths. */
       readonly sessionReviews?: SessionReviewPort;
+      /** The execution layer's per-call baseline; absent when the host cannot confine. */
+      readonly executionBaseline?: ExecutionBaselinePort;
     },
   ): PreparingStep {
     let resolveWork!: (result: PreparationResult) => void;
@@ -611,6 +614,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       captured: input.captured,
       ...(input.selectedFileTargets === undefined ? {} : { selectedFileTargets: input.selectedFileTargets }),
       ...(input.sessionReviews === undefined ? {} : { sessionReviews: input.sessionReviews }),
+      ...(input.executionBaseline === undefined ? {} : { executionBaseline: input.executionBaseline }),
       controller,
       promise: Promise.race([work, cancelled]),
       cancel(reason) {
@@ -660,6 +664,9 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         tempDir: paths.tempDir,
         signal,
         ...(preparing.sessionReviews === undefined ? {} : { sessionReviews: preparing.sessionReviews }),
+        ...(preparing.executionBaseline === undefined
+          ? {}
+          : { executionBaseline: preparing.executionBaseline }),
         cancelled: () => preparing.controller.signal.aborted,
         isCurrent: () => preparationIsCurrent(session, preparing),
         evidenceCurrent: () =>
