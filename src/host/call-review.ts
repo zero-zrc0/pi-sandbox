@@ -318,7 +318,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
       ? undefined
       : createSessionReviewPort(session, ctx, event, input, { audit, recordToolEvent });
 
-    const executionBaseline = baselineProvider === undefined
+    const executionBaseline = mode === "full-access" || baselineProvider === undefined
       ? undefined
       : createExecutionBaselinePort(event, {
           ...(effectiveBaseline === undefined ? {} : { effectiveBaseline }),
