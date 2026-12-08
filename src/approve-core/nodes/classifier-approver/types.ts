@@ -12,7 +12,7 @@ import type {
   ClassifierResult,
   ModelsClassifierOptions,
 } from "@earendil-works/pi-ai";
-import type { DecisionClassifierProfile } from "#approve-core/nodes/decision-approver/model";
+import type { DecisionClassifierProfile } from "#approve-core/nodes/classifier-approver/model";
 
 export interface DecisionGuidanceEntry {
   readonly path: string;

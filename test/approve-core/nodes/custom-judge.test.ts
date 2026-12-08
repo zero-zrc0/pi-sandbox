@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { classifyCustomJudge } from "#approve-core/nodes/decision-approver/custom";
+import { classifyCustomJudge } from "#approve-core/nodes/classifier-approver/custom";
 
 it("sends the selected model to a newly added classifier endpoint", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ answers: {} })));

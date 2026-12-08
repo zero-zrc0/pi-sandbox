@@ -26,9 +26,9 @@ import { reviewDigest } from "#approve-core/context/types";
 import {
   CLASSIFIER_APPROVER_NODE_ID,
   createClassifierApproverNode,
-} from "#approve-core/nodes/decision-approver/node";
-import type { DecisionClassifierProfile } from "#approve-core/nodes/decision-approver/model";
-import type { DecisionNodeEvent } from "#approve-core/nodes/decision-approver/types";
+} from "#approve-core/nodes/classifier-approver/node";
+import type { DecisionClassifierProfile } from "#approve-core/nodes/classifier-approver/model";
+import type { DecisionNodeEvent } from "#approve-core/nodes/classifier-approver/types";
 import { LLM_APPROVER_NODE_ID, createLlmApproverNode } from "#approve-core/nodes/llm-approver/node";
 import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 import type { LlmReviewerProfile } from "#approve-core/nodes/llm-approver/types";

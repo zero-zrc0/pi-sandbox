@@ -37,7 +37,7 @@ import type {
 import type {
   DecisionApproverNodeDependencies,
   DecisionNodeEvent,
-} from "#approve-core/nodes/decision-approver/types";
+} from "#approve-core/nodes/classifier-approver/types";
 import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
 import { reviewDigest } from "#approve-core/context/types";
 import {

@@ -6,7 +6,7 @@ import {
   type ContextSelection,
   type ShellTargetReview,
 } from "#approve-core/context";
-import type { DecisionGuidanceSelection } from "#approve-core/nodes/decision-approver/types";
+import type { DecisionGuidanceSelection } from "#approve-core/nodes/classifier-approver/types";
 import type { PermissionMode } from "../../../contracts";
 
 /**

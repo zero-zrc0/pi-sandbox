@@ -20,7 +20,7 @@ import type {
 } from "./extension-ports";
 import type { PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
 import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
-import { createClassifierApproverNode } from "#approve-core/nodes/decision-approver";
+import { createClassifierApproverNode } from "#approve-core/nodes/classifier-approver";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { isReviewDebugEnabled } from "../review-debug";
 import { boundedDebugPayload } from "../review-debug";

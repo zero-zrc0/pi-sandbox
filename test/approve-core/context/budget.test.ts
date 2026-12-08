@@ -17,7 +17,7 @@ import {
 import type { ApprovalEvidence } from "#approve-core/context/types";
 import { renderEvidence } from "#approve-core/context/projection";
 import { renderMaterial, serializeMaterialEvidenceEntry } from "#approve-core/nodes/llm-approver/protocol";
-import { prepareDecisionMaterial } from "#approve-core/nodes/decision-approver/material";
+import { prepareDecisionMaterial } from "#approve-core/nodes/classifier-approver/material";
 
 function evidence(id: string, overrides: Partial<ApprovalEvidence> = {}): ApprovalEvidence {
   return { id, source: "summary", text: `text:${id}`, digest: `digest:${id}`, ...overrides };

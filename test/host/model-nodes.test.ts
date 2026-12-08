@@ -22,7 +22,7 @@ import type {
   LlmGuidance,
   LlmReviewerProfile,
 } from "#approve-core/nodes/llm-approver/types";
-import type { DecisionApproverNodeDependencies } from "#approve-core/nodes/decision-approver/types";
+import type { DecisionApproverNodeDependencies } from "#approve-core/nodes/classifier-approver/types";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,

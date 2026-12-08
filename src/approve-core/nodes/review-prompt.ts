@@ -6,7 +6,7 @@
  * maintained copy of the public review rules. The response protocols stay with
  * their own node code: the LLM JSON output requirement lives in
  * `llm-approver/protocol.ts`, and the classifier verdict question, choices,
- * confidence thresholds and verdict mapping live in `decision-approver/node.ts`.
+ * confidence thresholds and verdict mapping live in `classifier-approver/node.ts`.
  */
 export const REVIEW_PROMPT = `You review permission asks and escalations raised by a coding agent's
 permission gate and report exactly one verdict per pending tool call: allow,

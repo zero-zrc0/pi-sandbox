@@ -25,17 +25,17 @@ import {
   type ContextSelection,
   type ReviewerSessionFacts,
 } from "#approve-core/context";
-import { decisionClassifierIdentity } from "#approve-core/nodes/decision-approver/model";
-import { classifyCustomJudge } from "#approve-core/nodes/decision-approver/custom";
-import { prepareDecisionMaterial } from "#approve-core/nodes/decision-approver/material";
+import { decisionClassifierIdentity } from "#approve-core/nodes/classifier-approver/model";
+import { classifyCustomJudge } from "#approve-core/nodes/classifier-approver/custom";
+import { prepareDecisionMaterial } from "#approve-core/nodes/classifier-approver/material";
 import { shellTargetReview } from "#approve-core/shell-target-review";
 import type {
   DecisionApproverNodeDependencies,
   DecisionContextAcquisition,
   DecisionGuidanceSelection,
   DecisionNodeEvent,
-} from "#approve-core/nodes/decision-approver/types";
-import type { DecisionClassifierProfile } from "#approve-core/nodes/decision-approver/model";
+} from "#approve-core/nodes/classifier-approver/types";
+import type { DecisionClassifierProfile } from "#approve-core/nodes/classifier-approver/model";
 
 /**
  * The classifier reviewer's stable node id. The id is a hard rename of the
