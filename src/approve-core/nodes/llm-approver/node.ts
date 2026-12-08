@@ -6,7 +6,7 @@ import {
   type NodeResult,
   type Reason,
 } from "#approve-core/contracts";
-import { applyBuiltinReviewerResult } from "#approve-core/contracts/apply";
+import { applyNodeResult } from "#approve-core/contracts/apply";
 import type { ChainNode, NodeHost, StepContext } from "#approve-core/runtime";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
 import { pendingCalls } from "#approve-core/nodes/pending-calls";
@@ -644,11 +644,11 @@ export function createLlmApproverNode(
         reviews.push(...(mapped.submission.result.reviews ?? []));
       }
       const result: NodeResult = { decisions: [], reviews };
-      const preflight = applyBuiltinReviewerResult(scope.step.state, {
+      const preflight = applyNodeResult(scope.step.state, {
         node,
         evaluatedRevision: scope.step.state.revision,
         result,
-      });
+      }, "reviewer");
       if (!preflight.ok) throw new Error(preflight.reason);
 
       installRoundSuccess(round, scope, reply);

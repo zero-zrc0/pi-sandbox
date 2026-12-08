@@ -71,6 +71,12 @@ const REVIEWER_NODE_IDS: ReadonlySet<string> = new Set([
 const FAULT_NODE_ID = "runtime/node-fault";
 
 /**
+ * Which submissions a caller may commit. Every node goes through the same
+ * validation; the scope only narrows who may submit builtin-team results.
+ */
+export type ApplyScope = "any" | "reviewer" | "policy";
+
+/**
  * Validate one node submission before applying any of it. A malformed
  * submission leaves the input snapshot untouched; a valid submission advances
  * exactly one revision.
@@ -78,42 +84,33 @@ const FAULT_NODE_ID = "runtime/node-fault";
 export function applyNodeResult(
   state: StepState,
   submission: NodeSubmission,
+  scope: ApplyScope = "any",
 ): ApplyNodeResultResult {
-  return applyNodeResultWithLimits(state, submission);
+  return commitAs(state, submission, scope);
 }
 
-export function applyBuiltinReviewerResult(
-  state: StepState,
-  submission: NodeSubmission,
-): ApplyNodeResultResult {
-  if (!isBuiltinModelNode(submission.node.id) || submission.node.priority !== null) {
-    return { ok: false, reason: "invalid-node" };
+/** Whether this node may submit a builtin-team result in the given scope. */
+function scopeAccepts(scope: ApplyScope, node: NodeIdentity): boolean {
+  if (scope === "any") return true;
+  if (scope === "reviewer") {
+    return isBuiltinModelNode(node.id) && node.priority === null;
   }
-  return applyNodeResultWithLimits(state, submission);
-}
-
-export function applyBuiltinPolicyResult(
-  state: StepState,
-  submission: NodeSubmission,
-): ApplyNodeResultResult {
-  if ((submission.node.id !== BUILTIN_POLICY_NODE &&
-       submission.node.id !== BUILTIN_SESSION_MEMORY_NODE) ||
-      submission.node.priority !== null) {
-    return { ok: false, reason: "invalid-node" };
-  }
-  return applyNodeResultWithLimits(state, submission);
+  return (node.id === BUILTIN_POLICY_NODE || node.id === BUILTIN_SESSION_MEMORY_NODE) &&
+    node.priority === null;
 }
 
 interface ProjectedDecision {
   readonly decision: Decision;
-  readonly reason?: Reason;
-  readonly hasReason: boolean;
+  /** The serialized reason, so a duplicate and a conflict compare in one step. */
+  readonly reasonKey: string;
 }
 
-function applyNodeResultWithLimits(
+function commitAs(
   state: StepState,
   submission: NodeSubmission,
+  scope: ApplyScope,
 ): ApplyNodeResultResult {
+  if (!scopeAccepts(scope, submission.node)) return { ok: false, reason: "invalid-node" };
   if (!STATES.has(state)) return { ok: false, reason: "invalid-state" };
 
   let data: JsonValue;
@@ -172,6 +169,7 @@ function applyNodeResultWithLimits(
     if (decision !== "allow" && reason === undefined) {
       return { ok: false, reason: "invalid-decision" };
     }
+    const reasonKey = reason === undefined ? "" : JSON.stringify(reason);
     const call = state.calls.find((entry) => entry.toolCallId === toolCallId);
     if (!call) return { ok: false, reason: "unknown-tool-call-id" };
     if (callDenied(call)) return { ok: false, reason: "call-already-denied" };
@@ -182,9 +180,7 @@ function applyNodeResultWithLimits(
       const previous = projected.get(toolCallId)!;
       return {
         ok: false,
-        reason: previous.decision === decision &&
-          previous.hasReason === hasReason &&
-          JSON.stringify(previous.reason) === JSON.stringify(reason)
+        reason: previous.decision === decision && previous.reasonKey === reasonKey
           ? "duplicate-decision"
           : "conflicting-decision",
       };
@@ -202,7 +198,7 @@ function applyNodeResultWithLimits(
         ? (reason === undefined ? {} : { reason })
         : { reason: reason as Reason }),
     }) as CallDecisionEntry;
-    projected.set(toolCallId, { decision: target, reason, hasReason });
+    projected.set(toolCallId, { decision: target, reasonKey });
     validated.push(entry);
   }
 

@@ -1,5 +1,5 @@
 import { applyNodeResult, type ApplyNodeResultResult, type NodeResult } from "./contracts";
-import { applyBuiltinPolicyResult, applyBuiltinReviewerResult } from "./contracts/apply";
+import type { ApplyScope } from "./contracts/apply";
 import type { NodeHost, StepContext } from "./runtime";
 import type { ApprovalNodeContext } from "../sdk";
 import { callDenied, STATES } from "./contracts/shared";
@@ -39,17 +39,17 @@ export abstract class ApprovalNode {
       result?.reviews?.some((review) => !targets.has(review.toolCallId)))) {
       return { ok: false, reason: "unknown-tool-call-id" };
     }
-    const apply = (context.node.position === "front" && this.id === BUILTIN_POLICY_NODE) ||
+    const scope: ApplyScope = (context.node.position === "front" && this.id === BUILTIN_POLICY_NODE) ||
         (context.node.position === "post" && this.id === BUILTIN_SESSION_MEMORY_NODE)
-      ? applyBuiltinPolicyResult
+      ? "policy"
       : context.node.position === "post" && isBuiltinModelNode(this.id)
-        ? applyBuiltinReviewerResult
-        : applyNodeResult;
-    return apply(context.state, {
+        ? "reviewer"
+        : "any";
+    return applyNodeResult(context.state, {
       node: { id: this.id, priority: context.node.priority },
       evaluatedRevision: context.state.revision,
       result,
-    });
+    }, scope);
   }
 
   dispose?(): void | Promise<void>;

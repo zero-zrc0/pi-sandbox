@@ -5,7 +5,7 @@ import {
   type NodeResult,
   type Reason,
 } from "#approve-core/contracts";
-import { applyBuiltinReviewerResult } from "#approve-core/contracts/apply";
+import { applyNodeResult } from "#approve-core/contracts/apply";
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
 import type { ChainNode, NodeHost, StepContext } from "#approve-core/runtime";
 import { createBuiltinApprovalNode } from "#approve-core/approval-node";
@@ -482,11 +482,11 @@ export function createClassifierApproverNode(
         }
 
         const result: NodeResult = { decisions: [], reviews };
-        const preflight = applyBuiltinReviewerResult(step.state, {
+        const preflight = applyNodeResult(step.state, {
           node,
           evaluatedRevision: step.state.revision,
           result,
-        });
+        }, "reviewer");
         if (!preflight.ok) throw new Error(preflight.reason);
         // The cursor only advances after the whole batch was accepted; a
         // commit failure leaves the evaluation a whole-node fault with the
