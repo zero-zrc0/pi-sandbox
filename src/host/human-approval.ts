@@ -13,6 +13,7 @@ import {
   suggestSessionCommandGrants,
   type SessionCommandGrants,
 } from "#approve-core/policy/session-command-grants";
+import { hasHostExecutionRequest } from "#approve-core/contracts/shared";
 import { createPermissionRequestId } from "./permission-request-id";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
@@ -42,8 +43,7 @@ function serializeArguments(value: unknown): string {
  * prompt must never claim to be an escalation for an ordinary call.
  */
 function isEscalationRequest(request: Pick<HumanRequest, "summary" | "call">): boolean {
-  return request.summary.decision === "escalate" ||
-    request.call.hostExecutionRequest !== undefined;
+  return request.summary.decision === "escalate" || hasHostExecutionRequest(request.call);
 }
 // Human request facts (§9)
 // ---------------------------------------------------------------------------

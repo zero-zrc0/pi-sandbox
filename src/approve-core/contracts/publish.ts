@@ -8,6 +8,7 @@ import {
   isSafeInteger,
   nonEmptyString,
   summaryReasons,
+  unresolvedCallOutcome,
 } from "./shared";
 import type {
   CallReason,
@@ -126,6 +127,9 @@ export function publishFinalResults(
 /**
  * The final result of one resolved summary. `undefined` means the call still
  * waits for a reviewer: a plain `ask` never becomes a final result.
+ *
+ * An `unknown` call is not pending: it carries no unresolved request for a
+ * reviewer, so this is the one place that maps it to a publishable decision.
  */
 function finalDecision(
   call: CallState,
@@ -140,8 +144,8 @@ function finalDecision(
       return "escalate";
     case "ask":
       return undefined;
-    default:
-      return call.hostExecutionRequest === undefined ? "allow" : "escalate";
+    case "unknown":
+      return unresolvedCallOutcome(call);
   }
 }
 

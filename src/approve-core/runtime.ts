@@ -357,7 +357,13 @@ function isModelReviewer(binding: NodeBinding): boolean {
   return isBuiltinModelNode(binding.node.id);
 }
 
-/** A call still waits for a reviewer while it is an unreviewed ask/escalate. */
+/**
+ * A call still waits for a reviewer while it is an unreviewed ask/escalate.
+ *
+ * `unknown` is deliberately absent: an unresolved call is not pending, because
+ * the publisher resolves it (`publish.ts` `finalDecision` maps it to allow, or
+ * to escalate when it carries a host-execution request).
+ */
 function isPendingReview(summary: CallSummary): boolean {
   return summary.decision === "ask" || summary.decision === "escalate";
 }

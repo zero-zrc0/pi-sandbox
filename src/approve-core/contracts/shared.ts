@@ -101,6 +101,28 @@ export function canTransitionCall(
 }
 
 /**
+ * Whether the call carries a one-time host-execution request. The request is the
+ * escalation: such a call never settles as a plain ask and no allow rule may
+ * approve it.
+ */
+export function hasHostExecutionRequest(
+  call: Pick<CallState, "hostExecutionRequest">,
+): boolean {
+  return call.hostExecutionRequest !== undefined;
+}
+
+/**
+ * The outcome of a call no node resolved: `escalate` when the call carries a
+ * host-execution request, `allow` otherwise. The publisher is the only caller
+ * that may map an unresolved call; a node never writes this outcome.
+ */
+export function unresolvedCallOutcome(
+  call: Pick<CallState, "hostExecutionRequest">,
+): "allow" | "escalate" {
+  return hasHostExecutionRequest(call) ? "escalate" : "allow";
+}
+
+/**
  * The host-execution upgrade: a call carrying a one-time execution request can
  * never stop at a plain ask, because the request itself is the escalation.
  */
@@ -108,7 +130,7 @@ export function upgradeForHostExecution(
   call: CallState,
   decision: Decision,
 ): Decision {
-  return decision === "ask" && call.hostExecutionRequest !== undefined ? "escalate" : decision;
+  return decision === "ask" && hasHostExecutionRequest(call) ? "escalate" : decision;
 }
 
 /**
