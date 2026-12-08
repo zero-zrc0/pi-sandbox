@@ -1,5 +1,5 @@
 /**
- * Phase 12 permission request identity (specs/host-integration.md §1).
+ * Phase 12 permission request identity.
  *
  * Each permission request gets its own `perm-` prefixed UUID. The UUID source
  * is injected so the worked example is exact; the default source is exercised

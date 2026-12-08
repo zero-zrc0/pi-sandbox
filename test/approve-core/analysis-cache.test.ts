@@ -1,5 +1,5 @@
 /**
- * Step analysis cache (specs/host-integration.md §2).
+ * Step analysis cache.
  *
  * One capture is analyzed once: the Bash provider, the PowerShell provider and
  * the rule evaluator come from the same judgment inputs and the same working

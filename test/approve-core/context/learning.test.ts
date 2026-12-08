@@ -1,5 +1,5 @@
 /**
- * Deferred learning lifecycle tests (specs/reviewer-context.md §10).
+ * Deferred learning lifecycle tests.
  *
  * The lifecycle owns pending candidates that a model review accepted but that
  * only become durable after the host finally allows the call. Every seam is

@@ -1,5 +1,5 @@
 /**
- * Phase 12 active-agent identity (specs/host-integration.md §1).
+ * Phase 12 active-agent identity.
  *
  * Every fixture is a hand-built session entry list or prompt string; the
  * expected name is the spec's worked example, never recomputed from the

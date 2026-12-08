@@ -1,5 +1,5 @@
 /**
- * Experiments dialog computation (specs/config-loading.md §10).
+ * Experiments dialog computation.
  *
  * `applyExperiments` maps the checked experiments to the next configuration;
  * these tests lock reviewer-node exclusivity, strict approval settings and

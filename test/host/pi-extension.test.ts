@@ -1,5 +1,5 @@
 /**
- * Phase 12 host integration (specs/host-integration.md §5, §6, §7, §9).
+ * Phase 12 host integration.
  *
  * The tests drive the extension through its injected ports and the Pi host
  * event surface only: a fake host API records handler registrations, fake

@@ -1,5 +1,5 @@
 /**
- * Declarative tool bindings (specs/tool-access.md §4, config-schema.md §7).
+ * Declarative tool bindings.
  *
  * The compiler is a pure table-driven gate over one declaration and the
  * captured tool definition: identity, closed schema, JSON Pointer locations,

@@ -1,5 +1,5 @@
 /**
- * Phase 12 step facts capture (specs/host-integration.md §3).
+ * Phase 12 step facts capture.
  *
  * The resolver turns one host event into either a complete-manifest capture or
  * a per-call capture. The injected capture port is a recording fake: every

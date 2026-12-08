@@ -1,5 +1,5 @@
 /**
- * Phase 11 session/evidence projection (specs/reviewer-context.md §2, §3, §6).
+ * Phase 11 session/evidence projection.
  *
  * Every fixture is a real host entry/message shape (`SessionEntry`,
  * `AssistantMessage`, `ToolResultMessage`, `SessionProjection`); every expected

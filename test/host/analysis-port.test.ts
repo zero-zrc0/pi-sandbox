@@ -1,5 +1,5 @@
 /**
- * Step analysis port (specs/host-integration.md §2).
+ * Step analysis port.
  *
  * The host resolves one step's analysis from the session constants and the
  * published judgment inputs. The suite injects a recording cache, so the derived

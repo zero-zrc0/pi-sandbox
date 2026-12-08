@@ -1,5 +1,5 @@
 /**
- * Formal approval-chain configuration owner (specs/config-loading.md §5–§9).
+ * Formal approval-chain configuration owner.
  *
  * Every test drives the owner against a real temporary file tree: the injected
  * paths point inside a per-test `mkdtemp` directory, and the production file

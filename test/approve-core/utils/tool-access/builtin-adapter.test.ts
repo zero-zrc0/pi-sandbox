@@ -1,5 +1,5 @@
 /**
- * Builtin read/write/edit adapters (specs/tool-access.md §3).
+ * Builtin read/write/edit adapters.
  *
  * The builtin identity needs both a known tool name and a host builtin origin;
  * the captured schema must match the frozen shape exactly, and any drift or

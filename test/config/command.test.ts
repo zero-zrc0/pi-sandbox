@@ -1,5 +1,5 @@
 /**
- * `/permission` command handler (specs/config-loading.md §10).
+ * `/permission` command handler.
  *
  * The handler is a pure display/decision layer: it never touches the
  * filesystem or the owner. Tests inject a fake structured snapshot, capture

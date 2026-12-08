@@ -1,5 +1,5 @@
 /**
- * Multi-source fact merging (specs/tool-access.md §7).
+ * Multi-source fact merging.
  *
  * Selection is pure policy over already-built candidate reports: builtin wins
  * participation whenever it is not unbound, configured declarations replace the

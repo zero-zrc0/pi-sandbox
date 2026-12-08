@@ -1,5 +1,5 @@
 /**
- * Phase 11 reviewer session memory (specs/reviewer-context.md §1, §2, §4, §5).
+ * Phase 11 reviewer session memory.
  *
  * Every fixture is a real host entry shape (`SessionEntry`, `SessionProjection`,
  * `AssistantMessage`, `ToolResultMessage`, ...). The host reader and the clock

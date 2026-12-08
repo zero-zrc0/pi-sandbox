@@ -1,5 +1,5 @@
 /**
- * Host mode reminder (specs/host-integration.md §8).
+ * Host mode reminder.
  *
  * Every test drives the public `ModeReminder` surface with an in-memory branch
  * and a fake Pi API. The fake `appendEntry` appends a `custom` entry and the

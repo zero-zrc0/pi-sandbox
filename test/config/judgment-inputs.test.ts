@@ -1,5 +1,5 @@
 /**
- * Judgment-input compilation (specs/host-integration.md §5).
+ * Judgment-input compilation.
  *
  * The compiler shapes one effective configuration and the current agent's merged
  * policy into the immutable input a publication hands to every later step. The

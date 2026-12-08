@@ -1,5 +1,5 @@
 /**
- * Model-node assembly tests (specs/host-integration.md §5).
+ * Model-node assembly tests.
  *
  * The assembly is a pure composition seam: node factories and the model
  * registry are injected ports. Tests capture the dependency objects the

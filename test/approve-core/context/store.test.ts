@@ -1,5 +1,5 @@
 /**
- * Phase 11 Full/Delta reviewer context store (specs/reviewer-context.md §8).
+ * Phase 11 Full/Delta reviewer context store.
  *
  * Every fixture is a hand-built frozen `ReviewView` / `ReviewerSessionFacts`
  * built through small helpers below; the clock is injected and every expected

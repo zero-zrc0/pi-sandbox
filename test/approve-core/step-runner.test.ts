@@ -1,5 +1,5 @@
 /**
- * Phase 12 host step runner (specs/host-integration.md §4).
+ * Phase 12 host step runner.
  *
  * The chain runtime is an injected port: every fixture below is plain frozen
  * data and a fake clock, so the suite observes the runner's own semantics —

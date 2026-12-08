@@ -1,5 +1,5 @@
 /**
- * Phase 12 Bash fact view (specs/host-integration.md §2).
+ * Phase 12 Bash fact view.
  *
  * The host already holds one parsed BashProgram per call. This module projects
  * that program into a frozen plain dictionary for node consumers, and collects

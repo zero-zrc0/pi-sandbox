@@ -1,5 +1,5 @@
 /**
- * Policy issue reporter (specs/config-loading.md §11).
+ * Policy issue reporter.
  *
  * Same latch as the configuration reporter, but it serves policy composition
  * problems (fail-closed scopes, MCP key migration) and reads the issues of the

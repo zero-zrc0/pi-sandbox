@@ -1,5 +1,5 @@
 /**
- * Single-step fact preparation (specs/host-integration.md §2, §4).
+ * Single-step fact preparation.
  *
  * One preparation fixes its directory, publication, mode and signal, then
  * collects units, Bash and PowerShell facts, shell target reviews and the node

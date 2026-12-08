@@ -1,5 +1,5 @@
 /**
- * Configuration issue reporter (specs/config-loading.md §11).
+ * Configuration issue reporter.
  *
  * The reporter is a pure latch: it reads the current issue set, reports only
  * the issues that were not in the previously reported set as one notification,

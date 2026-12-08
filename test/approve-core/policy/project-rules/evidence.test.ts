@@ -1,5 +1,5 @@
 /**
- * Phase 7 user-evidence verification (specs/project-rule-model.md §8-§11).
+ * Phase 7 user-evidence verification.
  *
  * The evidence verifier is a pure function over frozen authorization entries,
  * exact actions and stored rules: these tables are the executable spec. They
