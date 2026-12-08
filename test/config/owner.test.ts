@@ -722,10 +722,14 @@ describe("effective approval nodes", () => {
     expect(third.nodeConfig.digest).not.toBe(first.nodeConfig.digest);
   });
 
-  it("rejects a renamed built-in id and names its replacement", () => {
+  it.each([
+    ["builtin/decision", "builtin/policy"],
+    ["builtin/decision-approver", "builtin/classifier-approver"],
+    ["builtin/session-review", "builtin/session-memory"],
+  ])("rejects the renamed built-in id %s and names %s", (renamed, replacement) => {
     const harness = createHarness();
     harness.writeGlobal({
-      approval: { nodes: { "builtin/session-review": { enabled: true } } },
+      approval: { nodes: { [renamed]: { enabled: true } } },
     });
 
     const snapshot = ownerFor(harness).snapshot();
@@ -733,7 +737,7 @@ describe("effective approval nodes", () => {
     expect(codes(snapshot)).toEqual(["node-config", "node-config"]);
     const messages = snapshot.issues.map((issue) => issue.message).join("\n");
     expect(messages).toContain("unknown-builtin-node");
-    expect(messages).toContain("builtin/session-review is now builtin/session-memory");
+    expect(messages).toContain(`${renamed} is now ${replacement}`);
     expect(snapshot.config.approval.nodes).toEqual({});
   });
 });
