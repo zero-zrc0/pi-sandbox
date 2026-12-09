@@ -300,7 +300,7 @@ describe("permission JSON schema", () => {
   it("publishes the draft 2020-12 object form with per-key value validation", () => {
     expect(jsonSchema["$schema"]).toBe("https://json-schema.org/draft/2020-12/schema");
     expect(jsonSchema.type).toBe("object");
-    expect(jsonSchema.propertyNames).toEqual({ type: "string", minLength: 1 });
+    expect(jsonSchema.propertyNames).toEqual({ type: "string", minLength: 1, pattern: "^(?!skill$)" });
     expect(jsonSchema.additionalProperties).toBeTypeOf("object");
   });
 });

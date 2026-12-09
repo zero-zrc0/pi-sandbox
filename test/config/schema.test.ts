@@ -389,9 +389,13 @@ describe("approval-chain JSON schema", () => {
       .toMatchObject({ type: "string", minLength: 1, maxLength: MAX_NODE_ID_LENGTH });
   });
 
-  it("leaves the permission surface rule to the runtime direction check", () => {
+  it("rejects the removed skill surface without closing the policy map to tool names", () => {
     const policy = keyOf(keyOf(schema, "properties"), "policy");
-    expect(policy.type).toBe("object");
+    const names = keyOf(policy, "propertyNames");
+    expect(names).toMatchObject({ type: "string", minLength: 1, pattern: expect.any(String) });
+    const pattern = new RegExp(String(names.pattern));
+    expect(pattern.test("skill")).toBe(false);
+    expect(pattern.test("custom_tool")).toBe(true);
     expect(approvalChainConfigSchema.safeParse({
       policy: {
         "*": "ask",

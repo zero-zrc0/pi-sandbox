@@ -355,6 +355,11 @@
             }
           }
         ]
+      },
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?!skill$)"
       }
     },
     "shellTools": {

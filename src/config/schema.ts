@@ -18,6 +18,7 @@ import {
   jsonObjectSchema,
   nonEmptyStringListSchema,
   nonEmptyStringSchema,
+  POLICY_SURFACE_PATTERN,
   surfaceValueSchema,
   type SurfaceValue,
   safeIntegerSchema,
@@ -65,7 +66,7 @@ export const policyConfigSchema = z
     for (const surface of Object.keys(policy)) {
       if (surface.length === 0) {
         context.addIssue({ code: "custom", path: [surface], message: "surface names must not be empty" });
-      } else if (surface === "skill") {
+      } else if (!POLICY_SURFACE_PATTERN.test(surface)) {
         context.addIssue({ code: "custom", path: [surface], message: "unknown policy surface: skill" });
       } else if (
         (surface.startsWith("path_") && !["path_read", "path_write"].includes(surface)) ||
@@ -75,6 +76,9 @@ export const policyConfigSchema = z
         context.addIssue({ code: "custom", path: [surface], message: "expected a known direction surface" });
       }
     }
+  })
+  .meta({
+    propertyNames: { type: "string", minLength: 1, pattern: POLICY_SURFACE_PATTERN.source },
   }) as z.ZodType<PolicyConfig>;
 
 /**

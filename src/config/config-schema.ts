@@ -232,10 +232,12 @@ function isMisspelledDirectionalSurface(name: string): boolean {
   return !directional && (name.startsWith("path_") || name.startsWith("external_directory_"));
 }
 
+export const POLICY_SURFACE_PATTERN = /^(?!skill$)/;
+
 const surfaceKeySchema = z
   .string()
   .min(1)
-  .refine((name) => name !== "skill", "unknown policy surface: skill")
+  .regex(POLICY_SURFACE_PATTERN, "unknown policy surface: skill")
   .refine((name) => !isMisspelledDirectionalSurface(name), "expected a known direction surface");
 
 /**

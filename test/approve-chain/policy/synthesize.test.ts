@@ -66,7 +66,8 @@ describe("MCP surface rules", () => {
     const policy = synthesizePolicy({
       scopes: { global: { permission: { "mcp__github__issues": "allow" } } },
     });
-    expect(policy.rules.some((rule) => rule.surface === "mcp")).toBe(true);
+    expect(policy.rules.find((rule) => rule.surface === "mcp"))
+      .toMatchObject({ pattern: "mcp__github__issues", action: "allow" });
   });
 });
 
