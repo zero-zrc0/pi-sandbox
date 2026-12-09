@@ -9,7 +9,7 @@ import {
   compileExecutionPlan,
   filterExecutionEnvironment,
   selectExecutionEnvironment,
-} from "#sandbox/plan";
+} from "#sandbox/execution/plan";
 import {
   CONFIG_REVISION,
   POLICY_REVISION,

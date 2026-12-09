@@ -6,8 +6,8 @@ import {
   isNonPublicAddress,
   normalizeTarget,
   resolveTargetAddress,
-} from "#sandbox/egress/target";
-import type { EgressScope } from "#sandbox/egress/types";
+} from "#sandbox/services/egress/target";
+import type { EgressScope } from "#sandbox/services/egress/types";
 
 function scope(destinations: readonly { host: string; port?: number }[]): EgressScope {
   return { destinations };

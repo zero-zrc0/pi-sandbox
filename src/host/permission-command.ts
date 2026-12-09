@@ -24,9 +24,9 @@ import { runtimeFor, type SessionRuntime } from "./session-runtime";
 import { formatPermissionStatus, handlePermissionCommand, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
 import type { ApprovalChainConfigOwner } from "#config/owner";
-import type { SandboxRuntimeManager } from "#sandbox/runtime-manager";
-import type { createSandboxBypass } from "#sandbox/bypass";
-import type { createControlledExecution } from "#sandbox/production";
+import type { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
+import type { createSandboxBypass } from "#sandbox/adapters/pi/tool-elevation";
+import type { createControlledExecution } from "#sandbox/adapters/pi/controlled-execution";
 
 export interface PermissionCommandDeps {
   readonly runtimes: Map<string, SessionRuntime>;

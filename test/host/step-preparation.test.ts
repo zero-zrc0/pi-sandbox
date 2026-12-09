@@ -8,18 +8,18 @@
  * analysis" are observed effects rather than implementation details.
  */
 import { describe, expect, it } from "vitest";
-import type { StepCapture } from "#approve-core/contracts";
-import { createBuiltinApprovalNode } from "#approve-core/approval-node";
-import type { ReviewerMode } from "#approve-core/context/types";
-import type { SessionReviewPort } from "#approve-core/runtime";
+import type { StepCapture } from "#approve-chain/contracts";
+import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
+import type { ReviewerMode } from "#approve-chain/context/types";
+import type { SessionReviewPort } from "#approve-chain/step/run-step-chain";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { PermissionPublication } from "../../src/host/session-state";
 import type { AnalysisPort, AnalysisStepInput } from "../../src/host/pi-extension";
 import { createStepPreparation, type StepPreparationInput } from "../../src/host/step-preparation";
-import type { BashProgramProvider, PowerShellProgramProvider } from "#approve-core/nodes/analysis";
-import type { PowerShellParseResult } from "#approve-core/utils/access-intent/powershell/parser";
-import { createRuleEvaluator } from "#approve-core/policy/rule";
-import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
+import type { BashProgramProvider, PowerShellProgramProvider } from "#approve-chain/nodes/analysis";
+import type { PowerShellParseResult } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
+import { createRuleEvaluator } from "#approve-chain/policy/rule";
+import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
 import { jsonDigest } from "../../src/json";
 
 const STEP_CWD = "/workspace/project";

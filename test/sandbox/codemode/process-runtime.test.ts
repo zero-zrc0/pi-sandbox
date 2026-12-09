@@ -7,7 +7,7 @@ import { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VA
 import { describe, expect, it } from "vitest";
 import { createWindowsCodemodeSandbox as createWindowsRuntimeSandbox } from "#sandbox/codemode/windows-runtime";
 import { windowsRuntimeFiles } from "../fixtures/runtime";
-import { collectSensitivePaths } from "#sandbox/sensitive-paths";
+import { collectSensitivePaths } from "#sandbox/filesystem/sensitive-paths";
 
 const executable = fileURLToPath(new URL("../../../src/sandbox/backend/windows/mxc/pi-sandbox-windows-mxc.exe", import.meta.url));
 const createWindowsCodemodeSandbox = (options: Parameters<typeof createWindowsRuntimeSandbox>[0] = {}) =>

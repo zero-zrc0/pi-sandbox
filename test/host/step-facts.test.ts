@@ -8,13 +8,13 @@
  * digests are the public `reviewDigest` identity from the reviewer context.
  */
 import { describe, expect, it } from "vitest";
-import { reviewDigest } from "#approve-core/context/types";
-import type { ReviewStepManifest } from "#approve-core/context/types";
+import { reviewDigest } from "#approve-chain/context/types";
+import type { ReviewStepManifest } from "#approve-chain/context/types";
 import type {
   CaptureStepResult,
   StepCapture,
   StepCaptureInput,
-} from "#approve-core/contracts";
+} from "#approve-chain/contracts";
 import {
   PER_CALL_STEP_KEY_PREFIX,
   createStepFacts,

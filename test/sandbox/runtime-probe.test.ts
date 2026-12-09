@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { BackendCapabilities } from "#sandbox/types";
-import type { BackendProbeResult } from "#sandbox/lifecycle";
-import { probeSandboxRuntime } from "#sandbox/runtime-probe";
+import type { BackendCapabilities } from "#sandbox/execution/types";
+import type { BackendProbeResult } from "#sandbox/execution/controller";
+import { probeSandboxRuntime } from "#sandbox/services/runtime/runtime-probe";
 
 const harness = vi.hoisted(() => ({
   options: undefined as unknown,
@@ -11,7 +11,7 @@ const harness = vi.hoisted(() => ({
 
 // The probe only needs the controller's construction options and its probe
 // verdict; a stub keeps this a pure unit test of platform branching.
-vi.mock("#sandbox/lifecycle", () => ({
+vi.mock("#sandbox/execution/controller", () => ({
   ExecutionController: class {
     constructor(options: unknown) { harness.options = options; }
     async probe(): Promise<unknown> { return harness.result; }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { EgressLeaseRegistry } from "#sandbox/egress/leases";
-import type { EgressBinding } from "#sandbox/egress/types";
+import { EgressLeaseRegistry } from "#sandbox/services/egress/leases";
+import type { EgressBinding } from "#sandbox/services/egress/types";
 
 const BINDING: EgressBinding = Object.freeze({
   sessionId: "session-1",

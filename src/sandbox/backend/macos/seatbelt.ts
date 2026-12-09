@@ -3,10 +3,10 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, parse } from "node:path";
 
-import { resolveHostPathIdentity, normalizeHostPath } from "#sandbox/path";
-import type { ExecutionPlan } from "#sandbox/types";
-import { MACOS_SYSTEM_PATHS, sensitivePathIdentityMatches } from "#sandbox/sensitive-paths";
-import { MACOS_SYSTEM_READ_FILES, MACOS_SYSTEM_READ_PATHS } from "#sandbox/runtime-filesystem";
+import { resolveHostPathIdentity, normalizeHostPath } from "#sandbox/filesystem/path";
+import type { ExecutionPlan } from "#sandbox/execution/types";
+import { MACOS_SYSTEM_PATHS, sensitivePathIdentityMatches } from "#sandbox/filesystem/sensitive-paths";
+import { MACOS_SYSTEM_READ_FILES, MACOS_SYSTEM_READ_PATHS } from "#sandbox/filesystem/runtime-filesystem";
 
 export const MACOS_SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 

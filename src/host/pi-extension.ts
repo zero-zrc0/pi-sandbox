@@ -1,4 +1,4 @@
-import type { ToolElevationRequest } from "../approve-core";
+import type { ToolElevationRequest } from "../approve-chain";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
 ﻿/**
  * Pi host integration.
@@ -24,28 +24,28 @@ import type {
   ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { formatPiSandboxError } from "../error-format";
-import { sentenceFor } from "#approve-core/reasons";
+import { sentenceFor } from "#approve-chain/contracts/decision-reasons";
 import type {
   StepCapture,
   Reason,
   ReasonCode,
-} from "#approve-core/contracts";
-import { isMcpAdapterTool } from "#approve-core/utils/access-intent/mcp-targets";
+} from "#approve-chain/contracts";
+import { isMcpAdapterTool } from "#approve-chain/services/tool-analysis/access-intent/mcp-targets";
 import type {
   ExecutionBaselinePort,
   HumanApprover,
   SessionReviewPort,
   StepContext,
-} from "#approve-core/runtime";
-import type { LlmApproverNodeDependencies } from "#approve-core/nodes/llm-approver/types";
+} from "#approve-chain/step/run-step-chain";
+import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
 import type {
   ReviewerSessionFacts,
   ReviewCaptureResult,
   ReviewToolEvent,
-} from "#approve-core/context";
+} from "#approve-chain/context";
 import { modeReminderText } from "./mode-reminder";
 import { getActiveAgentName } from "./active-agent";
-import type { ShellTargetReview } from "#approve-core/context/types";
+import type { ShellTargetReview } from "#approve-chain/context/types";
 import {
   createHumanApprover,
   type HumanPromptTarget,
@@ -54,9 +54,9 @@ export { PATH_SESSION_TOOLS } from "./session-commands";
 export { humanPromptFacts } from "./human-approval";
 import { createStepFacts } from "./step-facts";
 import { createStepPreparation } from "./step-preparation";
-import { ApprovalNodeLoadError } from "#approve-core/node-loader/loader";
-import type { StepBlockedReason, StepOutcome } from "#approve-core/index";
-import { sanitizeAuditReason } from "#approve-core/step-runner";
+import { ApprovalNodeLoadError } from "#approve-chain/services/node-loader/loader";
+import type { StepBlockedReason, StepOutcome } from "#approve-chain/index";
+import { sanitizeAuditReason } from "#approve-chain/step/step-runner";
 import { effectiveMode, releasePreparedCall } from "./session-state";
 import type {
   HostSession,
@@ -976,6 +976,10 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     api.on("tool_execution_end", (event, ctx) => {
       const session = sessions.get(ctx.sessionManager.getSessionId());
       if (session === undefined) return;
+      // Pi ends blocked calls before dispatching the next sibling, with no execution duration.
+      if (event.parentToolCallId === undefined && event.isError && event.durationMs === undefined) {
+        session.failedBeforeExecution.add(event.toolCallId);
+      }
       const result = toolResultText(event.result);
       recordToolEvent(session, {
         kind: "result",
@@ -1065,6 +1069,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     api.on("turn_end", (event, ctx) => {
       const session = sessions.get(ctx.sessionManager.getSessionId());
       if (session === undefined) return;
+      session.failedBeforeExecution.clear();
       for (const prepared of session.prepared.values()) {
         if (prepared.capture.sourceEntryId !== event.messageEntryId) continue;
         for (const callId of prepared.calls) {
@@ -1077,6 +1082,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     api.on("agent_end", (_event, ctx) => {
       const session = sessions.get(ctx.sessionManager.getSessionId());
       if (session === undefined) return;
+      session.failedBeforeExecution.clear();
       for (const prepared of session.prepared.values()) {
         for (const callId of prepared.calls) {
           if (session.preparedByCall.get(callId) !== prepared) continue;

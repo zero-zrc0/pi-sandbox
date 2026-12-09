@@ -1,5 +1,5 @@
-import { cloneFrozenJson } from "#approve-core/utils/tool-access/tool-definition";
-import { canonicalJson, sha256Hex } from "#approve-core/policy/project-rules/types";
+import { cloneFrozenJson } from "#approve-chain/services/tool-analysis/tool-access/tool-definition";
+import { canonicalJson, sha256Hex } from "#approve-chain/policy/project-rules/types";
 
 export type JsonValue =
   | null

@@ -7,9 +7,9 @@ import type {
 } from "@earendil-works/pi-codemode";
 import { CODEMODE_RUNTIME_LIMITS } from "./limits";
 import { createWindowsCodemodeSandbox } from "./windows-runtime";
-import type { ResolvedRuntimeFiles } from "../runtime-store";
-import type { SensitivePath } from "../sensitive-paths";
-import type { ReasonCode } from "#approve-core/reasons";
+import type { ResolvedRuntimeFiles } from "../services/runtime/runtime-store";
+import type { SensitivePath } from "../filesystem/sensitive-paths";
+import type { ReasonCode } from "#approve-chain/contracts/decision-reasons";
 
 export type CodemodeRuntimeBackend = "restricted" | "full-access";
 

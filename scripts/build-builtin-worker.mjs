@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
  * omit peer dependencies, and the native sandbox only grants read access to
  * this package and the Node executable. Bundling keeps the artifact self-contained.
  */
-const outfile = fileURLToPath(new URL("../src/sandbox/builtin-worker.bundle.mjs", import.meta.url));
+const outfile = fileURLToPath(new URL("../src/sandbox/tools/builtin-worker.bundle.mjs", import.meta.url));
 
 /*
  * The package root also re-exports the model runtime and every provider SDK,
@@ -19,7 +19,7 @@ const toolsEntry = fileURLToPath(new URL(
 const sizeLimit = 1_000_000;
 
 const { outputFiles } = await build({
-  entryPoints: [fileURLToPath(new URL("../src/sandbox/builtin-worker.mjs", import.meta.url))],
+  entryPoints: [fileURLToPath(new URL("../src/sandbox/tools/builtin-worker.mjs", import.meta.url))],
   outfile,
   bundle: true,
   platform: "node",

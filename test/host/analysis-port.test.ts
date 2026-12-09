@@ -7,12 +7,12 @@
  * the path flavor and home — are observed exactly as the cache receives them.
  */
 import { describe, expect, it } from "vitest";
-import type { StepCapture } from "#approve-core/contracts";
-import type { AnalysisCache, AnalysisCacheInput, StepAnalysis } from "#approve-core/analysis-cache";
+import type { StepCapture } from "#approve-chain/contracts";
+import type { AnalysisCache, AnalysisCacheInput, StepAnalysis } from "#approve-chain/services/tool-analysis/analysis-cache";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import type { Rule } from "#approve-core/policy/rule";
-import { createRuleEvaluator } from "#approve-core/policy/rule";
-import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
+import type { Rule } from "#approve-chain/policy/rule";
+import { createRuleEvaluator } from "#approve-chain/policy/rule";
+import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
 import { createAnalysisPort } from "../../src/host/analysis-port";
 import type { SessionRuntime } from "../../src/host/session-runtime";
 

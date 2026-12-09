@@ -36,9 +36,9 @@ import {
 } from "../../src/host/pi-extension";
 import { orderPublishedNodes } from "../../src/host/step-preparation";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import type { BashProgramProvider } from "#approve-core/nodes/analysis";
-import { createRuleEvaluator } from "#approve-core/policy/rule";
-import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
+import type { BashProgramProvider } from "#approve-chain/nodes/analysis";
+import { createRuleEvaluator } from "#approve-chain/policy/rule";
+import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
 import type { AnalysisStepInput } from "../../src/host/extension-ports";
 import type {
   CaptureStepResult,
@@ -48,11 +48,11 @@ import type {
   StepCaptureInput,
   UnitPreparation,
   Reason,
-} from "#approve-core/contracts";
-import type { NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-core/runtime";
-import { createApprovalNodeHost } from "#approve-core/node-loader/manager";
-import { ApprovalNodeLoadError } from "#approve-core/node-loader/loader";
-import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+} from "#approve-chain/contracts";
+import type { NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-chain/step/run-step-chain";
+import { createApprovalNodeHost } from "#approve-chain/services/node-loader/manager";
+import { ApprovalNodeLoadError } from "#approve-chain/services/node-loader/loader";
+import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { ApprovalNode, type ApprovalNodeLoadPlan } from "../../src/sdk";
 import type {
   ReviewerContextStore,
@@ -61,9 +61,9 @@ import type {
   ReviewToolEvent,
   ReviewView,
   LearningFinalizeInput,
-} from "#approve-core/context";
-import { reviewDigest } from "#approve-core/context/types";
-import { createReviewerSessionMemory } from "#approve-core/context/session-memory";
+} from "#approve-chain/context";
+import { reviewDigest } from "#approve-chain/context/types";
+import { createReviewerSessionMemory } from "#approve-chain/context/session-memory";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -970,8 +970,8 @@ describe("host publication lifecycle (§5)", () => {
 
 describe("host tool call processing (§6)", () => {
   it("applies read-only restrictions before an external node sees the remaining batch", async () => {
-    const { runStepChain } = await import("#approve-core/runtime");
-    const { captureStep } = await import("#approve-core/contracts");
+    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { captureStep } = await import("#approve-chain/contracts");
     const observed: string[][] = [];
     const userNode: NodeBinding = {
       node: createBuiltinApprovalNode("user/restriction", { evaluate: (step) => {
@@ -995,8 +995,8 @@ describe("host tool call processing (§6)", () => {
   });
 
   it("lets a user node allow a call the policy left undecided", async () => {
-    const { runStepChain } = await import("#approve-core/runtime");
-    const { captureStep } = await import("#approve-core/contracts");
+    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { captureStep } = await import("#approve-chain/contracts");
     const grant: NodeBinding = {
       node: createBuiltinApprovalNode("user/grant", { evaluate: (step) => ({
         decisions: step.state.calls.map((call) => ({
@@ -1010,8 +1010,8 @@ describe("host tool call processing (§6)", () => {
   });
 
   it("computes the sandbox baseline for every call in a captured batch", async () => {
-    const { runStepChain } = await import("#approve-core/runtime");
-    const { captureStep } = await import("#approve-core/contracts");
+    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { captureStep } = await import("#approve-chain/contracts");
     const seen: string[] = [];
     const h = await harness({ tools: [{ name: "read" }], captureStep, runChain: runStepChain,
       sandbox: {
@@ -1699,8 +1699,8 @@ describe("host sandbox bypass channel (§6)", () => {
   });
 
   it("shows classifier faults as the fixed approval error sentence", async () => {
-    const { runStepChain } = await import("#approve-core/runtime");
-    const { captureStep } = await import("#approve-core/contracts");
+    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { captureStep } = await import("#approve-chain/contracts");
     const binding = nodeBinding("builtin/classifier-approver", "post", null);
     const faultingBinding: NodeBinding = {
       ...binding,
@@ -2179,8 +2179,8 @@ describe("host spec-conformance fixes", () => {
   });
 
   it.each(["approve", "defer", "deny"] as const)("runs the auto reviewer before the human fallback for a Host request: %s", async verdict => {
-    const { runStepChain } = await import("#approve-core/runtime");
-    const { mapCallReview, captureStep } = await import("#approve-core/contracts");
+    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { mapCallReview, captureStep } = await import("#approve-chain/contracts");
     const events: string[] = [];
     const reviewer = nodeBinding("builtin/classifier-approver", "post", null);
     const human = nodeBinding("builtin/human", "post", null);

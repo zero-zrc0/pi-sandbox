@@ -50,7 +50,7 @@ try {
   if (declarations.includes("RootPermissionsService")) throw new Error("Removed process-root accessor reappeared.");
   const [packed] = JSON.parse(run([npmCli, "pack", "--ignore-scripts", "--json", "--cache", path.join(cache, "npm"), "--pack-destination", work], root, true));
   const packedPaths = new Set(packed.files.map(file => file.path));
-  if (!packedPaths.has("src/sandbox/runtime-catalog.json")) throw new Error("Packaged runtime catalog is missing.");
+  if (!packedPaths.has("src/sandbox/services/runtime/runtime-catalog.json")) throw new Error("Packaged runtime catalog is missing.");
   for (const forbidden of [
     "src/sandbox/backend/linux/linux-sandbox",
     "src/sandbox/backend/linux/linux-egress-bridge",

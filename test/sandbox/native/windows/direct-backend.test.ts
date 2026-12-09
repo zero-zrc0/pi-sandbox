@@ -8,12 +8,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createWindowsDirectBackend } from "#sandbox/backend/windows/direct";
 import { probeDirectBackendOnce } from "#sandbox/backend/direct";
-import { ExecutionController } from "#sandbox/lifecycle";
+import { ExecutionController } from "#sandbox/execution/controller";
 import type { NativeLaunchPlan } from "#sandbox/backend/direct";
-import type { ExecutionOperation } from "#sandbox/types";
-import { collectSensitivePaths } from "#sandbox/sensitive-paths";
-import { windowsRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
+import type { ExecutionOperation } from "#sandbox/execution/types";
+import { collectSensitivePaths } from "#sandbox/filesystem/sensitive-paths";
+import { windowsRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
 import { compileTestRequest, makeExecutionCall, runtimeEnvironment, waitFor, waitForProcessGone } from "../../fixtures/harness";
 import { installWindowsTestRuntime } from "../../fixtures/runtime";
 

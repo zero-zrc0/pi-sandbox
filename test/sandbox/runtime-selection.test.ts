@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectRuntime, type RuntimeCandidate } from "#sandbox/runtime-selection";
+import { selectRuntime, type RuntimeCandidate } from "#sandbox/services/runtime/runtime-selection";
 
 function candidate(overrides: Partial<RuntimeCandidate> = {}): RuntimeCandidate {
   return {

@@ -3,13 +3,13 @@ import { createServer as createHttpServer, type Server as HttpServer } from "nod
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { EgressLeaseRegistry } from "#sandbox/egress/leases";
-import { EgressProxyServer } from "#sandbox/egress/proxy";
+import { EgressLeaseRegistry } from "#sandbox/services/egress/leases";
+import { EgressProxyServer } from "#sandbox/services/egress/proxy";
 import {
   type EgressBinding,
   type EgressLease,
   type EgressNetworkEvent,
-} from "#sandbox/egress/types";
+} from "#sandbox/services/egress/types";
 
 const BINDING: EgressBinding = Object.freeze({
   sessionId: "session-1",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApprovalNode } from "../src/sdk/index";
-import { createStructureAnalysisNode } from "#approve-core/nodes/analysis";
+import { createStructureAnalysisNode } from "#approve-chain/nodes/analysis";
 
 describe("approval node SDK", () => {
   it("exposes a base class for user approval nodes", () => {

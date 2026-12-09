@@ -15,14 +15,14 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Input, SelectList, Spacer, Text } from "@earendil-works/pi-tui";
-import { describeNode } from "#approve-core/contracts";
+import { describeNode } from "#approve-chain/contracts";
 import { resolveGlobalExtensionConfigDir } from "#config/config-paths";
 import { readDecisionModels, saveDecisionModel } from "#config/decision-models";
 import { applyChatEndpoint, applyClassifierEndpoint, listModelsJsonProviders } from "#config/models-json";
 import type { ExperimentJudge } from "#config/experiments";
-import type { RuntimeResourceEntry } from "#sandbox/runtime-catalog";
-import type { RuntimeDownloadProgress } from "#sandbox/runtime-download";
-import type { SandboxRuntimeManager } from "#sandbox/runtime-manager";
+import type { RuntimeResourceEntry } from "#sandbox/services/runtime/runtime-catalog";
+import type { RuntimeDownloadProgress } from "#sandbox/services/runtime/runtime-download";
+import type { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
 import { formatPiSandboxError } from "../error-format";
 
 export function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" = "warning"): void {

@@ -200,8 +200,8 @@ export function buildLaunchArgs(plan, start, toolCallId, egress, context = {}) {
         ? "sandbox-tool-worker.mjs"
         : "builtin-worker.bundle.mjs";
       runner = context.installRoot === undefined
-        ? realpathSync(fileURLToPath(new URL(`../../${runnerName}`, import.meta.url)))
-        : realpathSync(join(context.installRoot, "src", "sandbox", runnerName));
+        ? realpathSync(fileURLToPath(new URL(`../../tools/${runnerName}`, import.meta.url)))
+        : realpathSync(join(context.installRoot, "src", "sandbox", "tools", runnerName));
     } catch {
       throw failure("setup", "sandbox tool runtime is unavailable");
     }

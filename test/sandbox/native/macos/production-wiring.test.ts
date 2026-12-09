@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ExecutionControllerOptions } from "#sandbox/lifecycle";
-import type { PiExecutionPlanOptions } from "#sandbox/pi";
-import { EXECUTION_INSTALL_ROOT } from "#sandbox/platform";
+import type { ExecutionControllerOptions } from "#sandbox/execution/controller";
+import type { PiExecutionPlanOptions } from "#sandbox/adapters/pi/execution-adapter";
+import { EXECUTION_INSTALL_ROOT } from "#sandbox/install-root";
 import type { ApprovalChainConfigSnapshot } from "#config/owner";
 
 interface WiringCapture {
@@ -18,7 +18,7 @@ const harness = vi.hoisted((): { capture: WiringCapture } => ({
   capture: { controllerOptions: undefined, adapterPlan: undefined, adaptersDisposed: 0 },
 }));
 
-vi.mock("#sandbox/lifecycle", () => ({
+vi.mock("#sandbox/execution/controller", () => ({
   ExecutionController: class {
     constructor(options: unknown) { (harness.capture as WiringCapture).controllerOptions = options as ExecutionControllerOptions; }
     async execute(): Promise<never> { throw new Error("wiring test must not execute"); }
@@ -26,8 +26,8 @@ vi.mock("#sandbox/lifecycle", () => ({
   },
 }));
 
-vi.mock("#sandbox/pi", async importOriginal => {
-  const actual = await importOriginal<typeof import("#sandbox/pi")>();
+vi.mock("#sandbox/adapters/pi/execution-adapter", async importOriginal => {
+  const actual = await importOriginal<typeof import("#sandbox/adapters/pi/execution-adapter")>();
   return {
     ...actual,
     createPiExecutionAdapter: (input: Parameters<typeof actual.createPiExecutionAdapter>[0]) => {
@@ -40,7 +40,7 @@ vi.mock("#sandbox/pi", async importOriginal => {
   };
 });
 
-import { createControlledExecution } from "#sandbox/production";
+import { createControlledExecution } from "#sandbox/adapters/pi/controlled-execution";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {

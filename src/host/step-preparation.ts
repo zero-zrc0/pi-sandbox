@@ -12,19 +12,19 @@
  * Every failure is a plain reason string; the caller decides which reasons are
  * fatal, keeps the audit line and owns the preparation's lifecycle.
  */
-import type { BashProgramFactsView, StepCapture, UnitPreparation } from "#approve-core/contracts";
-import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-core/runtime";
-import type { ReviewerMode, ShellTargetReview } from "#approve-core/context/types";
-import type { PowerShellProgramFactsView } from "#approve-core/utils/access-intent/powershell/analysis";
-import type { StepAnalysis } from "#approve-core/index";
-import { createSessionMemoryNode } from "#approve-core/nodes/session-memory";
-import type { SandboxRunCapability } from "#approve-core/nodes/policy";
-import { createChainFrontBindings } from "#approve-core/nodes/policy/bindings";
-import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
-import { normalizeToolTargets } from "#approve-core/utils/access-intent/input-normalizer";
-import { shellTargetReview } from "#approve-core/index";
-import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
-import { collectStepPowerShellFacts } from "#approve-core/nodes/analysis/powershell-facts";
+import type { BashProgramFactsView, StepCapture, UnitPreparation } from "#approve-chain/contracts";
+import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-chain/step/run-step-chain";
+import type { ReviewerMode, ShellTargetReview } from "#approve-chain/context/types";
+import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
+import type { StepAnalysis } from "#approve-chain/index";
+import { createSessionMemoryNode } from "#approve-chain/nodes/session-memory";
+import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
+import { createChainFrontBindings } from "#approve-chain/nodes/policy/bindings";
+import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
+import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/access-intent/input-normalizer";
+import { shellTargetReview } from "#approve-chain/index";
+import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
+import { collectStepPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { PermissionPublication } from "./session-state";
 import type { AnalysisPort } from "./extension-ports";

@@ -13,16 +13,16 @@ import type {
   ClassifierModel,
   Model,
 } from "@earendil-works/pi-ai";
-import type { EffectiveNode } from "#approve-core/contracts";
-import type { ChainNode } from "#approve-core/runtime";
-import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+import type { EffectiveNode } from "#approve-chain/contracts";
+import type { ChainNode } from "#approve-chain/step/run-step-chain";
+import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import type {
   LlmApproverNodeDependencies,
   LlmCompleteFn,
   LlmGuidance,
   LlmReviewerProfile,
-} from "#approve-core/nodes/llm-approver/types";
-import type { DecisionApproverNodeDependencies } from "#approve-core/nodes/classifier-approver/types";
+} from "#approve-chain/nodes/llm-approver/types";
+import type { DecisionApproverNodeDependencies } from "#approve-chain/nodes/classifier-approver/types";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
@@ -30,8 +30,8 @@ import type {
   ReviewerSessionFacts,
   ReviewRevisions,
   ReviewView,
-} from "#approve-core/context/types";
-import { reviewDigest } from "#approve-core/context/types";
+} from "#approve-chain/context/types";
+import { reviewDigest } from "#approve-chain/context/types";
 import {
   assembleModelNodes,
   type ApproverConfig,
@@ -40,7 +40,7 @@ import {
   type ModelNodeEvent,
   type ProjectRulesPort,
 } from "../../src/host/model-nodes";
-import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
+import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
 
 // ---------------------------------------------------------------------------
 // Domain fixtures

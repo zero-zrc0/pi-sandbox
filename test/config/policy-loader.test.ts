@@ -11,7 +11,7 @@ import {
 } from "#config/policy-loader";
 import { createConfigFileReader, type ConfigFileReader, type ConfigFileStat } from "#config/config-loader";
 import { joinPath, resolveConfigPaths, type ConfigPaths } from "#config/config-paths";
-import type { PolicyLoaderView as ManagerPolicyLoaderView } from "#approve-core/policy/permission-manager";
+import type { PolicyLoaderView as ManagerPolicyLoaderView } from "#approve-chain/services/permission-query/permission-manager";
 
 const temporaryRoots: string[] = [];
 

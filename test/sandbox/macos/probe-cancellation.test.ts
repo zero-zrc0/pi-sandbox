@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createMacOSDirectBackend } from "#sandbox/backend/macos/direct";
+import { createMacOSDirectBackend } from "#sandbox/backend/macos/index";
 import { probeDirectBackendOnce } from "#sandbox/backend/direct";
 
 const probe = vi.hoisted(() => vi.fn(async (signal?: AbortSignal) => {

@@ -3,8 +3,8 @@ import type { JsonObject } from "../json";
 import type {
   EffectiveNode,
   EffectiveNodeConfiguration,
-} from "#approve-core/contracts";
-export { ApprovalNode } from "../approve-core/approval-node";
+} from "#approve-chain/contracts";
+export { ApprovalNode } from "../approve-chain/nodes/approval-node";
 
 export interface ApprovalPermissionQuery {
   checkPermission(toolName: string, command?: string): {

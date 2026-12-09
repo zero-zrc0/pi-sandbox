@@ -9,9 +9,9 @@
  */
 import { describe, expect, it } from "vitest";
 import type { ApprovalChainConfig } from "#config/schema";
-import type { EffectiveNode } from "#approve-core/effective-nodes";
+import type { EffectiveNode } from "#approve-chain/nodes/effective-nodes";
 import type { PolicyLoaderView } from "#config/policy-loader";
-import type { Rule } from "#approve-core/policy/rule";
+import type { Rule } from "#approve-chain/policy/rule";
 import { compileJudgmentInputs } from "#config/judgment-inputs";
 
 // ---------------------------------------------------------------------------

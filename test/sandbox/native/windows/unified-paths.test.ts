@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { prepareWindowsRuntimeExecutable } from "#sandbox/runtime-windows-integrity";
-import { probeSandboxRuntime } from "#sandbox/runtime-probe";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
+import { prepareWindowsRuntimeExecutable } from "#sandbox/services/runtime/runtime-windows-integrity";
+import { probeSandboxRuntime } from "#sandbox/services/runtime/runtime-probe";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
 
 const executable = fileURLToPath(new URL("../../../../src/sandbox/backend/windows/mxc/target/x86_64-pc-windows-msvc/debug/pi-sandbox-windows-mxc.exe", import.meta.url));
 const oldExecutable = fileURLToPath(new URL("../../../../src/sandbox/backend/windows/mxc/pi-sandbox-windows-mxc.exe", import.meta.url));

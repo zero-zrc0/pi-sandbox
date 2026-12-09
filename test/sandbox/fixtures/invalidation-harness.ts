@@ -2,16 +2,16 @@ import { join } from "node:path";
 
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach } from "vitest";
-import { sentenceFor } from "../../../src/approve-core/reasons";
+import { sentenceFor } from "../../../src/approve-chain/contracts/decision-reasons";
 
 import {
   createPiExecutionAdapter,
   type AnyToolDefinition,
   type ControlledToolName,
   type PiExecutionAdapter,
-} from "#sandbox/pi";
-import type { ExecutionController } from "#sandbox/lifecycle";
-import type { ExecutionRecord } from "#sandbox/types";
+} from "#sandbox/adapters/pi/execution-adapter";
+import type { ExecutionController } from "#sandbox/execution/controller";
+import type { ExecutionRecord } from "#sandbox/execution/types";
 import {
   createTestLayout,
   testExecutionEnvironment,

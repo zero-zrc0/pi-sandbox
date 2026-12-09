@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { captureStep } from "#approve-core/contracts";
-import { reviewDigest } from "#approve-core/context/types";
-import { runStepChain } from "#approve-core/runtime";
-import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+import { captureStep } from "#approve-chain/contracts";
+import { reviewDigest } from "#approve-chain/context/types";
+import { runStepChain } from "#approve-chain/step/run-step-chain";
+import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { approvalText } from "../../src/host/approval-i18n";
 import { createHumanApprover, type HumanApprovalSelectorComponent } from "../../src/host/human-approval";
 

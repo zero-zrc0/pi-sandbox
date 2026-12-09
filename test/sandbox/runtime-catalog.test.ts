@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseRuntimeCatalog } from "#sandbox/runtime-catalog";
+import { parseRuntimeCatalog } from "#sandbox/services/runtime/runtime-catalog";
 
 const hash = "a".repeat(64);
 
@@ -43,7 +43,7 @@ describe("parseRuntimeCatalog", () => {
   });
 
   it("parses the committed Linux and Windows runtime catalog layouts", () => {
-    const source = JSON.parse(readFileSync(new URL("../../src/sandbox/runtime-catalog.json", import.meta.url), "utf8"));
+    const source = JSON.parse(readFileSync(new URL("../../src/sandbox/services/runtime/runtime-catalog.json", import.meta.url), "utf8"));
     const catalog = parseRuntimeCatalog(source);
 
     expect(catalog.runtimes.map(({ platform, backendId, files }) => ({

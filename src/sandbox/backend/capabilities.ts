@@ -3,7 +3,7 @@ import type {
   ExecutionOperation,
   ExecutionPlan,
   ExecutionStartParameters,
-} from "../types";
+} from "../execution/types";
 
 export interface RequiredCapabilities {
   readonly read: boolean;

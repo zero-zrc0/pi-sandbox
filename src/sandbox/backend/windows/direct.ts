@@ -2,13 +2,13 @@
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import type { EgressGrantRef } from "../../lifecycle";
+import type { EgressGrantRef } from "../../execution/controller";
 import { jsonDigest } from "../../../json";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeLaunchPlan } from "../direct";
-import { isPathWithin } from "../../path";
-import type { ResolvedRuntimeFiles } from "../../runtime-store";
+import { isPathWithin } from "../../filesystem/path";
+import type { ResolvedRuntimeFiles } from "../../services/runtime/runtime-store";
 
-import { MAX_NATIVE_REQUEST_BYTES, type ExecutionFilesystemRule, type SandboxExecutionRequest } from "../../types";
+import { MAX_NATIVE_REQUEST_BYTES, type ExecutionFilesystemRule, type SandboxExecutionRequest } from "../../execution/types";
 
 const BACKEND_ID = "windows-mxc";
 const BACKEND_VERSION = "1.0.0";
@@ -168,7 +168,7 @@ function prepareRequest(
   if (isWorker) {
     try {
       const workerName = operation.kind === "sandbox-tool" ? "sandbox-tool-worker.mjs" : "builtin-worker.bundle.mjs";
-      const runnerPath = realpathSync(join(options.installRoot, "src", "sandbox", workerName));
+      const runnerPath = realpathSync(join(options.installRoot, "src", "sandbox", "tools", workerName));
       if (!isPathWithin(options.installRoot, runnerPath)) throw new Error("worker path is outside the install root");
       const nodePath = realpathSync(process.execPath);
       if (operation.kind === "builtin-tool" && (operation.name === "grep" || operation.name === "find") &&

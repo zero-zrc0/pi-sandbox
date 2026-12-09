@@ -14,21 +14,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type RegisteredMcpServer } from "@earendil-works/pi-coding-agent";
 import { resolveConfigPaths } from "#config/config-paths";
 import { createApprovalChainConfigOwner } from "#config/owner";
-import { createControlledExecution } from "#sandbox/production";
-import { createSandboxBypass } from "#sandbox/bypass";
-import { sessionWorkspacePath } from "#sandbox/session-workspace";
-import { ExecutionController } from "#sandbox/lifecycle";
-import type { SandboxRuntimeState } from "#sandbox/runtime-manager";
-import type { RuntimeFileEntry, RuntimeFileRole } from "#sandbox/runtime-catalog";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import type { AnyToolDefinition } from "#sandbox/pi";
-import type { ExecutionOutcome, ExecutionRecord, SandboxExecutionRequest } from "#sandbox/types";
+import { createControlledExecution } from "#sandbox/index";
+import { createSandboxBypass } from "#sandbox/adapters/pi/tool-elevation";
+import { sessionWorkspacePath } from "#sandbox/filesystem/session-workspace";
+import { ExecutionController } from "#sandbox/execution/controller";
+import type { SandboxRuntimeState } from "#sandbox/services/runtime/runtime-manager";
+import type { RuntimeFileEntry, RuntimeFileRole } from "#sandbox/services/runtime/runtime-catalog";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
+import type { AnyToolDefinition } from "#sandbox/adapters/pi/execution-adapter";
+import type { ExecutionOutcome, ExecutionRecord, SandboxExecutionRequest } from "#sandbox/execution/types";
 import { compileTestRequest, createTestLayout, makeController, makeExecutionCall, removeTestLayout, runtimeEnvironment, waitFor, waitForProcessGone } from "./fixtures/harness";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
-import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
-import { prepareWindowsRuntimeExecutable } from "#sandbox/runtime-windows-integrity";
+import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/filesystem/path";
+import { prepareWindowsRuntimeExecutable } from "#sandbox/services/runtime/runtime-windows-integrity";
 import { findSystemBubblewrap } from "../../src/sandbox/backend/linux/bwrap-selection.mjs";
-import { selectExecutionEnvironment } from "../../src/sandbox/plan";
+import { selectExecutionEnvironment } from "../../src/sandbox/execution/plan";
 
 const cleanup: (() => Promise<void>)[] = [];
 const windowsExecutable = process.env.PI_SANDBOX_TEST_MXC_EXECUTABLE ??
@@ -304,7 +304,7 @@ describe("production controlled execution boundary", () => {
       input: { path: "out.txt", content: "approved" } };
     const elevation = rig.execution.prepareElevation("write", event.input, "default", rig.ctx);
     if ("block" in elevation) throw new Error(elevation.reason);
-    let captured: import("#sandbox/types").ExecutionPlan | undefined;
+    let captured: import("#sandbox/execution/types").ExecutionPlan | undefined;
     let refusal: string | undefined;
     const execute = vi.spyOn(ExecutionController.prototype, "execute").mockImplementation(async input => {
       captured = input.request.plan;
@@ -330,7 +330,7 @@ describe("production controlled execution boundary", () => {
     const event = { type: "tool_call" as const, toolName: "read", toolCallId: "absolute-read-target",
       input: { path: "notes.txt" } };
     await rig.execution.guard(event, rig.ctx, async () => undefined);
-    let captured: import("#sandbox/types").ExecutionOperation | undefined;
+    let captured: import("#sandbox/execution/types").ExecutionOperation | undefined;
     const execute = vi.spyOn(ExecutionController.prototype, "execute").mockImplementation(async input => {
       captured = input.request.start.operation;
       throw new Error("captured startup request");
@@ -451,7 +451,7 @@ describe("production controlled execution boundary", () => {
         input: { path: "elevated.txt", content: "one-time default" } };
       const elevation = rig.execution.prepareElevation("write", event.input, "default", rig.ctx);
       if ("block" in elevation) throw new Error(elevation.reason);
-      let capturedPlan: import("#sandbox/types").ExecutionPlan | undefined;
+      let capturedPlan: import("#sandbox/execution/types").ExecutionPlan | undefined;
       const execute = vi.spyOn(ExecutionController.prototype, "execute").mockImplementation(async input => {
         capturedPlan = input.request.plan;
         throw new Error("captured execution plan");
@@ -992,7 +992,7 @@ describe("production controlled execution boundary", () => {
       input: { path: join(workspace, "artifact.txt"), content: "persisted" },
     };
     expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
-    let capturedPlan: import("#sandbox/types").ExecutionPlan | undefined;
+    let capturedPlan: import("#sandbox/execution/types").ExecutionPlan | undefined;
     let capturedEnvironment: Readonly<Record<string, string>> | undefined;
     const execute = vi.spyOn(ExecutionController.prototype, "execute").mockImplementation(async input => {
       capturedPlan = input.request.plan;

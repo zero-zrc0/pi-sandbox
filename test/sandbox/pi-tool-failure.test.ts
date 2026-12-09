@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { sandboxToolFailureReason } from "#sandbox/pi";
-import { SANDBOX_TOOL_TIMEOUT_MS } from "#sandbox/sandbox-tools";
-import { sentenceFor } from "../../src/approve-core/reasons";
+import { sandboxToolFailureReason } from "#sandbox/adapters/pi/execution-adapter";
+import { SANDBOX_TOOL_TIMEOUT_MS } from "#sandbox/tools/sandbox-tools";
+import { sentenceFor } from "../../src/approve-chain/contracts/decision-reasons";
 
 /**
  * The documented per-call cap is 60 s, but the same `execution-timeout` code

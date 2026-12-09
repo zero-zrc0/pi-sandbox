@@ -10,9 +10,9 @@
  * The compiler only shapes data. Rules and the default rule stay whatever
  * `PermissionManager.configSnapshot` synthesized for this agent.
  */
-import type { EffectiveNode } from "#approve-core/effective-nodes";
-import type { Rule } from "#approve-core/policy/rule";
-import type { PowerShellParserLimits } from "#approve-core/utils/access-intent/powershell/parser";
+import type { EffectiveNode } from "#approve-chain/nodes/effective-nodes";
+import type { Rule } from "#approve-chain/policy/rule";
+import type { PowerShellParserLimits } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
 import type { PolicyLoaderView } from "./policy-loader";
 import type { ShellPolicy } from "./shell-policy-schema";
 import type { ExecutionFilesystemPermissions } from "./execution-source-schema";

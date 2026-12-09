@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ExecutionController, type EgressProvider } from "#sandbox/lifecycle";
-import type { SandboxExecutionRequest, NetworkScope } from "#sandbox/types";
+import { ExecutionController, type EgressProvider } from "#sandbox/execution/controller";
+import type { SandboxExecutionRequest, NetworkScope } from "#sandbox/execution/types";
 import type { DirectBackendDriver } from "#sandbox/backend/direct";
 import {
   compileTestRequest,

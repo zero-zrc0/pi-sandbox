@@ -6,7 +6,7 @@ import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
 import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, SessionManager, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { createTestLayout, removeTestLayout } from "../sandbox/fixtures/harness";
-import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
+import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
 
 it("adds, selects, and reselects decision models in a Pi session", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("decision-model-settings");

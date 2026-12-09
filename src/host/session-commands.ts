@@ -1,7 +1,7 @@
-import type { BashCommand } from "#approve-core/utils/access-intent/bash/command-enumeration";
-import { BashProgram } from "#approve-core/utils/access-intent/bash/program";
-import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-core/utils/path/path-flavor";
+import type { BashCommand } from "#approve-chain/services/tool-analysis/access-intent/bash/command-enumeration";
+import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
+import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
 
 export const PATH_SESSION_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep"]);
 export const SHELL_SESSION_TOOLS: ReadonlySet<string> = new Set(["bash", "shell"]);

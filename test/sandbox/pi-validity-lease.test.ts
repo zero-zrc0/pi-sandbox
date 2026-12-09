@@ -18,11 +18,11 @@ import {
   waitFor,
   type TestLayout,
 } from "./fixtures/harness";
-import type { ExecutionController } from "#sandbox/lifecycle";
+import type { ExecutionController } from "#sandbox/execution/controller";
 import {
   createExecutionValidityGuard,
   type ExecutionValidityGuard,
-} from "#sandbox/validity";
+} from "#sandbox/execution/validity";
 
 useInvalidationCleanup();
 

@@ -2,9 +2,9 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { buildSeatbeltProfile, MACOS_SANDBOX_EXEC_PATH, probeMacOSSeatbelt, type SeatbeltInstallation } from "./seatbelt";
 import { validatePlan } from "./operations.mjs";
-import type { EgressGrantRef } from "../../lifecycle";
+import type { EgressGrantRef } from "../../execution/controller";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeCompletionInput, NativeLaunchPlan } from "../direct";
-import type { ExecutionOperation, SandboxExecutionRequest } from "../../types";
+import type { ExecutionOperation, SandboxExecutionRequest } from "../../execution/types";
 
 const BACKEND_ID = "macos-seatbelt";
 const BACKEND_VERSION = "1.0.0";
@@ -92,7 +92,7 @@ export function createMacOSDirectBackend(options: MacOSBackendOptions): DirectBa
           outputMode = "stream";
         } else if (operation.kind === "builtin-tool" || operation.kind === "sandbox-tool") {
           const runner = operation.kind === "sandbox-tool" ? "sandbox-tool-worker.mjs" : "builtin-worker.bundle.mjs";
-          const worker = realpathSync(join(options.installRoot, "src", "sandbox", runner));
+          const worker = realpathSync(join(options.installRoot, "src", "sandbox", "tools", runner));
           executable = realpathSync(process.execPath);
           args = [worker];
           input = `${JSON.stringify({ ...operation, toolCallId: request.toolCallId, cwd })}\n`;

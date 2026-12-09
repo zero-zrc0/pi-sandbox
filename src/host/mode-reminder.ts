@@ -8,7 +8,7 @@
  * reload can rebuild the last unmatched reminder state from the branch.
  */
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { ReviewerMode } from "#approve-core/context/types";
+import type { ReviewerMode } from "#approve-chain/context/types";
 
 export const MODE_REMINDER_ENTRY_TYPE = "permission:mode-reminder";
 export const MODE_REMINDER_MESSAGE_TYPE = "permission:mode-reminder";

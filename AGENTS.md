@@ -9,7 +9,7 @@
 - 运行要求：Node.js `>=22.19.0`，并使用满足 `package.json` 中 peer dependency 要求的 Pi 宿主。
 - 在 Pi 中安装：`pi install npm:@sirzero/pi-sandbox`；输入 `/permission` 查看和管理当前会话的审批模式。
 - 本地开发：运行 `npm ci` 安装依赖；用 `npm run check` 检查类型、`npm test` 运行测试、`npm run build` 构建。
-- 阅读入口：`src/index.ts` 注册扩展命令；`src/approve-core/runtime.ts` 运行审批链；`src/sandbox/production.ts` 接管工具并绑定受控执行。
+- 阅读入口：`src/index.ts` 注册扩展命令；`src/approve-chain/step/run-step-chain.ts` 运行审批链；`src/sandbox/adapters/pi/controlled-execution.ts` 接管工具并绑定受控执行。
 
 ## Git 分支命名
 

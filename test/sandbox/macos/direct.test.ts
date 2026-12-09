@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ExecutionOperation, SandboxExecutionRequest } from "#sandbox/types";
+import type { ExecutionOperation, SandboxExecutionRequest } from "#sandbox/execution/types";
 
 const seatbelt = vi.hoisted(() => ({
   buildSeatbeltProfile: vi.fn(() => ({ ok: true as const, profile: "test-profile" })),
@@ -12,8 +12,8 @@ const seatbelt = vi.hoisted(() => ({
 }));
 vi.mock("../../../src/sandbox/backend/macos/seatbelt", () => seatbelt);
 
-import { EXECUTION_INSTALL_ROOT } from "#sandbox/platform";
-import { createMacOSDirectBackend } from "#sandbox/backend/macos/direct";
+import { EXECUTION_INSTALL_ROOT } from "#sandbox/install-root";
+import { createMacOSDirectBackend } from "#sandbox/backend/macos/index";
 
 const roots: string[] = [];
 afterEach(() => {

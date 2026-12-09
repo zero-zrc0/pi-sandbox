@@ -1,6 +1,6 @@
 import { accessSync, constants, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isPathWithin } from "../../path";
+import { isPathWithin } from "../../filesystem/path";
 
 export interface CgroupResourceSnapshot {
   readonly status: "available" | "unavailable";

@@ -9,10 +9,10 @@ const nativeTestFiles = [
 export default defineConfig({
   resolve: {
     alias: {
-      "#approve-core": path.resolve(import.meta.dirname, "src/approve-core"),
+      "#approve-chain": path.resolve(import.meta.dirname, "src/approve-chain"),
       "#sandbox": path.resolve(import.meta.dirname, "src/sandbox"),
       "#config": path.resolve(import.meta.dirname, "src/config"),
-      "#approve-core-test": path.resolve(import.meta.dirname, "test/approve-core"),
+      "#approve-chain-test": path.resolve(import.meta.dirname, "test/approve-chain"),
       "#permissions": path.resolve(import.meta.dirname, "src/service.ts"),
     },
   },

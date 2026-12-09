@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ResolvedRuntimeFiles } from "../runtime-store";
+import type { ResolvedRuntimeFiles } from "../services/runtime/runtime-store";
 import { CodemodeSandboxBase, type CodemodeSandboxBaseOptions } from "@earendil-works/pi-codemode";
 import type { HostToWorkerMessage, VmStartData } from "@earendil-works/pi-codemode/portable";
 import {
@@ -25,14 +25,14 @@ import {
   type RuntimeFrameSequence,
 } from "./protocol";
 import { CODEMODE_RUNTIME_LIMITS } from "./limits";
-import { isPathWithin } from "../path";
-import { EXECUTION_INSTALL_ROOT } from "../platform";
-import { acquireRuntimeUseLease } from "../runtime-installation";
-import { sensitivePathIdentityMatches, type SensitivePath } from "../sensitive-paths";
-import { windowsRuntimeFilesystem } from "../runtime-filesystem";
-import { compilePermissionPlan } from "../plan";
-import type { ReasonCode } from "#approve-core/reasons";
-import { EXECUTION_PLAN_VERSION, type FilesystemGrantInput } from "../types";
+import { isPathWithin } from "../filesystem/path";
+import { EXECUTION_INSTALL_ROOT } from "../install-root";
+import { acquireRuntimeUseLease } from "../services/runtime/runtime-installation";
+import { sensitivePathIdentityMatches, type SensitivePath } from "../filesystem/sensitive-paths";
+import { windowsRuntimeFilesystem } from "../filesystem/runtime-filesystem";
+import { compilePermissionPlan } from "../execution/plan";
+import type { ReasonCode } from "#approve-chain/contracts/decision-reasons";
+import { EXECUTION_PLAN_VERSION, type FilesystemGrantInput } from "../execution/types";
 
 type VmLauncher = ConstructorParameters<typeof CodemodeSandboxBase>[1];
 type VmEvents = Parameters<VmLauncher>[1];

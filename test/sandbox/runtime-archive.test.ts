@@ -4,12 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseRuntimeCatalog, type RuntimeResourceEntry } from "#sandbox/runtime-catalog";
-import { extractRuntimeArchive } from "#sandbox/runtime-archive";
-import { acquireRuntimeUseLease, installRuntimeEntry } from "#sandbox/runtime-installation";
-import { SandboxRuntimeManager } from "#sandbox/runtime-manager";
+import { parseRuntimeCatalog, type RuntimeResourceEntry } from "#sandbox/services/runtime/runtime-catalog";
+import { extractRuntimeArchive } from "#sandbox/services/runtime/runtime-archive";
+import { acquireRuntimeUseLease, installRuntimeEntry } from "#sandbox/services/runtime/runtime-installation";
+import { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
 import { createLinuxDirectBackend } from "#sandbox/backend/linux/direct";
-import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
+import { linuxRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
 import { compileTestRequest, makeExecutionCall, runtimeEnvironment } from "./fixtures/harness";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
 

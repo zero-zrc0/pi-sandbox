@@ -4,16 +4,16 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ExecutionController } from "#sandbox/lifecycle";
-import { EXECUTION_INSTALL_ROOT } from "#sandbox/platform";
+import { ExecutionController } from "#sandbox/execution/controller";
+import { EXECUTION_INSTALL_ROOT } from "#sandbox/install-root";
 import { createMacOSDirectBackend } from "#sandbox/backend/macos/direct";
 import { probeMacOSSeatbelt } from "#sandbox/backend/macos/index";
-import { probeSandboxRuntime } from "#sandbox/runtime-probe";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
+import { probeSandboxRuntime } from "#sandbox/services/runtime/runtime-probe";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
 import { compileTestRequest as compileBaseTestPlan, makeExecutionCall } from "../../fixtures/harness";
-import { macOSRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import { collectSensitivePaths } from "#sandbox/sensitive-paths";
-import { resolveHostPathIdentity } from "#sandbox/path";
+import { macOSRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
+import { collectSensitivePaths } from "#sandbox/filesystem/sensitive-paths";
+import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const operationWorkerPath = fileURLToPath(new URL("../../../../src/sandbox/backend/macos/operation-worker.mjs", import.meta.url));

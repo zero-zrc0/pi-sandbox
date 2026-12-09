@@ -10,7 +10,7 @@ import {
 } from "#config/config-schema";
 import type { CommandEffectDeclaration, CommandEffects } from "#config/command-effects-config";
 import type { ApprovalChainConfig, RuntimeConfig } from "#config/schema";
-import { mergeShellPolicies } from "#approve-core/policy/shell-policy/merge";
+import { mergeShellPolicies } from "#approve-chain/policy/shell-policy/merge";
 
 /* ------------------------------------------------------------------ */
 /* JSON with comments                                                  */

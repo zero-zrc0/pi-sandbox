@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { collectSensitivePaths, sensitivePathIdentityMatches } from "#sandbox/sensitive-paths";
-import { normalizeHostPath } from "#sandbox/path";
+import { collectSensitivePaths, sensitivePathIdentityMatches } from "#sandbox/filesystem/sensitive-paths";
+import { normalizeHostPath } from "#sandbox/filesystem/path";
 
 const directories: string[] = [];
 afterEach(() => {

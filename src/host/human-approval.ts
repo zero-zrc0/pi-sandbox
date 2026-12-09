@@ -7,17 +7,17 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
-import type { HumanApprover, HumanRequest, HumanResponse } from "#approve-core/runtime";
-import type { AskSessionMemory } from "#approve-core/policy/ask-session-memory";
+import type { HumanApprover, HumanRequest, HumanResponse } from "#approve-chain/step/run-step-chain";
+import type { AskSessionMemory } from "#approve-chain/policy/ask-session-memory";
 import {
   suggestSessionCommandGrants,
   type SessionCommandGrants,
-} from "#approve-core/policy/session-command-grants";
-import { hasHostExecutionRequest } from "#approve-core/contracts/shared";
+} from "#approve-chain/policy/session-command-grants";
+import { hasHostExecutionRequest } from "#approve-chain/contracts/shared";
 import { createPermissionRequestId } from "./permission-request-id";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
-import { shellTargetReview } from "#approve-core/index";
+import { shellTargetReview } from "#approve-chain/index";
 import { buildEditDiff, fallbackPreview, type DiffLine } from "./write-diff";
 
 const CANCEL_OPTION = "Cancel - do not approve";

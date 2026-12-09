@@ -13,14 +13,14 @@ import { getActiveAgentName } from "./active-agent";
 import { notify } from "./permission-ui";
 import type { PermissionCheckResult, PermissionsService } from "../service";
 import { publishPermissionsService } from "../service";
-import { createApprovalNodeHost } from "#approve-core/node-loader/manager";
-import { PermissionManager } from "#approve-core/policy/permission-manager";
-import { PermissionResolver } from "#approve-core/policy/permission-resolver";
-import { PermissionService } from "#approve-core/policy/permissions-service";
-import { SessionRuleStore } from "#approve-core/policy/session-rules";
-import { pathFlavorForPlatform, type PathFlavor } from "#approve-core/utils/path/path-flavor";
-import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
-import { isMcpAdapterTool, isMcpDiscoveryCall } from "#approve-core/utils/access-intent/mcp-targets";
+import { createApprovalNodeHost } from "#approve-chain/services/node-loader/manager";
+import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
+import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
+import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
+import { SessionRuleStore } from "#approve-chain/policy/session-rules";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import { isMcpAdapterTool, isMcpDiscoveryCall } from "#approve-chain/services/tool-analysis/access-intent/mcp-targets";
 import {
   createApprovalChainConfigOwner,
   type ApprovalChainConfigOwner,
@@ -29,7 +29,7 @@ import { createPolicyLoader, type PolicyLoader } from "#config/policy-loader";
 import { resolveConfigPaths } from "#config/config-paths";
 import { createConfigIssueReporter } from "#config/config-issue-reporter";
 import { createPolicyIssueReporter } from "#config/policy-issue-reporter";
-import { sessionWorkspacePath } from "#sandbox/session-workspace";
+import { sessionWorkspacePath } from "#sandbox/filesystem/session-workspace";
 
 export interface SessionRuntime {
   readonly id: string;

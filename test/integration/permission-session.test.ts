@@ -8,8 +8,8 @@ import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, Ses
 import { expect, it, vi } from "vitest";
 import { getPermissionsService } from "../../src/service";
 import { resolveDebugLogFile } from "../../src/config/config-paths";
-import { sessionWorkspacePath } from "../../src/sandbox/session-workspace";
-import { parseRuntimeCatalog } from "../../src/sandbox/runtime-catalog";
+import { sessionWorkspacePath } from "../../src/sandbox/filesystem/session-workspace";
+import { parseRuntimeCatalog } from "../../src/sandbox/services/runtime/runtime-catalog";
 import { createTestLayout, removeTestLayout } from "../sandbox/fixtures/harness";
 import { installLinuxTestRuntime, windowsRuntimeFiles } from "../sandbox/fixtures/runtime";
 
@@ -344,6 +344,60 @@ it("reviews one Pi batch once and delivers each call's own result", { timeout: 3
   expect(errors).toEqual([]);
 });
 
+it("excludes a call blocked by another extension before the Pi batch is reviewed", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-batch-upstream-deny");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const blocker = join(layout.agent, "block-first-write.mjs");
+  writeFileSync(blocker, `export default function(pi) {
+    pi.on("tool_call", event => {
+      if (event.toolCallId === "upstream-blocked") return { block: true, reason: "Blocked by the first extension." };
+    });
+  }
+`);
+  const { session, model, errors } = await openSession(layout, {
+    mode: "auto-review",
+    policy: { tool: { write: "ask" } },
+    approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } },
+  }, [blocker]);
+  t.onTestFinished(() => session.dispose());
+  const blocked = join(layout.workspace, "upstream-blocked.txt");
+  const first = join(layout.workspace, "first.txt");
+  const second = join(layout.workspace, "second.txt");
+  const batches: string[][] = [];
+  model.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall("write", { path: blocked, content: "blocked" }, { id: "upstream-blocked" }),
+      fauxToolCall("write", { path: first, content: "first" }, { id: "first" }),
+      fauxToolCall("write", { path: second, content: "second" }, { id: "second" }),
+    ], { stopReason: "toolUse" }),
+    (context) => {
+      const material = JSON.parse(context.messages.at(-1)?.content as string);
+      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string; actionDigest: string }>;
+      batches.push(calls.map((call) => call.toolCallId));
+      return fauxAssistantMessage(JSON.stringify({ results: calls.map((call) => ({
+        toolCallId: call.toolCallId, actionDigest: call.actionDigest, verdict: "approve",
+      })) }));
+    },
+    fauxAssistantMessage("Done"),
+  ]);
+
+  await session.prompt("Write three files.");
+
+  expect(batches).toEqual([["first", "second"]]);
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "upstream-blocked", isError: true, content: [{ text: "Blocked by the first extension." }] },
+    { toolCallId: "first", isError: false },
+    { toolCallId: "second", isError: false },
+  ]);
+  expect(existsSync(blocked)).toBe(false);
+  expect(readFileSync(first, "utf8")).toBe("first");
+  expect(readFileSync(second, "utf8")).toBe("second");
+  expect(errors).toEqual([]);
+});
+
 it("reviews one Pi batch even when its calls contain more than 256 units", { timeout: 120_000 }, async t => {
   const layout = createTestLayout("pi-sandbox-large-batch-review");
   t.onTestFinished(() => removeTestLayout(layout));
@@ -389,7 +443,7 @@ it("loads an ApprovalNode from a separate SDK copy through a real Pi session", {
   const tracePath = join(layout.agent, "restriction-trace.txt");
   const copyRoot = join(layout.agent, "sdk-copy");
   mkdirSync(join(copyRoot, "src"), { recursive: true });
-  cpSync(fileURLToPath(new URL("../../src/approve-core", import.meta.url)), join(copyRoot, "src", "approve-core"), { recursive: true });
+  cpSync(fileURLToPath(new URL("../../src/approve-chain", import.meta.url)), join(copyRoot, "src", "approve-chain"), { recursive: true });
   cpSync(fileURLToPath(new URL("../../src/sdk", import.meta.url)), join(copyRoot, "src", "sdk"), { recursive: true });
   copyFileSync(fileURLToPath(new URL("../../src/json.ts", import.meta.url)), join(copyRoot, "src", "json.ts"));
   copyFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), join(copyRoot, "package.json"));
@@ -591,7 +645,7 @@ const windowsNative = process.platform === "win32" && existsSync(process.env.PI_
 
 function installWindowsSessionRuntime(agentDir: string): void {
   const source = windowsRuntimeFiles();
-  const catalog = parseRuntimeCatalog(JSON.parse(readFileSync(new URL("../../src/sandbox/runtime-catalog.json", import.meta.url), "utf8")));
+  const catalog = parseRuntimeCatalog(JSON.parse(readFileSync(new URL("../../src/sandbox/services/runtime/runtime-catalog.json", import.meta.url), "utf8")));
   const release = catalog.runtimes.find(entry => entry.platform === "win32" && entry.arch === process.arch);
   let manifest = JSON.stringify(source.manifest);
   let version = source.manifest.version;

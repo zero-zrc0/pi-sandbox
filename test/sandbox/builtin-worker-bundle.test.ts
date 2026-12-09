@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const bundle = fileURLToPath(new URL("../../src/sandbox/builtin-worker.bundle.mjs", import.meta.url));
+const bundle = fileURLToPath(new URL("../../src/sandbox/tools/builtin-worker.bundle.mjs", import.meta.url));
 
 interface WorkerEnvelope {
   readonly result?: { readonly content?: readonly { readonly text?: string }[]; readonly isError?: boolean };

@@ -5,8 +5,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sentenceFor } from "../../src/approve-core/reasons";
-import { createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "../../src/sandbox/bypass";
+import { sentenceFor } from "../../src/approve-chain/contracts/decision-reasons";
+import { createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "../../src/sandbox/adapters/pi/tool-elevation";
 
 const TARGET = "bypass_test_plugin";
 const targetParameters = Type.Object({ marker: Type.String() });

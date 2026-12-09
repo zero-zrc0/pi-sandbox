@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import { createConnection, createServer as createTcpServer } from "node:net";
 import { once } from "node:events";
 
-import { EgressService } from "#sandbox/egress/index";
-import type { SandboxExecutionRequest } from "#sandbox/types";
+import { EgressService } from "#sandbox/services/egress/index";
+import type { SandboxExecutionRequest } from "#sandbox/execution/types";
 import {
   compileTestRequest,
   makeExecutionCall,

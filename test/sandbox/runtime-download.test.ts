@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseRuntimeCatalog, type RuntimeResourceEntry } from "#sandbox/runtime-catalog";
-import { downloadRuntimeArchive } from "#sandbox/runtime-download";
+import { parseRuntimeCatalog, type RuntimeResourceEntry } from "#sandbox/services/runtime/runtime-catalog";
+import { downloadRuntimeArchive } from "#sandbox/services/runtime/runtime-download";
 
 const temporaryDirectories: string[] = [];
 const hash = "c".repeat(64);

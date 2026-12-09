@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { StepCapture } from "#approve-core/contracts";
+import type { StepCapture } from "#approve-chain/contracts";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
@@ -7,14 +7,14 @@ import type {
   ReviewerSessionFacts,
   ReviewerSessionMemory,
   ReviewCaptureResult,
-} from "#approve-core/context";
-import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-core/runtime";
+} from "#approve-chain/context";
+import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-chain/step/run-step-chain";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import type { AskSessionMemory } from "#approve-core/policy/ask-session-memory";
-import type { SessionCommandGrants } from "#approve-core/policy/session-command-grants";
+import type { AskSessionMemory } from "#approve-chain/policy/ask-session-memory";
+import type { SessionCommandGrants } from "#approve-chain/policy/session-command-grants";
 import type { HumanPromptTarget } from "./human-approval";
 import type { ModeReminder } from "./mode-reminder";
-import type { StepHandle, StepRunner, StepRunnerLearningPort } from "#approve-core/index";
+import type { StepHandle, StepRunner, StepRunnerLearningPort } from "#approve-chain/index";
 
 export type PermissionMode = ReviewerMode;
 
@@ -125,6 +125,7 @@ export interface HostSession {
   readonly preparedByCall: Map<string, PreparedStep>;
   readonly reviewPaths: Map<string, HumanPromptTarget>;
   readonly handledToolCallIds: Set<string>;
+  readonly failedBeforeExecution: Set<string>;
   readonly pinned: Map<string, PinnedPublication>;
   ctx: ExtensionContext | undefined;
   disposed: boolean;

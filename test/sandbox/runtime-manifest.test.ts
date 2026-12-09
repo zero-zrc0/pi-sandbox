@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRuntimeManifest } from "#sandbox/runtime-manifest";
+import { parseRuntimeManifest } from "#sandbox/services/runtime/runtime-manifest";
 
 const hash = "b".repeat(64);
 

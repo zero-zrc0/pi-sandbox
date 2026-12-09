@@ -18,10 +18,10 @@ import type {
   PublicationFactoryInput,
   PublicationFactoryPort,
 } from "./extension-ports";
-import type { PreparedApprovalNodePublication } from "#approve-core/node-loader/manager";
-import { createLlmApproverNode } from "#approve-core/nodes/llm-approver";
-import { createClassifierApproverNode } from "#approve-core/nodes/classifier-approver";
-import { createBuiltinApprovalNode } from "#approve-core/approval-node";
+import type { PreparedApprovalNodePublication } from "#approve-chain/services/node-loader/manager";
+import { createLlmApproverNode } from "#approve-chain/nodes/llm-approver";
+import { createClassifierApproverNode } from "#approve-chain/nodes/classifier-approver";
+import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { isReviewDebugEnabled } from "../review-debug";
 import { boundedDebugPayload } from "../review-debug";
 import { compileJudgmentInputs } from "#config/judgment-inputs";

@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ExecutionController } from "#sandbox/lifecycle";
+import { ExecutionController } from "#sandbox/execution/controller";
 import { createLinuxDirectBackend } from "#sandbox/backend/linux/direct";
 import { findSystemBubblewrap } from "#sandbox/backend/linux/bwrap-selection.mjs";
-import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
-import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import { parseRuntimeManifest } from "#sandbox/runtime-manifest";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import type { SandboxExecutionRequest } from "#sandbox/types";
+import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/filesystem/path";
+import { linuxRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
+import { parseRuntimeManifest } from "#sandbox/services/runtime/runtime-manifest";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
+import type { SandboxExecutionRequest } from "#sandbox/execution/types";
 import { compileTestRequest as compileBaseTestPlan, makeExecutionCall } from "../../fixtures/harness";
 import { installLinuxTestRuntime } from "../../fixtures/runtime";
 import {
@@ -28,7 +28,7 @@ import {
 const backendId = "linux-bwrap-landlock-seccomp";
 const backendVersion = "1.1.0";
 const backendSource = fileURLToPath(new URL("../../../../src/sandbox/backend/linux/", import.meta.url));
-const workerSource = fileURLToPath(new URL("../../../../src/sandbox/sandbox-tool-worker.mjs", import.meta.url));
+const workerSource = fileURLToPath(new URL("../../../../src/sandbox/tools/sandbox-tool-worker.mjs", import.meta.url));
 const TOOL_NAME = "native_probe_tool";
 
 interface LinuxLayout {
@@ -62,7 +62,8 @@ function createLinuxLayout(prefix: string): LinuxLayout {
   }
   execFileSync("bash", [join(backendSource, "build.sh"), join(runtimeDirectory, "linux-sandbox")]);
   installLinuxTestRuntime(runtimeDirectory);
-  copyFileSync(workerSource, join(installRoot, "src", "sandbox", "sandbox-tool-worker.mjs"));
+  mkdirSync(join(installRoot, "src", "sandbox", "tools"), { recursive: true });
+  copyFileSync(workerSource, join(installRoot, "src", "sandbox", "tools", "sandbox-tool-worker.mjs"));
   return { root, installRoot, runtimeDirectory, hostCwd, workspace, modules, stateDirectory, outside };
 }
 

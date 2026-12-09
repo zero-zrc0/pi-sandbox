@@ -2,13 +2,13 @@
  * Minimal ESM resolver for the schema script.
  *
  * The production modules use TypeScript's extensionless relative imports and
- * the package `#approve-core`/`#sandbox`/`#config` maps, which `node --experimental-strip-types` does not
+ * the package `#approve-chain`/`#sandbox`/`#config` maps, which `node --experimental-strip-types` does not
  * resolve on its own. Node already strips the types; this hook only retries a
  * failed lookup with a `.ts` suffix.
  *
  * `ERR_UNSUPPORTED_DIR_IMPORT` counts as that failed lookup: a directory named
- * like a module specifier (the `src/approve-core/contracts/` implementation
- * files behind the `#approve-core/contracts` aggregate file) shadows the
+ * like a module specifier (the `src/approve-chain/contracts/` implementation
+ * files behind the `#approve-chain/contracts` aggregate file) shadows the
  * exact-path lookup, so the suffixed retry is what reaches the `.ts` file.
  */
 export async function resolve(specifier, context, nextResolve) {

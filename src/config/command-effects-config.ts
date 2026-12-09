@@ -8,7 +8,7 @@
  * configuration loader. Agent frontmatter is not a declaration channel here.
  *
  * The shape is compatible with the runtime consumer in
- * `src/approve-core/utils/access-intent/bash/declared-command-effects.ts`, which
+ * `src/approve-chain/utils/access-intent/bash/declared-command-effects.ts`, which
  * reads `effects`, `unlessOption` and `subcommands` from each declaration.
  */
 import { z } from "zod";

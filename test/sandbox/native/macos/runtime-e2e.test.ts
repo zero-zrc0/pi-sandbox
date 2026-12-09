@@ -9,11 +9,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { resolveConfigPaths } from "#config/config-paths";
 import { createApprovalChainConfigOwner } from "#config/owner";
-import { createControlledExecution } from "#sandbox/production";
-import { probeSandboxRuntime } from "#sandbox/runtime-probe";
-import { SandboxRuntimeManager } from "#sandbox/runtime-manager";
+import { createControlledExecution } from "#sandbox/adapters/pi/controlled-execution";
+import { probeSandboxRuntime } from "#sandbox/services/runtime/runtime-probe";
+import { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
 import { probeMacOSSeatbelt } from "#sandbox/backend/macos/index";
-import type { AnyToolDefinition } from "#sandbox/pi";
+import type { AnyToolDefinition } from "#sandbox/adapters/pi/execution-adapter";
 
 const operationWorkerPath = fileURLToPath(new URL("../../../../src/sandbox/backend/macos/operation-worker.mjs", import.meta.url));
 const extensionSource = fileURLToPath(new URL("../../../../src/index.ts", import.meta.url));

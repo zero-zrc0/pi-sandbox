@@ -8,15 +8,15 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ExecutionController, type EgressProvider } from "#sandbox/lifecycle";
-import { EgressService } from "#sandbox/egress/index";
-import type { EgressNetworkEvent } from "#sandbox/egress/types";
+import { ExecutionController, type EgressProvider } from "#sandbox/execution/controller";
+import { EgressService } from "#sandbox/services/egress/index";
+import type { EgressNetworkEvent } from "#sandbox/services/egress/types";
 import { createLinuxDirectBackend } from "#sandbox/backend/linux/direct";
 import { findSystemBubblewrap } from "#sandbox/backend/linux/bwrap-selection.mjs";
-import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
-import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import { parseRuntimeManifest } from "#sandbox/runtime-manifest";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
+import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/filesystem/path";
+import { linuxRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
+import { parseRuntimeManifest } from "#sandbox/services/runtime/runtime-manifest";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
 import {
   compileTestRequest as compileBaseTestPlan,
   makeExecutionCall,

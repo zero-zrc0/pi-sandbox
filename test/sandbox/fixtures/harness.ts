@@ -2,18 +2,18 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { compileExecutionPlan, filterExecutionEnvironment, type PlanBaselineScope } from "#sandbox/plan";
-import { builtinToolPath } from "#sandbox/builtin-path";
-import { normalizeHostPath } from "#sandbox/path";
+import { compileExecutionPlan, filterExecutionEnvironment, type PlanBaselineScope } from "#sandbox/execution/plan";
+import { builtinToolPath } from "#sandbox/tools/builtin-path";
+import { normalizeHostPath } from "#sandbox/filesystem/path";
 import { freezeJson, jsonDigest, type JsonObject } from "../../../src/json";
-import { ExecutionController } from "#sandbox/lifecycle";
+import { ExecutionController } from "#sandbox/execution/controller";
 import type { DirectBackendDriver } from "#sandbox/backend/direct";
 import type {
   ExecutionOperation,
   ExecutionPlan,
   SandboxExecutionRequest,
   NetworkScope,
-} from "#sandbox/types";
+} from "#sandbox/execution/types";
 import { createTestDirectBackend } from "./direct-backend";
 
 const SESSION_ID = "plan-11-session";
@@ -160,8 +160,8 @@ export interface CompileTestPlanOptions {
   readonly mode?: "read-only" | "default" | "auto-review";
   readonly protectedControlNames?: readonly string[];
   readonly protectedPaths?: readonly string[];
-  readonly runtimeFilesystem?: readonly import("#sandbox/types").FilesystemGrantInput[];
-  readonly sensitivePaths?: readonly import("#sandbox/sensitive-paths").SensitivePath[];
+  readonly runtimeFilesystem?: readonly import("#sandbox/execution/types").FilesystemGrantInput[];
+  readonly sensitivePaths?: readonly import("#sandbox/filesystem/sensitive-paths").SensitivePath[];
   readonly shell?: string;
   readonly resolvePath?: (path: string) => string | null;
 }

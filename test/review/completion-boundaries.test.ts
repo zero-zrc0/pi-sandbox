@@ -1,24 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { createRuleEvaluator, type Rule } from "#approve-core/policy/rule";
-import { compileWildcard } from "#approve-core/policy/wildcard-matcher";
-import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-core/utils/path/path-flavor";
-import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
-import { BashProgram } from "#approve-core/utils/access-intent/bash/program";
-import { createBashProgramProvider } from "#approve-core/nodes/analysis";
-import { deriveAccessFacts } from "#approve-core/nodes/mode";
-import { createPolicyNode } from "#approve-core/nodes/policy";
-import { createDefaultAssessmentResolver } from "#approve-core/nodes/assessment";
-import { projectRuleFacts } from "#approve-core/chain/facts/rules";
-import type { NodeHost, StepContext } from "#approve-core/runtime";
-import { captureStep, prepareStep } from "#approve-core/contracts";
-import { collectStepBashFacts } from "#approve-core/nodes/analysis/bash-facts";
+import { createRuleEvaluator, type Rule } from "#approve-chain/policy/rule";
+import { compileWildcard } from "#approve-chain/policy/wildcard-matcher";
+import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
+import { createBashProgramProvider } from "#approve-chain/nodes/analysis";
+import { deriveAccessFacts } from "#approve-chain/nodes/policy/facts/access";
+import { createPolicyNode } from "#approve-chain/nodes/policy";
+import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
+import { projectRuleFacts } from "#approve-chain/nodes/policy/facts/rules";
+import type { NodeHost, StepContext } from "#approve-chain/step/run-step-chain";
+import { captureStep, prepareStep } from "#approve-chain/contracts";
+import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { jsonDigest } from "../../src/json";
-import { PermissionManager } from "#approve-core/policy/permission-manager";
-import { PermissionResolver } from "#approve-core/policy/permission-resolver";
-import { PermissionService } from "#approve-core/policy/permissions-service";
-import { SessionRuleStore } from "#approve-core/policy/session-rules";
-import { checkBashCommand } from "#approve-core/utils/bash-command-check";
-import { normalizeToolTargets } from "#approve-core/utils/access-intent/input-normalizer";
+import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
+import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
+import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
+import { SessionRuleStore } from "#approve-chain/policy/session-rules";
+import { checkBashCommand } from "#approve-chain/services/tool-analysis/bash-command-check";
+import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/access-intent/input-normalizer";
 
 const rule = (surface: string, pattern: string, action: Rule["action"]): Rule => ({ surface, pattern, action, origin: "global", layer: "config" });
 const normalizer = () => new PathNormalizer(POSIX, "/work/project", { realpathSync: (p) => p, existsSync: () => false });
@@ -59,7 +59,7 @@ describe("completion boundaries", () => {
   });
 
   it("shares one parsed program and respects declared write effects", async () => {
-    const parser = await (await import("#approve-core/utils/access-intent/bash/parser")).bashParser.corrected();
+    const parser = await (await import("#approve-chain/services/tool-analysis/access-intent/bash/parser")).bashParser.corrected();
     let parses = 0;
     const call = prepared("custom ../result.txt");
     const get = createBashProgramProvider([call], { normalizer: normalizer(), parser: { parse: (text) => { parses++; return parser.parse(text); } }, commandEffects: { project: { custom: { effects: "write" } } } });

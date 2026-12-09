@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ExecutionController } from "#sandbox/lifecycle";
+import { ExecutionController } from "#sandbox/execution/controller";
 import { createWindowsDirectBackend } from "#sandbox/backend/windows/direct";
-import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/path";
-import { windowsRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import type { SandboxExecutionRequest } from "#sandbox/types";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
+import { PROTECTED_CONTROL_DIRECTORY_NAMES } from "#sandbox/filesystem/path";
+import { windowsRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
+import type { SandboxExecutionRequest } from "#sandbox/execution/types";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
 import { compileTestRequest, makeExecutionCall, runtimeEnvironment, waitFor } from "../../fixtures/harness";
 import { installWindowsTestRuntime } from "../../fixtures/runtime";
 import {

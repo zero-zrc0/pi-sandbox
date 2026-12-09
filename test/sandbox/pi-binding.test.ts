@@ -9,9 +9,9 @@ import {
   prepareExecutionOperation,
   UNCONTROLLED_BUILTIN_TOOLS,
   validateOperationPermissions,
-} from "#sandbox/pi";
-import type { ExecutionOperation } from "#sandbox/types";
-import { resolveHostPathIdentity } from "#sandbox/path";
+} from "#sandbox/adapters/pi/execution-adapter";
+import type { ExecutionOperation } from "#sandbox/execution/types";
+import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 import { freezeJson, type JsonObject } from "../../src/json";
 
 const CWD = process.platform === "win32" ? "C:\\work\\project" : "/work/project";

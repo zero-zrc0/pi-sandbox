@@ -5,7 +5,7 @@ import type {
   SessionEntry,
   SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import type { StepAnalysis } from "#approve-core/index";
+import type { StepAnalysis } from "#approve-chain/index";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type {
   CaptureStepResult,
@@ -13,23 +13,23 @@ import type {
   StepCapture,
   StepCaptureInput,
   UnitPreparation,
-} from "#approve-core/contracts";
+} from "#approve-chain/contracts";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
   ReviewerSessionFacts,
   ReviewerSessionMemory,
   ReviewToolEvent,
-} from "#approve-core/context";
+} from "#approve-chain/context";
 import type {
   HumanApprover,
   NodeBinding,
   RunStepChainInput,
   RunStepChainResult,
-} from "#approve-core/runtime";
-import type { LlmApproverNodeDependencies } from "#approve-core/nodes/llm-approver/types";
-import type { SandboxRunCapability } from "#approve-core/nodes/policy";
-import type { StepOutcome, StepRunnerLearningPort } from "#approve-core/index";
+} from "#approve-chain/step/run-step-chain";
+import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
+import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
+import type { StepOutcome, StepRunnerLearningPort } from "#approve-chain/index";
 import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session-state";
 import type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
 import type { HumanSelectionPort, SessionPathApproval, SessionPathApprovalRequest } from "./human-approval";

@@ -4,9 +4,9 @@ import { createServer, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { createMcpExtension, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { AnyToolDefinition } from "#sandbox/pi";
+import type { AnyToolDefinition } from "#sandbox/adapters/pi/execution-adapter";
 import { waitFor, waitForProcessGone } from "./fixtures/harness";
-import { ManagedMcpTransports } from "#sandbox/mcp";
+import { ManagedMcpTransports } from "#sandbox/adapters/pi/mcp-transports";
 import type { McpServerEntry } from "@earendil-works/pi-coding-agent";
 
 const managers: ManagedMcpTransports[] = [];

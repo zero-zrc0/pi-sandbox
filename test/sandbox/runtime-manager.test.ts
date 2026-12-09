@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseRuntimeCatalog } from "#sandbox/runtime-catalog";
-import { SandboxRuntimeManager, type SandboxRuntimeManagerOptions } from "#sandbox/runtime-manager";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
+import { parseRuntimeCatalog } from "#sandbox/services/runtime/runtime-catalog";
+import { SandboxRuntimeManager, type SandboxRuntimeManagerOptions } from "#sandbox/services/runtime/runtime-manager";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
 
 const temporaryDirectories: string[] = [];
 const sdkRevision = "b21120168d70befe12356411423266bfef168446";

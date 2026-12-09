@@ -9,7 +9,7 @@
  */
 import type { ApprovalChainConfig } from "#config/schema";
 import type { ConfigPaths } from "#config/config-paths";
-import type { EffectiveNode } from "#approve-core/contracts";
+import type { EffectiveNode } from "#approve-chain/contracts";
 
 /** Help text shown for unknown input. */
 const USAGE = [

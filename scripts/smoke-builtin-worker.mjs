@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const bundle = fileURLToPath(new URL("../src/sandbox/builtin-worker.bundle.mjs", import.meta.url));
+const bundle = fileURLToPath(new URL("../src/sandbox/tools/builtin-worker.bundle.mjs", import.meta.url));
 const cwd = mkdtempSync(join(tmpdir(), "worker-smoke-"));
 mkdirSync(join(cwd, "sub"));
 writeFileSync(join(cwd, "a.txt"), "needle\nsecond line\n");

@@ -7,14 +7,14 @@ import type {
   ReviewerHostSessionLike,
   RunChainPort,
 } from "./extension-ports";
-import { createAskSessionMemory } from "#approve-core/policy/ask-session-memory";
-import { createSessionCommandGrants } from "#approve-core/policy/session-command-grants";
-import { createReviewerContextStore } from "#approve-core/context/store";
-import { createReviewerSessionMemory } from "#approve-core/context/session-memory";
+import { createAskSessionMemory } from "#approve-chain/policy/ask-session-memory";
+import { createSessionCommandGrants } from "#approve-chain/policy/session-command-grants";
+import { createReviewerContextStore } from "#approve-chain/context/store";
+import { createReviewerSessionMemory } from "#approve-chain/context/session-memory";
 import { createModeReminder } from "./mode-reminder";
 import type { HostSession, HostSessionState, HostState, PermissionPublication } from "./session-state";
 import { effectiveMode } from "./session-state";
-import { createStepRunner } from "#approve-core/index";
+import { createStepRunner } from "#approve-chain/index";
 
 export function defaultMemoryPort(): MemoryPort {
   return { create: ({ host, now }) => createReviewerSessionMemory({ host, now }) };
@@ -138,6 +138,7 @@ export function createHostSession(input: {
     preparedByCall: new Map(),
     reviewPaths: new Map(),
     handledToolCallIds: new Set(),
+    failedBeforeExecution: new Set(),
     pinned: new Map(),
     ctx,
     disposed: false,

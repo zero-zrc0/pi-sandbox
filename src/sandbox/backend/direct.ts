@@ -1,10 +1,10 @@
-import type { SandboxExecutionRequest } from "../types";
-import type { EgressGrantRef } from "../lifecycle";
+import type { SandboxExecutionRequest } from "../execution/types";
+import type { EgressGrantRef } from "../execution/controller";
 
 export interface DirectBackendProbe {
   readonly ok: true;
-  readonly capabilities: import("../types").BackendCapabilities;
-  readonly linuxBubblewrap?: import("../runtime-store").LinuxBubblewrapSelection;
+  readonly capabilities: import("../execution/types").BackendCapabilities;
+  readonly linuxBubblewrap?: import("../services/runtime/runtime-store").LinuxBubblewrapSelection;
 }
 
 export interface DirectBackendUnavailable {

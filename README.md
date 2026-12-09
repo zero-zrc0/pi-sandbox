@@ -80,8 +80,8 @@ Linux 和 Windows 的运行文件与全局审批链配置共用目录：`<agentD
 
 - `package.json`：包入口、运行要求和 Pi 扩展声明。
 - `src/index.ts`：注册 Pi 扩展与 `/permission` 命令。
-- `src/approve-core/runtime.ts`：运行审批链。
-- `src/sandbox/production.ts`：接管工具并绑定受控执行。
+- `src/approve-chain/step/run-step-chain.ts`：运行审批链。
+- `src/sandbox/adapters/pi/controlled-execution.ts`：接管工具并绑定受控执行。
 
 ## 贡献方式与 License
 

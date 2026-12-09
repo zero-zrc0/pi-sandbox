@@ -1,4 +1,4 @@
-import type { ToolElevationRequest } from "../approve-core";
+import type { ToolElevationRequest } from "../approve-chain";
 /**
  * Step facts capture.
  *
@@ -16,9 +16,9 @@ import type {
   CaptureStepResult,
   StepCapture,
   StepCaptureInput,
-} from "#approve-core/contracts";
-import { reviewDigest } from "#approve-core/context/types";
-import type { ReviewManifestCall, ReviewStepManifest } from "#approve-core/context/types";
+} from "#approve-chain/contracts";
+import { reviewDigest } from "#approve-chain/context/types";
+import type { ReviewManifestCall, ReviewStepManifest } from "#approve-chain/context/types";
 
 /** Step key boundary of a per-call capture; the rest of the key is the call id. */
 export const PER_CALL_STEP_KEY_PREFIX = "call:";
@@ -50,6 +50,7 @@ export interface StepFactsResolver {
   capture(input: {
     readonly event: StepFactsEvent;
     readonly manifest?: ReviewStepManifest;
+    readonly failedBeforeExecution?: ReadonlySet<string>;
     readonly registeredTools?: readonly string[];
     /**
      * Per-call port: true when the manifest call's frozen arguments differ
@@ -140,14 +141,14 @@ function manifestCaptureInput(
   manifest: ReviewStepManifest,
   manifestCall: ReviewManifestCall,
   registeredTools: readonly string[] | undefined,
+  failedBeforeExecution: ReadonlySet<string> | undefined,
 ): StepCaptureInput | undefined {
   if (!Number.isSafeInteger(manifest.revision) || manifest.revision < 0) return undefined;
   if (manifestCall.toolName !== event.toolName) return undefined;
   if (manifestCall.argumentsDigest !== reviewDigest(event.input)) return undefined;
-  if (
-    registeredTools !== undefined &&
-    manifest.directCalls.some((call) => !registeredTools.includes(call.toolName))
-  ) {
+  const directCalls = manifest.directCalls.filter((call) =>
+    call.toolCallId === event.toolCallId || !failedBeforeExecution?.has(call.toolCallId));
+  if (registeredTools !== undefined && directCalls.some((call) => !registeredTools.includes(call.toolName))) {
     return undefined;
   }
 
@@ -157,7 +158,7 @@ function manifestCaptureInput(
     sourceEntryId: manifest.sourceEntryId,
     manifestRevision: manifest.revision,
     complete: true,
-    directCalls: manifest.directCalls.map((call) => ({
+    directCalls: directCalls.map((call) => ({
       toolCallId: call.toolCallId,
       toolName: call.toolName,
       arguments: call.arguments,
@@ -188,13 +189,13 @@ function runCapture(
 
 export function createStepFacts(options: StepFactsOptions): StepFactsResolver {
   return {
-    capture({ event, manifest, registeredTools, sanctionedArgumentRewrite }): StepFactsResult {
+    capture({ event, manifest, failedBeforeExecution, registeredTools, sanctionedArgumentRewrite }): StepFactsResult {
       if (!validEvent(event, registeredTools)) return { ok: false, reason: "invalid" };
       const input = event.input as Record<string, unknown>;
 
       const manifestCall = directManifestCall(event, manifest);
       if (manifestCall !== undefined && manifest !== undefined) {
-        const captureInput = manifestCaptureInput(event, manifest, manifestCall, registeredTools);
+        const captureInput = manifestCaptureInput(event, manifest, manifestCall, registeredTools, failedBeforeExecution);
         if (captureInput === undefined) {
           // A host-certified rewrite (e.g. the temporary-path mapping) is not
           // tampering: review the event's actual arguments, bounded by this

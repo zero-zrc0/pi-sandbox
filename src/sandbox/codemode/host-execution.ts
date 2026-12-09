@@ -15,7 +15,7 @@ import { renderToolSample, toCodemodeIdentifier } from "@earendil-works/pi-codem
 import { CODEMODE_RUNTIME_LIMITS } from "./limits";
 import { createCodemodeModelGlobals, type CodemodeModelCallOptions } from "./model-bridge";
 import { Bm25Ranker, createToolSearchDocument } from "./tool-search";
-import type { SensitivePath } from "../sensitive-paths";
+import type { SensitivePath } from "../filesystem/sensitive-paths";
 import {
   type CodemodeRuntimeRequest,
   type CodemodeRuntimeBackend,

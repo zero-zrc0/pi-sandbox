@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { expect, it } from "vitest";
-import { prepareWindowsRuntimeExecutable } from "#sandbox/runtime-windows-integrity";
+import { prepareWindowsRuntimeExecutable } from "#sandbox/services/runtime/runtime-windows-integrity";
 
 const native = fileURLToPath(new URL("../../src/sandbox/backend/windows/mxc/pi-sandbox-windows-mxc.exe", import.meta.url));
 

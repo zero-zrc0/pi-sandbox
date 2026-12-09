@@ -1,20 +1,20 @@
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import type { Reason, StepCapture } from "#approve-core/contracts";
-import type { ReviewCaptureResult, ReviewToolEvent } from "#approve-core/context";
+import type { Reason, StepCapture } from "#approve-chain/contracts";
+import type { ReviewCaptureResult, ReviewToolEvent } from "#approve-chain/context";
 import type {
   ExecutionBaselinePort,
   SessionReviewPort,
   SessionReviewRequest,
-} from "#approve-core/runtime";
-import { reviewDigest } from "#approve-core/context/types";
-import type { ChainEffectiveBaseline } from "#approve-core/chain/facts";
-import type { ToolElevationRequest } from "../approve-core";
+} from "#approve-chain/step/run-step-chain";
+import { reviewDigest } from "#approve-chain/context/types";
+import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
+import type { ToolElevationRequest } from "../approve-chain";
 import { createPermissionRequestId } from "./permission-request-id";
 import type { HumanPromptTarget } from "./human-approval";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
 import { effectiveMode, releasePreparedCall } from "./session-state";
 import type { HostSession, PermissionPublication, PreparationResult, PreparedStep, PreparingStep } from "./session-state";
-import type { StepOutcome } from "#approve-core/index";
+import type { StepOutcome } from "#approve-chain/index";
 import { createStepFacts } from "./step-facts";
 
 export type ReviewAnswer =
@@ -359,6 +359,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
         ...(input.hostExecutionRequest === undefined ? {} : { hostExecutionRequest: input.hostExecutionRequest }),
       },
       ...(captured.view.manifest === undefined ? {} : { manifest: captured.view.manifest }),
+      failedBeforeExecution: session.failedBeforeExecution,
       ...(registeredTools === undefined ? {} : { registeredTools }),
       ...(options.sandbox?.sanctionedArgumentRewrite === undefined ? {} : {
         sanctionedArgumentRewrite: (manifestCall) => options.sandbox!.sanctionedArgumentRewrite!(

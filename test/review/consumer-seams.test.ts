@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { captureStep, prepareStep } from "#approve-core/contracts";
-import { deriveAccessFacts } from "#approve-core/nodes/mode";
-import { PermissionManager } from "#approve-core/policy/permission-manager";
-import { PermissionResolver } from "#approve-core/policy/permission-resolver";
-import { PermissionService } from "#approve-core/policy/permissions-service";
-import { SessionRuleStore } from "#approve-core/policy/session-rules";
-import { checkBashCommand } from "#approve-core/utils/bash-command-check";
-import { BashProgram } from "#approve-core/utils/access-intent/bash/program";
-import { POSIX_PATH_FLAVOR } from "#approve-core/utils/path/path-flavor";
-import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
+import { captureStep, prepareStep } from "#approve-chain/contracts";
+import { deriveAccessFacts } from "#approve-chain/nodes/policy/facts/access";
+import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
+import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
+import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
+import { SessionRuleStore } from "#approve-chain/policy/session-rules";
+import { checkBashCommand } from "#approve-chain/services/tool-analysis/bash-command-check";
+import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
+import { POSIX_PATH_FLAVOR } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/path/path-normalizer";
 import { jsonDigest } from "../../src/json";
 
 function policy(permission: unknown) {

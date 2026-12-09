@@ -1,13 +1,13 @@
 import { fileURLToPath } from "node:url";
 
-import type { BackendCapabilities, SandboxExecutionRequest } from "#sandbox/types";
+import type { BackendCapabilities, SandboxExecutionRequest } from "#sandbox/execution/types";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeCompletionInput, NativeLaunchPlan } from "#sandbox/backend/direct";
 
 const BACKEND_ID = "fixture-direct";
 const BACKEND_VERSION = "1.0.0";
 const OPERATION_READY_MARKER = "\x1ePI-MACOS-OPERATION-READY\x1f";
-const BUILTIN_WORKER = fileURLToPath(new URL("../../../src/sandbox/builtin-worker.mjs", import.meta.url));
-const SANDBOX_TOOL_WORKER = fileURLToPath(new URL("../../../src/sandbox/sandbox-tool-worker.mjs", import.meta.url));
+const BUILTIN_WORKER = fileURLToPath(new URL("../../../src/sandbox/tools/builtin-worker.mjs", import.meta.url));
+const SANDBOX_TOOL_WORKER = fileURLToPath(new URL("../../../src/sandbox/tools/sandbox-tool-worker.mjs", import.meta.url));
 const FILE_OPERATION_WORKER = fileURLToPath(new URL("../../../src/sandbox/backend/macos/operation-worker.mjs", import.meta.url));
 const NATIVE_PROCESS_PRELOAD = fileURLToPath(new URL("./native-process-preload.cjs", import.meta.url));
 

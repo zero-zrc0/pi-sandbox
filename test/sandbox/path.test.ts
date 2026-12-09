@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { findProtectedControlReadRoot, findProtectedControlRoot, resolveHostPathIdentity } from "#sandbox/path";
+import { findProtectedControlReadRoot, findProtectedControlRoot, resolveHostPathIdentity } from "#sandbox/filesystem/path";
 describe("host path identity", () => {
   it("canonicalizes an existing parent and appends a missing target", () => {
     const root = mkdtempSync(join(tmpdir(), "pi-execution-path-"));

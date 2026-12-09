@@ -10,10 +10,10 @@ import {
   MACOS_SANDBOX_EXEC_PATH,
   probeMacOSSeatbelt,
 } from "#sandbox/backend/macos/seatbelt";
-import type { ExecutionPlan } from "#sandbox/types";
-import { macOSRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import { collectSensitivePaths } from "#sandbox/sensitive-paths";
-import { resolveHostPathIdentity } from "#sandbox/path";
+import type { ExecutionPlan } from "#sandbox/execution/types";
+import { macOSRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
+import { collectSensitivePaths } from "#sandbox/filesystem/sensitive-paths";
+import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 import type { SeatbeltInstallation } from "#sandbox/backend/macos/seatbelt";
 
 import { compileTestPlan, makeExecutionCall } from "../fixtures/harness";

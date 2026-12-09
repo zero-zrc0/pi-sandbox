@@ -18,32 +18,32 @@ import type {
   Model,
   ModelsClassifierOptions,
 } from "@earendil-works/pi-ai";
-import type { EffectiveNode } from "#approve-core/contracts";
-import type { ChainNode, NodeBinding } from "#approve-core/runtime";
+import type { EffectiveNode } from "#approve-chain/contracts";
+import type { ChainNode, NodeBinding } from "#approve-chain/step/run-step-chain";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
   ReviewerMode,
   ReviewRevisions,
   ReviewView,
-} from "#approve-core/context";
+} from "#approve-chain/context";
 import type {
   LlmApproverNodeDependencies,
   LlmCompleteFn,
   LlmGuidance,
   LlmNodeEvent,
   LlmProjectRulesSnapshot,
-} from "#approve-core/nodes/llm-approver/types";
+} from "#approve-chain/nodes/llm-approver/types";
 import type {
   DecisionApproverNodeDependencies,
   DecisionNodeEvent,
-} from "#approve-core/nodes/classifier-approver/types";
-import { REVIEW_PROMPT } from "#approve-core/nodes/review-prompt";
-import { reviewDigest } from "#approve-core/context/types";
+} from "#approve-chain/nodes/classifier-approver/types";
+import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
+import { reviewDigest } from "#approve-chain/context/types";
 import {
   BUILTIN_CLASSIFIER_APPROVER_NODE,
   BUILTIN_LLM_APPROVER_NODE,
-} from "#approve-core/node-ids";
+} from "#approve-chain/nodes/ids";
 
 const LLM_APPROVER_NODE_ID = BUILTIN_LLM_APPROVER_NODE;
 const CLASSIFIER_APPROVER_NODE_ID = BUILTIN_CLASSIFIER_APPROVER_NODE;

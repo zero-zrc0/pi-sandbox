@@ -5,8 +5,8 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
-import { prepareWindowsRuntimeExecutable } from "#sandbox/runtime-windows-integrity";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
+import { prepareWindowsRuntimeExecutable } from "#sandbox/services/runtime/runtime-windows-integrity";
 import { afterAll } from "vitest";
 
 const temporaryRuntimes: string[] = [];

@@ -24,12 +24,12 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it } from "vitest";
-import { sentenceFor } from "../../src/approve-core/reasons";
+import { sentenceFor } from "../../src/approve-chain/contracts/decision-reasons";
 
 import type { DirectBackendDriver } from "#sandbox/backend/direct";
-import { createPiExecutionAdapter } from "#sandbox/pi";
-import type { ExecutionController } from "#sandbox/lifecycle";
-import type { ExecutionRecord, FilesystemGrantInput } from "#sandbox/types";
+import { createPiExecutionAdapter } from "#sandbox/adapters/pi/execution-adapter";
+import type { ExecutionController } from "#sandbox/execution/controller";
+import type { ExecutionRecord, FilesystemGrantInput } from "#sandbox/execution/types";
 import {
   createTestLayout,
   makeController,

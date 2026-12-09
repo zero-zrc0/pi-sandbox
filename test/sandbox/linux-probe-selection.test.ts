@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createLinuxDirectBackend } from "#sandbox/backend/linux/direct";
 import { probeBubblewrap } from "#sandbox/backend/linux/direct-launch.mjs";
-import { linuxRuntimeFilesystem } from "#sandbox/runtime-filesystem";
-import type { ResolvedRuntimeFiles } from "#sandbox/runtime-store";
+import { linuxRuntimeFilesystem } from "#sandbox/filesystem/runtime-filesystem";
+import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
 import { createTestDirectBackend } from "./fixtures/direct-backend";
 import { compileTestRequest, makeExecutionCall, runtimeEnvironment, waitFor, waitForProcessGone } from "./fixtures/harness";
 

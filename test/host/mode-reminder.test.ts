@@ -14,7 +14,7 @@ import {
   createModeReminder,
   type ModeReminderApi,
 } from "../../src/host/mode-reminder";
-import type { ReviewerMode } from "#approve-core/context/types";
+import type { ReviewerMode } from "#approve-chain/context/types";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 // ---------------------------------------------------------------------------

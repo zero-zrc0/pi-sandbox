@@ -8,7 +8,7 @@
  * the Pi event surface and the `/permission` command.
  *
  * The host behaviour lives in `src/host/`, the approval chain and the step runner
- * in `src/approve-core/`, and the configuration and its judgment-input compiler
+ * in `src/approve-chain/`, and the configuration and its judgment-input compiler
  * in `src/config/`.
  */
 import { readFileSync } from "node:fs";
@@ -25,19 +25,23 @@ import { registerPermissionCommand } from "./host/permission-command";
 import { createPermissionExtension } from "./host/pi-extension";
 import { createPublicationFactory } from "./host/publication";
 import { runtimeFor, type SessionRuntime } from "./host/session-runtime";
-import { PathNormalizer } from "#approve-core/utils/path/path-normalizer";
-import type { SandboxRunCapability } from "#approve-core/nodes/policy";
-import { captureStep, createAnalysisCache, runStepChain } from "#approve-core/index";
+import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
+import { captureStep, createAnalysisCache, runApprovalChain } from "#approve-chain/index";
 import { resolveDebugLogFile, resolveGlobalExtensionConfigDir } from "#config/config-paths";
-import { parseRuntimeCatalog } from "#sandbox/runtime-catalog";
-import { SandboxRuntimeManager } from "#sandbox/runtime-manager";
-import { probeSandboxRuntime } from "#sandbox/runtime-probe";
-import { createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "#sandbox/bypass";
-import { createCodemodeHostToolExecutor } from "#sandbox/codemode/host-execution";
-import { createManagedCodemodeExtension } from "#sandbox/codemode/tool-adapter";
-import { CodemodeRuntimeSupervisor, createPiCodemodeRuntimeFactory } from "#sandbox/codemode/supervisor";
-import { collectSensitivePaths } from "#sandbox/sensitive-paths";
-import { createControlledExecution } from "#sandbox/production";
+import {
+  CodemodeRuntimeSupervisor,
+  SANDBOX_BYPASS_TOOL_NAME,
+  SandboxRuntimeManager,
+  collectSensitivePaths,
+  createCodemodeHostToolExecutor,
+  createControlledExecution,
+  createManagedCodemodeExtension,
+  createPiCodemodeRuntimeFactory,
+  createSandboxBypass,
+  parseRuntimeCatalog,
+  probeSandboxRuntime,
+} from "#sandbox/index";
 import { unpublishPermissionsService } from "./service";
 import {
   createReviewDebugAuditObserver,
@@ -105,7 +109,7 @@ export default function registerPermissionExtension(
   const packageMetadata = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as { version?: unknown };
   if (typeof packageMetadata.version !== "string") throw new Error("package version is invalid");
   const runtimeCatalog = parseRuntimeCatalog(JSON.parse(
-    readFileSync(fileURLToPath(new URL("./sandbox/runtime-catalog.json", import.meta.url)), "utf8"),
+    readFileSync(fileURLToPath(new URL("./sandbox/services/runtime/runtime-catalog.json", import.meta.url)), "utf8"),
   ) as unknown);
   const sandboxRuntime = new SandboxRuntimeManager({
     pluginRoot: resolveGlobalExtensionConfigDir(agentDir),
@@ -232,7 +236,7 @@ export default function registerPermissionExtension(
       }
     },
     audit: createReviewDebugAuditObserver(reviewDebug, reviewDebugEnabledForSession),
-    runChain: runStepChain,
+    runChain: runApprovalChain,
     sandboxRun: (input) => sandboxRunCapability(execution, input.sessionId, input.workspaceRoot, input.generation),
     sessionPaths: (sessionId) => {
       const runtime = runtimes.get(sessionId);

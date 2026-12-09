@@ -18,9 +18,9 @@ import {
   runSandboxToolOnHost,
   SANDBOX_TOOL_TIMEOUT_MS,
   sandboxToolStateDirectory,
-} from "#sandbox/sandbox-tools";
+} from "#sandbox/tools/sandbox-tools";
 
-const worker = fileURLToPath(new URL("../../src/sandbox/sandbox-tool-worker.mjs", import.meta.url));
+const worker = fileURLToPath(new URL("../../src/sandbox/tools/sandbox-tool-worker.mjs", import.meta.url));
 
 const cleanup: string[] = [];
 afterEach(() => {

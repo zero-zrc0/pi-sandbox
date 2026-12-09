@@ -8,7 +8,7 @@ import {
   MAX_NATIVE_OUTPUT_CHUNK_BYTES,
   MAX_WORKER_MESSAGE_BYTES,
   type ExecutionStarted,
-} from "../types";
+} from "../execution/types";
 import type { NativeCompletion, NativeCompletionInput, NativeLaunchPlan } from "./direct";
 
 export interface NativeStartedEvent {

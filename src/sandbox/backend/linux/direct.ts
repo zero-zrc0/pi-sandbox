@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { buildLaunchArgs, probeBubblewrap } from "./direct-launch.mjs";
-import type { EgressGrantRef } from "../../lifecycle";
+import type { EgressGrantRef } from "../../execution/controller";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeCompletionInput, NativeLaunchPlan } from "../direct";
 
-import type { ResolvedRuntimeFiles } from "../../runtime-store";
-import type { ExecutionOperation, SandboxExecutionRequest } from "../../types";
+import type { ResolvedRuntimeFiles } from "../../services/runtime/runtime-store";
+import type { ExecutionOperation, SandboxExecutionRequest } from "../../execution/types";
 
 const BACKEND_ID = "linux-bwrap-landlock-seccomp";
 const BACKEND_VERSION = "1.1.0";

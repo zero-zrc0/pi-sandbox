@@ -31,10 +31,10 @@
     }
   },
   "imports": {
-    "#approve-core/*": "./src/approve-core/*",
+    "#approve-chain/*": "./src/approve-chain/*",
     "#sandbox/*": "./src/sandbox/*",
     "#config/*": "./src/config/*",
-    "#approve-core-test/*": "./test/approve-core/*",
+    "#approve-chain-test/*": "./test/approve-chain/*",
     "#permissions": "./src/service.ts"
   },
   "files": [

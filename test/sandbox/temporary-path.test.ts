@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { resolveTemporaryToolPath } from "#sandbox/builtin-path";
+import { resolveTemporaryToolPath } from "#sandbox/tools/builtin-path";
 
 const hostTemp = realpathSync(mkdtempSync(join(tmpdir(), "pi-sandbox-host-temp-")));
 const sandboxTemp = join(realpathSync(mkdtempSync(join(tmpdir(), "pi-sandbox-sandbox-temp-"))), "tmp");

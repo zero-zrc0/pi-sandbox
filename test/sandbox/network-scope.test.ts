@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { intersectNetworkScopes, toRuntimeNetworkScope } from "#sandbox/network-scope";
-import type { NetworkScope } from "#sandbox/types";
+import { intersectNetworkScopes, toRuntimeNetworkScope } from "#sandbox/execution/network-scope";
+import type { NetworkScope } from "#sandbox/execution/types";
 
 describe("network scope intersection", () => {
   const none = { kind: "none" } as const;
