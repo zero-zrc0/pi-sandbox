@@ -80,7 +80,7 @@ export type EgressRevokedListener = (leaseId: string) => void;
 
 /**
  * Connection parameters handed to the native launcher. The credential stays
- * out of the plan, the digest, the audit log and any command line.
+ * out of the plan, the audit log and any command line.
  */
 export interface EgressGrant {
   readonly leaseId: string;

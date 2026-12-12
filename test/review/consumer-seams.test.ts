@@ -9,7 +9,6 @@ import { checkBashCommand } from "#approve-chain/services/tool-analysis/bash-com
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
 import { POSIX_PATH_FLAVOR } from "#approve-chain/path/path-flavor";
 import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { jsonDigest } from "../../src/json";
 
 function policy(permission: unknown) {
   const normalizer = new PathNormalizer(POSIX_PATH_FLAVOR, "/review/project", {
@@ -89,12 +88,12 @@ describe("Bash path facts at the mode node consumer", () => {
     const capture = captureStep({
       stepKey: "review-step", sessionId: "review-session", sourceEntryId: "review-source",
       manifestRevision: 0, complete: true,
-      directCalls: [{ toolCallId: "review-call", toolName: "bash", arguments: args, argumentsDigest: jsonDigest(args) }],
+      directCalls: [{ toolCallId: "review-call", toolName: "bash", arguments: args}],
     });
     if (!capture.ok) throw new Error(`capture failed: ${capture.reason}`);
     const call = capture.capture.directCalls[0];
     const prepared = prepareStep(capture.capture, [{
-      toolCallId: call.toolCallId, unitId: "review-unit", actionDigest: call.digest, reason: "review",
+      toolCallId: call.toolCallId, unitId: "review-unit",  reason: "review",
     }]);
     if (!prepared.ok) throw new Error(`preparation failed: ${prepared.reason}`);
     const facts = await deriveAccessFacts(prepared.state.calls[0], { cwd: "/review/project", platform: "linux" });

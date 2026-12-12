@@ -4,20 +4,21 @@ import { createServer } from "node:http";
 import { createConnection, createServer as createTcpServer } from "node:net";
 import { createSocket } from "node:dgram";
 import { networkInterfaces } from "node:os";
-import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type RegisteredMcpServer } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type McpExtensionOptions, type RegisteredMcpServer } from "@earendil-works/pi-coding-agent";
 import { resolveConfigPaths } from "#config/config-paths";
 import { createApprovalChainConfigOwner } from "#config/owner";
+import { captureStep } from "#approve-chain/contracts";
 import { createControlledExecution } from "#sandbox/index";
 import { createSandboxBypass } from "#sandbox/adapters/pi/tool-elevation";
 import { sessionWorkspacePath } from "#sandbox/filesystem/session-workspace";
 import { ExecutionController } from "#sandbox/execution/controller";
+import { EgressService } from "#sandbox/services/egress";
 import type { SandboxRuntimeState } from "#sandbox/services/runtime/runtime-manager";
 import type { RuntimeFileEntry, RuntimeFileRole } from "#sandbox/services/runtime/runtime-catalog";
 import type { ResolvedRuntimeFiles } from "#sandbox/services/runtime/runtime-store";
@@ -52,6 +53,8 @@ function setup(
   native = false,
   scenario = "ok",
   sandboxEnabled = true,
+  egress?: EgressService,
+  mcpLoadConfig?: McpExtensionOptions["loadConfig"] | null,
 ) {
   const layout = createTestLayout("controlled-production");
   const source = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
@@ -93,7 +96,6 @@ function setup(
     runtimeManifestFiles.push({
       role,
       path: targetName,
-      sha256: createHash("sha256").update(readFileSync(targetPath)).digest("hex"),
       executable,
     });
   };
@@ -104,11 +106,9 @@ function setup(
     if (testExecutable && runtimeFiles.windowsExecutable) {
       const target = join(runtimeDirectory, "mxc-runtime.json");
       writeFileSync(target, JSON.stringify({ schemaVersion: 1, backend: "windows-mxc", version: "1.0.0",
-        sdkRevision: "b21120168d70befe12356411423266bfef168446",
-        sha256: createHash("sha256").update(readFileSync(runtimeFiles.windowsExecutable)).digest("hex") }));
+        sdkRevision: "b21120168d70befe12356411423266bfef168446" }));
       runtimeFiles.mxcManifest = target;
-      runtimeManifestFiles.push({ role: "mxcManifest", path: "mxc-runtime.json", executable: false,
-        sha256: createHash("sha256").update(readFileSync(target)).digest("hex") });
+      runtimeManifestFiles.push({ role: "mxcManifest", path: "mxc-runtime.json", executable: false });
     } else {
       installRuntimeFile("mxcManifest", join(module, "mxc-runtime.json"), "mxc-runtime.json", false);
     }
@@ -121,8 +121,7 @@ function setup(
       const licensePath = join(runtimeDirectory, "bwrap.LICENSE");
       writeFileSync(licensePath, "test license");
       runtimeFiles.bubblewrapLicense = licensePath;
-      runtimeManifestFiles.push({ role: "bubblewrapLicense", path: "bwrap.LICENSE",
-        sha256: createHash("sha256").update(readFileSync(licensePath)).digest("hex"), executable: false });
+      runtimeManifestFiles.push({ role: "bubblewrapLicense", path: "bwrap.LICENSE", executable: false });
     }
   }
   const requiredRuntimeFileCount = runtimePlatform === "linux" ? 4 : runtimePlatform === "win32" ? 2 : 0;
@@ -182,7 +181,11 @@ function setup(
     on: (event: string, handler: (...args: unknown[]) => unknown) => { handlers.set(event, [...(handlers.get(event) ?? []), handler]); return () => undefined; },
   } as unknown as ExtensionAPI;
   const controllerFactory = (_ctx: ExtensionContext, onRecord: (record: ExecutionRecord) => void) => {
-    const controller = makeController({ layout, onRecord, scenario, directBackend: createTestDirectBackend({ id: backendId, scenario }) });
+    const controller = makeController({ layout, onRecord, scenario, directBackend: createTestDirectBackend({ id: backendId, scenario }),
+      ...(egress === undefined ? {} : { egress: {
+        acquire: async request => (await egress.acquireForPlan(request))?.grant ?? null,
+        revoke: leaseId => { egress.revoke(leaseId); },
+      } }) });
     controllers.push(controller);
     return controller;
   };
@@ -194,11 +197,12 @@ function setup(
       return (sessionOwners.get(id) ?? owner).snapshot({ sessionId: id });
     },
     ...(native ? {} : { controller: controllerFactory }),
-    mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
+    mcp: mcpLoadConfig === null ? {} : { loadConfig: mcpLoadConfig ?? (() => ({ servers: [], errors: [] })) },
   });
   execution.install(api);
   cleanup.push(async () => {
     for (const handler of handlers.get("session_shutdown") ?? []) await handler({ type: "session_shutdown", reason: "quit" }, ctx);
+    await egress?.dispose();
     rmSync(runtimeDirectory, { recursive: true, force: true });
     removeTestLayout(layout);
   });
@@ -209,6 +213,61 @@ function setup(
 }
 
 describe("production controlled execution boundary", () => {
+  it("updates the configuration revision only when its actual inputs change", () => {
+    const rig = setup();
+    const first = rig.execution.configurationRevision(rig.ctx);
+    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    expect(rig.execution.configurationRevision(rig.ctx)).toBe(first);
+
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true } }));
+    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    const changed = rig.execution.configurationRevision(rig.ctx);
+    expect(changed).not.toBe(first);
+    expect(rig.execution.configurationRevision(rig.ctx)).toBe(changed);
+
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "default", experimental: { sandboxEnabled: true } }));
+    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    expect(rig.execution.configurationRevision(rig.ctx)).not.toBe(changed);
+    expect(rig.execution.configurationRevision(rig.ctx)).not.toBe(first);
+  });
+
+  it("keeps the captured tool executor when its registration changes during approval", async () => {
+    const rig = setup();
+    const event = { type: "tool_call" as const, toolName: "write", toolCallId: "registered-old",
+      input: { path: "old-registration.txt", content: "old batch" } };
+    let release!: () => void;
+    let waiting = false;
+    const approval = rig.execution.guard(event, rig.ctx, async () => {
+      waiting = true;
+      await new Promise<void>(resolve => { release = resolve; });
+      return undefined;
+    });
+    await waitFor(() => waiting);
+    rig.sources.set("write", join(rig.layout.workspace, "replacement-extension.ts"));
+    release();
+    expect(await approval).toBeUndefined();
+    const result = await rig.definitions.get("write")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(readFileSync(join(rig.layout.workspace, "old-registration.txt"), "utf8")).toBe("old batch");
+    expect(await rig.execution.guard({ ...event, toolCallId: "registered-new" }, rig.ctx, async () => undefined)).toMatchObject({ block: true });
+  });
+
+  it("updates the revision when runtime inputs change at the same version and path", () => {
+    const rig = setup();
+    let runtime = { status: "ready", runtime: { directory: "/runtime", storageRoot: "/root",
+      manifest: { version: "1.0.0", backendId: "backend-a" }, source: "managed", files: {} } } as unknown as SandboxRuntimeState;
+    const execution = createControlledExecution({
+      snapshot: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }),
+      runtime: () => runtime,
+    });
+    const initial = execution.configurationRevision(rig.ctx);
+    runtime = structuredClone(runtime);
+    expect(execution.configurationRevision(rig.ctx)).toBe(initial);
+    runtime = { status: "ready", runtime: { directory: "/runtime", storageRoot: "/root",
+      manifest: { version: "1.0.0", backendId: "backend-b" }, source: "managed", files: {} } } as unknown as SandboxRuntimeState;
+    expect(execution.configurationRevision(rig.ctx)).not.toBe(initial);
+  });
+
   it.skipIf(process.platform !== "linux" || !existsSync(fileURLToPath(new URL("../../src/sandbox/backend/linux/linux-sandbox", import.meta.url))))(
     "enforces configured sensitive paths through the production Linux backend", async () => {
       const rig = setup("default", true);
@@ -406,8 +465,10 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       policyRevision: ctx => rig.execution.configurationRevision(ctx),
       resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
-      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
+      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
+      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
+      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
+      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
       executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
@@ -442,6 +503,63 @@ describe("production controlled execution boundary", () => {
       access: "write", reasonCode: "MODE_READ_ONLY_DENIED",
     }));
     expect(existsSync(join(workspace, "later.txt"))).toBe(false);
+  });
+
+  it("executes an approved Default elevation using the snapshot held across reload", async () => {
+    const rig = setup("read-only");
+    const target = join(rig.execution.sessionWorkspace(rig.ctx), "pinned-elevation.txt");
+    const bypass = createSandboxBypass({
+      renderReason: rig.execution.renderReason,
+      mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
+      policyRevision: ctx => rig.execution.configurationRevision(ctx),
+      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
+      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
+      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
+      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
+      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
+      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
+      recordExecution: event => rig.records.push(event),
+    });
+    bypass.install(rig.api);
+    let oldDispose: ReturnType<typeof vi.spyOn> | undefined;
+    bypass.setReviewer(async () => {
+      oldDispose = vi.spyOn(rig.controllers[0]!, "dispose");
+      writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "full-access", experimental: { sandboxEnabled: true } }));
+      rig.owner.reload({ sessionId: "controlled-session" });
+      rig.execution.configurationChanged("controlled-session");
+      expect(oldDispose).not.toHaveBeenCalled();
+      return undefined;
+    });
+    const result = await bypass.tool.execute("elevation-before-reload", {
+      reason: "write the requested file", toolName: "write", arguments: { path: target, content: "old snapshot" }, tier: "default",
+    }, undefined, undefined, rig.ctx);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("old snapshot");
+    expect(rig.records).toContainEqual(expect.objectContaining({ executionMode: "sandbox", state: "completed" }));
+    await waitFor(() => oldDispose !== undefined && oldDispose.mock.calls.length === 1);
+  });
+
+  it("keeps an elevation's captured executor if registration changes during approval", async () => {
+    const rig = setup("read-only");
+    const target = join(rig.execution.sessionWorkspace(rig.ctx), "pinned-registration.txt");
+    const bypass = createSandboxBypass({
+      renderReason: rig.execution.renderReason,
+      mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
+      policyRevision: ctx => rig.execution.configurationRevision(ctx),
+      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
+      pinExecution: (ctx, callId, name) => rig.execution.pinElevation(ctx, callId, name),
+      releaseExecution: (ctx, callId) => rig.execution.releaseElevation(ctx, callId),
+      prepareElevation: (name, args, tier, ctx, callId) => rig.execution.prepareElevation(name, args, tier, ctx, callId),
+      validateElevation: (name, original, args, elevation, ctx, callId) => rig.execution.validateElevation(name, original, args, elevation, ctx, callId),
+      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
+      recordExecution: event => rig.records.push(event),
+    });
+    bypass.install(rig.api);
+    bypass.setReviewer(async () => { rig.sources.set("write", join(rig.layout.workspace, "replacement.ts")); return undefined; });
+    const result = await bypass.tool.execute("elevation-registration", { reason: "save the artifact", toolName: "write",
+      arguments: { path: target, content: "captured" }, tier: "default" }, undefined, undefined, rig.ctx);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("captured");
   });
 
   it(
@@ -517,7 +635,7 @@ describe("production controlled execution boundary", () => {
     },
   );
 
-  it("keeps sandbox resources until the approval host commits a reload", async () => {
+  it("keeps the approved call's sandbox resources until execution finishes", async () => {
     const rig = setup();
     const event = {
       type: "tool_call" as const,
@@ -533,8 +651,105 @@ describe("production controlled execution boundary", () => {
 
     expect(dispose).not.toHaveBeenCalled();
     rig.execution.configurationChanged("controlled-session");
+    expect(dispose).not.toHaveBeenCalled();
+    await rig.definitions.get("write")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
     await waitFor(() => dispose.mock.calls.length === 1);
     expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses each batch's execution snapshot through both sibling executions", async () => {
+    const rig = setup();
+    const first = { type: "tool_call" as const, toolName: "write", toolCallId: "old-a", input: { path: "old-a.txt", content: "a" } };
+    const sibling = { type: "tool_call" as const, toolName: "write", toolCallId: "old-b", input: { path: "old-b.txt", content: "b" } };
+    const capture = captureStep({ stepKey: "old-batch", sessionId: "controlled-session", sourceEntryId: "old-entry",
+      manifestRevision: 0, complete: true, directCalls: [
+        { toolCallId: first.toolCallId, toolName: first.toolName, arguments: first.input },
+        { toolCallId: sibling.toolCallId, toolName: sibling.toolName, arguments: sibling.input },
+      ] });
+    if (!capture.ok) throw new Error(capture.reason);
+    const requests: SandboxExecutionRequest[] = [];
+    const execute = ExecutionController.prototype.execute;
+    const spy = vi.spyOn(ExecutionController.prototype, "execute").mockImplementation(function(this: ExecutionController, input) {
+      requests.push(input.request);
+      return execute.call(this, input);
+    });
+    let release!: () => void;
+    let reviewing = false;
+    const pending = rig.execution.guard(first, rig.ctx, async () => {
+      rig.execution.bindBatch(first, capture.capture, rig.ctx);
+      reviewing = true;
+      await new Promise<void>(resolve => { release = resolve; });
+      return undefined;
+    });
+    try {
+      await waitFor(() => reviewing);
+      const oldController = rig.controllers[0]!;
+      const dispose = vi.spyOn(oldController, "dispose");
+      writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true } }));
+      rig.owner.reload({ sessionId: "controlled-session" });
+      rig.execution.configurationChanged("controlled-session");
+
+      const next = { type: "tool_call" as const, toolName: "read", toolCallId: "new-call", input: { path: "input.txt" } };
+      writeFileSync(join(rig.layout.workspace, "input.txt"), "new");
+      expect(await rig.execution.guard(next, rig.ctx, async () => undefined)).toBeUndefined();
+      await rig.definitions.get("read")!.execute(next.toolCallId, next.input, undefined, undefined, rig.ctx);
+      expect(requests.find(request => request.toolCallId === "new-call")?.mode).toBe("read-only");
+      expect(dispose).not.toHaveBeenCalled();
+
+      release();
+      expect(await pending).toBeUndefined();
+      await rig.definitions.get("write")!.execute(first.toolCallId, first.input, undefined, undefined, rig.ctx);
+      expect(dispose).not.toHaveBeenCalled();
+      expect(await rig.execution.guard(sibling, rig.ctx, async () => undefined)).toBeUndefined();
+      await rig.definitions.get("write")!.execute(sibling.toolCallId, sibling.input, undefined, undefined, rig.ctx);
+      expect(requests.filter(request => request.toolCallId.startsWith("old-")).map(request => request.mode)).toEqual(["default", "default"]);
+      await waitFor(() => dispose.mock.calls.length === 1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("does not cancel a running execution on configuration reload", async () => {
+    const rig = setup();
+    const marker = join(rig.layout.workspace, "running.marker");
+    const event = { type: "tool_call" as const, toolName: "bash", toolCallId: "running-old",
+      input: { command: "printf started > running.marker; sleep 1; printf finished" } };
+    expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
+    const oldController = rig.controllers[0]!;
+    const dispose = vi.spyOn(oldController, "dispose");
+    const running = rig.definitions.get("bash")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
+    await waitFor(() => existsSync(marker));
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true } }));
+    rig.owner.reload({ sessionId: "controlled-session" });
+    rig.execution.configurationChanged("controlled-session");
+    expect(dispose).not.toHaveBeenCalled();
+    const result = await running;
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(JSON.stringify(result)).toContain("finished");
+    await waitFor(() => dispose.mock.calls.length === 1);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps an execution's egress lease until it finishes after reload", async () => {
+    const egress = new EgressService();
+    const rig = setup("default", false, "ok", true, egress);
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true },
+      execution: { network: { mode: "allowlist", allow: [{ host: "example.com", port: 443 }] } } }));
+    rig.owner.reload({ sessionId: "controlled-session" });
+    const marker = join(rig.layout.workspace, "network-running.marker");
+    const event = { type: "tool_call" as const, toolName: "bash", toolCallId: "network-running-old",
+      input: { command: "printf started > network-running.marker; sleep 1; printf finished" } };
+    expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
+    const running = rig.definitions.get("bash")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
+    await waitFor(() => existsSync(marker) && egress.activeLeaseCount === 1);
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true },
+      execution: { network: { mode: "none" } } }));
+    rig.owner.reload({ sessionId: "controlled-session" });
+    rig.execution.configurationChanged("controlled-session");
+    expect(egress.activeLeaseCount).toBe(1);
+    const result = await running;
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(JSON.stringify(result)).toContain("finished");
+    expect(egress.activeLeaseCount).toBe(0);
   });
 
   it("blocks ordinary approvals from routing managed calls to Host", async () => {
@@ -826,7 +1041,7 @@ describe("production controlled execution boundary", () => {
     expect(rig.execution.validateElevation(shell, command, hostTier.arguments, hostTier.elevation, rig.ctx)).toBe(true);
   });
 
-  it("invalidates a prepared elevation when the approved arguments change", () => {
+  it("revalidates a file target without rebinding the approved arguments", () => {
     const rig = setup("read-only");
     const first = join(rig.layout.agent, "target-a.txt");
     const args = { path: first, content: "approved content" };
@@ -834,10 +1049,8 @@ describe("production controlled execution boundary", () => {
     if ("block" in prepared) throw new Error(prepared.reason);
     // The same request still verifies.
     expect(rig.execution.validateElevation("write", args, prepared.arguments, prepared.elevation, rig.ctx)).toBe(true);
-    // Changing the arguments invalidates the approval. (A changed target is
-    // caught by the bypass layer, which re-runs `prepareElevation` over the
-    // frozen original arguments and compares the produced arguments.)
-    expect(rig.execution.validateElevation("write", args, { ...prepared.arguments, content: "tampered" }, prepared.elevation, rig.ctx)).toBe(false);
+    expect(rig.execution.validateElevation("write", args, { ...prepared.arguments, content: "different" }, prepared.elevation, rig.ctx)).toBe(true);
+    expect(rig.execution.validateElevation("write", args, { ...prepared.arguments, path: join(rig.layout.agent, "other.txt") }, prepared.elevation, rig.ctx)).toBe(false);
   });
 
   it("executes an external Host file request only after the elevation reviewer approves", async () => {
@@ -862,8 +1075,10 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       policyRevision: ctx => rig.execution.configurationRevision(ctx),
       resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
-      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
+      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
+      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
+      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
+      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
       executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
@@ -906,8 +1121,10 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       policyRevision: ctx => rig.execution.configurationRevision(ctx),
       resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
-      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
+      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
+      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
+      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
+      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
       executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
       recordHostCheckFailure: event => failures.push(event),
@@ -936,7 +1153,7 @@ describe("production controlled execution boundary", () => {
     expect(existsSync(join(secondTarget, "output.txt"))).toBe(false);
     expect(failures).toContainEqual(expect.objectContaining({
       stage: "target-revalidation",
-      reason: "target path, arguments, or policy changed",
+      reason: "target path or execution availability changed",
     }));
   });
 
@@ -952,8 +1169,10 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       policyRevision: ctx => rig.execution.configurationRevision(ctx),
       resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      prepareElevation: (name, args, tier, ctx) => rig.execution.prepareElevation(name, args, tier, ctx),
-      validateElevation: (name, originalArgs, args, elevation, ctx) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx),
+      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
+      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
+      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
+      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
       executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
@@ -1095,7 +1314,7 @@ describe("production controlled execution boundary", () => {
       }
     }, 35_000,
   );
-  it.skipIf(!windowsNative).each(["configuration tightening", "cancellation", "timeout"])(
+  it.skipIf(!windowsNative).each(["cancellation", "timeout"])(
     "revokes a live Windows proxy connection on %s", async action => {
       let opened = false; let closed = false;
       const server = createServer((_request, response) => {
@@ -1115,10 +1334,7 @@ describe("production controlled execution boundary", () => {
         expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
         const running = rig.definitions.get("powershell")!.execute(event.toolCallId, event.input, abort.signal, undefined, rig.ctx).catch(error => error);
         await waitFor(() => opened, 20_000);
-        if (action === "configuration tightening") {
-          writeFileSync(config, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "none" } } }));
-          rig.execution.configurationChanged("controlled-session");
-        } else if (action === "cancellation") abort.abort();
+        if (action === "cancellation") abort.abort();
         await running;
         await waitFor(() => closed, 10_000);
         expect(rig.records).toEqual([expect.objectContaining({ state: "cancelled", started: true,
@@ -1126,6 +1342,39 @@ describe("production controlled execution boundary", () => {
       } finally { abort.abort(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
     }, 35_000,
   );
+  it.skipIf(!windowsNative)("keeps a live Windows proxy connection across configuration changes", async () => {
+    let respond: (() => void) | undefined;
+    let closed = false;
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "Content-Type": "text/plain" });
+      response.write("open");
+      response.on("close", () => { closed = true; });
+      respond = () => response.end("finished");
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const rig = setup("default", true);
+    mkdirSync(join(rig.layout.agent, "extensions", "pi-sandbox"), { recursive: true });
+    const config = rig.paths.globalConfigFile;
+    writeFileSync(config, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "allowlist", allow: [{ host: "127.0.0.1", port }] } } }));
+    const command = `$curl=Join-Path $env:SystemRoot 'System32\\curl.exe'; & $curl --silent --proxy $env:HTTP_PROXY --noproxy= 'http://127.0.0.1:${port}/'`;
+    const event = { type: "tool_call" as const, toolName: "powershell", toolCallId: "network-reload", input: { command } };
+    const abort = new AbortController();
+    try {
+      expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
+      const running = rig.definitions.get("powershell")!.execute(event.toolCallId, event.input, abort.signal, undefined, rig.ctx);
+      await waitFor(() => respond !== undefined, 20_000);
+      writeFileSync(config, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "none" } } }));
+      rig.owner.reload({ sessionId: "controlled-session" });
+      rig.execution.configurationChanged("controlled-session");
+      expect(closed).toBe(false);
+      respond!();
+      const result = await running;
+      expect(result.isError, JSON.stringify(result)).not.toBe(true);
+      expect(JSON.stringify(result)).toContain("finished");
+      await waitFor(() => closed, 10_000);
+    } finally { abort.abort(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  }, 35_000);
   it.skipIf(!windowsNative).each([
     { host: "::1", family: "InterNetworkV6" },
     ...(privateAddress ? [{ host: privateAddress, family: "InterNetwork" }] : []),
@@ -1673,6 +1922,235 @@ describe("production controlled execution boundary", () => {
       ]));
   }, 20_000);
 
+  it("finishes old MCP batch calls on their original connection before switching servers", async () => {
+    const rig = setup();
+    const marker = join(rig.layout.workspace, "old-mcp-started");
+    const serverFile = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
+    rig.registeredServers.push({ name: "fixture", extensionPath: join(rig.layout.workspace, "extension.ts"), config: {
+      command: process.execPath, args: [serverFile], env: { PI_MCP_START_MARKER: marker }, exposure: "direct",
+    } });
+    await rig.emit("session_start");
+    await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
+    const first = { type: "tool_call" as const, toolName: "mcp__fixture__ping", toolCallId: "old-mcp-a", input: { delayMs: 800 } };
+    const sibling = { ...first, toolCallId: "old-mcp-b", input: {} };
+    const captured = captureStep({ stepKey: "mcp-batch", sessionId: "controlled-session", sourceEntryId: "mcp-entry",
+      manifestRevision: 0, complete: true, directCalls: [
+        { toolCallId: first.toolCallId, toolName: first.toolName, arguments: first.input },
+        { toolCallId: sibling.toolCallId, toolName: sibling.toolName, arguments: sibling.input },
+      ] });
+    if (!captured.ok) throw new Error(captured.reason);
+    expect(await rig.execution.guard(first, rig.ctx, async () => {
+      rig.execution.bindBatch(first, captured.capture, rig.ctx);
+      return undefined;
+    })).toBeUndefined();
+    const oldDefinition = rig.definitions.get(first.toolName)!;
+    const firstResult = oldDefinition.execute(first.toolCallId, first.input, undefined, undefined, rig.ctx);
+    await waitFor(() => existsSync(marker));
+    const oldPid = Number(readFileSync(marker, "utf8"));
+
+    rig.registeredServers[0] = { name: "fixture", extensionPath: join(rig.layout.workspace, "extension.ts"), config: {
+      command: process.execPath, args: [serverFile], env: { PI_MCP_START_MARKER: `${marker}-new` }, exposure: "direct",
+    } };
+    const changing = rig.emit("mcp_servers_change");
+    const abort = new AbortController();
+    const cancelled = rig.execution.guard({ ...sibling, toolCallId: "cancelled-new-mcp" },
+      { ...rig.ctx, signal: abort.signal }, async () => undefined);
+    abort.abort();
+    expect(await cancelled).toMatchObject({ block: true, reason: "Operation aborted" });
+    const next = { ...sibling, toolCallId: "new-mcp" };
+    let newReady = false;
+    const nextApproval = rig.execution.guard(next, rig.ctx, async () => undefined).then(result => { newReady = true; return result; });
+    expect(await rig.execution.guard(sibling, rig.ctx, async () => undefined)).toBeUndefined();
+    const siblingResult = rig.definitions.get(sibling.toolName)!.execute(sibling.toolCallId, sibling.input, undefined, undefined, rig.ctx);
+    expect(newReady).toBe(false);
+    const [oldA, oldB] = await Promise.all([firstResult, siblingResult]);
+    const readFacts = (result: typeof oldA) => JSON.parse((result.content.find(part => part.type === "text") as { text: string }).text);
+    expect(readFacts(oldA)).toMatchObject({ pid: oldPid, calls: 1 });
+    expect(readFacts(oldB)).toMatchObject({ pid: oldPid, calls: 2 });
+    await changing;
+    expect(await nextApproval).toBeUndefined();
+    const nextResult = await rig.definitions.get(next.toolName)!.execute(next.toolCallId, next.input, undefined, undefined, rig.ctx);
+    expect(readFacts(nextResult).pid).not.toBe(oldPid);
+    expect(await waitForProcessGone(oldPid)).toBe(true);
+  }, 20_000);
+
+  it("keeps the captured MCP configuration through consecutive server changes", async () => {
+    const rig = setup();
+    const serverFile = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
+    const setServer = (version: string) => {
+      rig.registeredServers[0] = { name: "fixture", extensionPath: join(rig.layout.workspace, "extension.ts"), config: {
+        command: process.execPath, args: [serverFile], env: { PI_MCP_FIXTURE_VERSION: version }, exposure: "direct",
+      } };
+    };
+    setServer("first");
+    await rig.emit("session_start");
+    await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
+    const event = (id: string) => ({ type: "tool_call" as const, toolName: "mcp__fixture__ping", toolCallId: id, input: {} });
+    const first = event("mcp-first");
+    let releaseFirst!: () => void;
+    let waiting = false;
+    const firstApproval = rig.execution.guard(first, rig.ctx, async () => {
+      waiting = true;
+      await new Promise<void>(resolve => { releaseFirst = resolve; });
+      return undefined;
+    });
+    await waitFor(() => waiting);
+    setServer("second");
+    const firstChange = rig.emit("mcp_servers_change");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const second = event("mcp-second");
+    const secondApproval = rig.execution.guard(second, rig.ctx, async () => undefined);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    setServer("third");
+    const secondChange = rig.emit("mcp_servers_change");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const third = event("mcp-third");
+    const thirdApproval = rig.execution.guard(third, rig.ctx, async () => undefined);
+
+    const versionOf = (result: Awaited<ReturnType<AnyToolDefinition["execute"]>>) =>
+      JSON.parse((result.content.find(part => part.type === "text") as { text: string }).text).version;
+    releaseFirst();
+    expect(await firstApproval).toBeUndefined();
+    expect(versionOf(await rig.definitions.get(first.toolName)!.execute(first.toolCallId, {}, undefined, undefined, rig.ctx)
+      .catch(error => { throw new Error(`first: ${String(error)}`); }))).toBe("first");
+    await firstChange;
+    expect(await secondApproval).toBeUndefined();
+    expect(versionOf(await rig.definitions.get(second.toolName)!.execute(second.toolCallId, {}, undefined, undefined, rig.ctx)
+      .catch(error => { throw new Error(`second: ${String(error)}`); }))).toBe("second");
+    await secondChange;
+    expect(await thirdApproval).toBeUndefined();
+    expect(versionOf(await rig.definitions.get(third.toolName)!.execute(third.toolCallId, {}, undefined, undefined, rig.ctx)
+      .catch(error => { throw new Error(`third: ${String(error)}`); }))).toBe("third");
+  }, 20_000);
+
+  it("waits to bind a new MCP call until a server-change event is installed", async () => {
+    const rig = setup();
+    const serverFile = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
+    const setServer = (version: string) => {
+      rig.registeredServers[0] = { name: "fixture", extensionPath: join(rig.layout.workspace, "extension.ts"), config: {
+        command: process.execPath, args: [serverFile], env: { PI_MCP_FIXTURE_VERSION: version }, exposure: "direct",
+      } };
+    };
+    setServer("first");
+    await rig.emit("session_start");
+    await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
+    rig.execution.beginMcpChange();
+    setServer("second");
+    const event = { type: "tool_call" as const, toolName: "mcp__fixture__ping", toolCallId: "during-server-change", input: {} };
+    let reviewed = false;
+    const approval = rig.execution.guard(event, rig.ctx, async () => { reviewed = true; return undefined; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(reviewed).toBe(false);
+    await rig.emit("mcp_servers_change");
+    expect(await approval).toBeUndefined();
+    const result = await rig.definitions.get(event.toolName)!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
+    expect(JSON.stringify(result)).toContain('\\"version\\":\\"second\\"');
+  }, 20_000);
+
+  it("captures a file-backed MCP configuration before waiting for an old batch", async () => {
+    const serverFile = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
+    let version = "first";
+    let marker = "";
+    const rig = setup("default", false, "ok", true, undefined, () => ({ errors: [], servers: [{ name: "fixture",
+      scope: "global", source: "/config/mcp.json", config: { command: process.execPath, args: [serverFile], exposure: "direct",
+        env: { PI_MCP_FIXTURE_VERSION: version, PI_MCP_START_MARKER: marker } } }] }));
+    marker = join(rig.layout.workspace, "file-mcp-old");
+    await rig.emit("session_start");
+    await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
+    const event = (id: string, delayMs?: number) => ({ type: "tool_call" as const, toolName: "mcp__fixture__ping", toolCallId: id,
+      input: delayMs === undefined ? {} : { delayMs } });
+    const first = event("file-mcp-first", 500);
+    expect(await rig.execution.guard(first, rig.ctx, async () => undefined)).toBeUndefined();
+    const running = rig.definitions.get(first.toolName)!.execute(first.toolCallId, first.input, undefined, undefined, rig.ctx);
+    await waitFor(() => existsSync(marker));
+    version = "second";
+    rig.execution.configurationChanged("controlled-session");
+    rig.execution.refreshMcp(rig.ctx);
+    version = "third";
+    const next = event("file-mcp-second");
+    const approval = rig.execution.guard(next, rig.ctx, async () => undefined);
+    const old = await running;
+    expect(JSON.stringify(old)).toContain('\\"version\\":\\"first\\"');
+    expect(await approval).toBeUndefined();
+    await rig.emit("tool_call", rig.ctx, next);
+    const result = await rig.definitions.get(next.toolName)!.execute(next.toolCallId, next.input, undefined, undefined, rig.ctx);
+    expect(JSON.stringify(result)).toContain('\\"version\\":\\"second\\"');
+  }, 20_000);
+
+  it("uses the captured MCP file configuration when the file changes again while draining", async () => {
+    const rig = setup("default", false, "ok", true, undefined, null);
+    vi.stubEnv("PI_CODING_AGENT_DIR", rig.layout.agent);
+    cleanup.push(async () => { vi.unstubAllEnvs(); });
+    const marker = join(rig.layout.workspace, "file-mcp-pending");
+    const serverFile = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
+    const path = join(rig.layout.agent, "mcp.json");
+    const writeConfig = (version: string) => writeFileSync(path, JSON.stringify({ mcpServers: { fixture: {
+      command: process.execPath, args: [serverFile], exposure: "direct",
+      env: { PI_MCP_FIXTURE_VERSION: version, PI_MCP_START_MARKER: marker },
+    } } }));
+    writeConfig("first");
+    await rig.emit("session_start");
+    await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
+    const first = { type: "tool_call" as const, toolName: "mcp__fixture__ping", toolCallId: "file-before", input: { delayMs: 500 } };
+    expect(await rig.execution.guard(first, rig.ctx, async () => undefined)).toBeUndefined();
+    const running = rig.definitions.get(first.toolName)!.execute(first.toolCallId, first.input, undefined, undefined, rig.ctx);
+    await waitFor(() => existsSync(marker));
+    writeConfig("second");
+    rig.execution.configurationChanged("controlled-session");
+    rig.execution.refreshMcp(rig.ctx);
+    writeConfig("third");
+    const next = { ...first, toolCallId: "file-after", input: { delayMs: 0 } };
+    const approval = rig.execution.guard(next, rig.ctx, async () => undefined);
+    expect(JSON.stringify(await running)).toContain('\\"version\\":\\"first\\"');
+    expect(await approval).toBeUndefined();
+    await rig.emit("tool_call", rig.ctx, next);
+    const result = await rig.definitions.get(next.toolName)!.execute(next.toolCallId, next.input, undefined, undefined, rig.ctx);
+    expect(JSON.stringify(result)).toContain('\\"version\\":\\"second\\"');
+  }, 20_000);
+
+  it("keeps each file-backed MCP batch on its own configuration across consecutive reloads", async () => {
+    const serverFile = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url));
+    let version = "first";
+    const rig = setup("default", false, "ok", true, undefined, () => ({ errors: [], servers: [{ name: "fixture",
+      scope: "global", source: "/config/mcp.json", config: { command: process.execPath, args: [serverFile], exposure: "direct",
+        env: { PI_MCP_FIXTURE_VERSION: version } } }] }));
+    await rig.emit("session_start");
+    await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
+    const event = (id: string) => ({ type: "tool_call" as const, toolName: "mcp__fixture__ping", toolCallId: id, input: {} });
+    let release!: () => void;
+    let started = false;
+    const first = event("file-reload-first");
+    const firstApproval = rig.execution.guard(first, rig.ctx, async () => {
+      started = true;
+      await new Promise<void>(resolve => { release = resolve; });
+      return undefined;
+    });
+    await waitFor(() => started);
+    version = "second";
+    rig.execution.configurationChanged("controlled-session");
+    rig.execution.refreshMcp(rig.ctx);
+    const second = event("file-reload-second");
+    const secondApproval = rig.execution.guard(second, rig.ctx, async () => undefined);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    version = "third";
+    rig.execution.configurationChanged("controlled-session");
+    rig.execution.refreshMcp(rig.ctx);
+    const third = event("file-reload-third");
+    const thirdApproval = rig.execution.guard(third, rig.ctx, async () => undefined);
+    const invoke = async (item: ReturnType<typeof event>) => {
+      await rig.emit("tool_call", rig.ctx, item);
+      const result = await rig.definitions.get(item.toolName)!.execute(item.toolCallId, item.input, undefined, undefined, rig.ctx);
+      return JSON.parse((result.content.find(part => part.type === "text") as { text: string }).text).version;
+    };
+    release();
+    expect(await firstApproval).toBeUndefined();
+    expect(await invoke(first)).toBe("first");
+    expect(await secondApproval).toBeUndefined();
+    expect(await invoke(second)).toBe("second");
+    expect(await thirdApproval).toBeUndefined();
+    expect(await invoke(third)).toBe("third");
+  }, 20_000);
+
   it.each(["none", "allowlist"] as const)("connects HTTP MCP when built-in network is %s", async networkMode => {
     const rig = setup("auto-review");
     mkdirSync(dirname(rig.paths.globalConfigFile), { recursive: true });
@@ -1827,7 +2305,7 @@ describe("production controlled execution boundary", () => {
       executeSpy.mockRestore();
     }
   });
-  it("invalidates a pending approval when only the project execution network changes", async () => {
+  it("keeps a pending approval when the project execution network changes", async () => {
     const rig = setup();
     mkdirSync(dirname(rig.paths.globalConfigFile), { recursive: true });
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "all" } } }));
@@ -1844,9 +2322,9 @@ describe("production controlled execution boundary", () => {
       rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
       return undefined;
     });
-    expect(result).toMatchObject({ block: true, reason: "Host check failed." });
+    expect(result).toBeUndefined();
   });
-  it("waits for the original close across consecutive configuration invalidations", async () => {
+  it("allows a new configuration while an old execution resource is closing", async () => {
     const rig = setup();
     const event = { type: "tool_call" as const, toolName: "read", toolCallId: "before-retirement", input: { path: "a.txt" } };
     expect(await rig.execution.guard(event, rig.ctx, async () => undefined)).toBeUndefined();
@@ -1857,10 +2335,11 @@ describe("production controlled execution boundary", () => {
     controller.dispose = async () => { await closing; await dispose(); };
     rig.execution.configurationChanged("controlled-session");
     rig.execution.configurationChanged("controlled-session");
+    await rig.emit("tool_execution_end", rig.ctx, { type: "tool_execution_end", toolCallId: event.toolCallId, toolName: "read" });
     const next = rig.execution.guard({ ...event, toolCallId: "after-retirement" }, rig.ctx, async () => undefined);
     try {
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(rig.controllers).toHaveLength(1);
+      expect(rig.controllers).toHaveLength(2);
     } finally { release(); }
     expect(await next).toBeUndefined();
     expect(rig.controllers).toHaveLength(2);
@@ -1957,6 +2436,36 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
       ? { ...base, state, started: true, exitCode: 0 }
       : { ...base, state, started: true, code: "execution-failed", reason: "worker reported failure", impact: "none" };
   }
+
+  it("keeps the original sandbox tool configuration for an approved call across reload", async () => {
+    const rig = setup();
+    writeFileSync(join(rig.layout.workspace, "counter-tool.mjs"), COUNTER_TOOL, "utf8");
+    configureSandboxRules(rig, [sandboxTool("counter_tool", "./counter-tool.mjs", { config: { version: "old" } })]);
+    await rig.emit("session_start", rig.ctx, { type: "session_start", reason: "startup" });
+    let release!: () => void;
+    let waiting = false;
+    const old = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "old-sandbox-tool", input: {} };
+    const approval = rig.execution.guard(old, rig.ctx, async () => {
+      waiting = true;
+      await new Promise<void>(resolve => { release = resolve; });
+      return undefined;
+    });
+    await waitFor(() => waiting);
+    const oldController = rig.controllers.at(-1)!;
+    const dispose = vi.spyOn(oldController, "dispose");
+    configureSandboxRules(rig, [sandboxTool("counter_tool", "./counter-tool.mjs", { config: { version: "new" } })]);
+    rig.execution.configurationChanged("controlled-session");
+    const next = { ...old, toolCallId: "new-sandbox-tool" };
+    expect(await rig.execution.guard(next, rig.ctx, async () => undefined)).toBeUndefined();
+    const newResult = await rig.definitions.get("counter_tool")!.execute(next.toolCallId, {}, undefined, undefined, rig.ctx);
+    expect(textOf(newResult)).toContain('config={"version":"new"}');
+    expect(dispose).not.toHaveBeenCalled();
+    release();
+    expect(await approval).toBeUndefined();
+    const oldResult = await rig.definitions.get("counter_tool")!.execute(old.toolCallId, {}, undefined, undefined, rig.ctx);
+    expect(textOf(oldResult)).toContain('config={"version":"old"}');
+    await waitFor(() => dispose.mock.calls.length === 1);
+  });
 
   it("shares update framing and result envelope decoding between both tool adapters", async () => {
     const rig = setup();

@@ -1,6 +1,4 @@
 import { closeSync, constants, createWriteStream, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -11,7 +9,6 @@ interface ResumeState {
   readonly schemaVersion: 1;
   readonly url: string;
   readonly archiveSizeBytes: number;
-  readonly archiveSha256: string;
   readonly etag?: string;
   readonly lastModified?: string;
 }
@@ -53,7 +50,7 @@ function loadResumeState(entry: RuntimeResourceEntry, partPath: string, statePat
     const state = JSON.parse(readFileSync(statePath, "utf8")) as ResumeState;
     const size = statSync(partPath).size;
     if (state.schemaVersion !== 1 || state.url !== entry.url || state.archiveSizeBytes !== entry.archiveSizeBytes ||
-        state.archiveSha256 !== entry.archiveSha256 || size < 1 || size > entry.archiveSizeBytes) throw new Error();
+        size < 1 || size > entry.archiveSizeBytes) throw new Error();
     if (size < entry.archiveSizeBytes && !state.etag && !state.lastModified) throw new Error();
     return state;
   } catch {
@@ -112,12 +109,6 @@ function contentRange(response: Response): { readonly start: number; readonly en
   return { start: Number(match[1]), end: Number(match[2]), total: Number(match[3]) };
 }
 
-async function sha256File(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-  return hash.digest("hex");
-}
-
 async function writeResponse(
   response: Response,
   partPath: string,
@@ -169,11 +160,7 @@ export async function downloadRuntimeArchive(input: {
   const statePath = join(input.stagingDirectory, "runtime-download.json");
   const state = loadResumeState(entry, partPath, statePath);
   let offset = state === undefined ? 0 : statSync(partPath).size;
-  if (offset === entry.archiveSizeBytes && await sha256File(partPath) === entry.archiveSha256) return partPath;
-  if (offset === entry.archiveSizeBytes) {
-    clearPartial(partPath, statePath);
-    offset = 0;
-  }
+  if (offset === entry.archiveSizeBytes) return partPath;
 
   const headers = new Headers();
   if (offset > 0 && state !== undefined) {
@@ -231,7 +218,6 @@ export async function downloadRuntimeArchive(input: {
     schemaVersion: 1,
     url: entry.url,
     archiveSizeBytes: entry.archiveSizeBytes,
-    archiveSha256: entry.archiveSha256,
     ...(response.headers.get("etag") ? { etag: response.headers.get("etag")! } : {}),
     ...(response.headers.get("last-modified") ? { lastModified: response.headers.get("last-modified")! } : {}),
   };
@@ -258,11 +244,6 @@ export async function downloadRuntimeArchive(input: {
   if (received > total) {
     clearPartial(partPath, statePath);
     throw new Error("runtime download exceeded the trusted archive size");
-  }
-  const digest = await sha256File(partPath);
-  if (digest !== entry.archiveSha256) {
-    clearPartial(partPath, statePath);
-    throw new Error("runtime archive SHA-256 does not match the trusted resource entry");
   }
   return partPath;
 }

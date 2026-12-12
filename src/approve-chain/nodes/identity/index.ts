@@ -12,15 +12,13 @@ import { isReasonCode } from "#approve-chain/contracts/decision-reasons";
 import type { ChainNode, StepContext } from "#approve-chain/step/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { BUILTIN_IDENTITY_NODE } from "#approve-chain/nodes/ids";
-import { jsonDigest } from "../../../json";
 
 /**
  * Identity and integrity node.
  *
  * Identity is established from facts the runtime already froze, not from a second
- * mutable registry: the capture's step metadata and call digests, the current
- * state's re-computed digest, and each call's argument digest, decision history
- * and analysis units. If the step cannot be tied to the capture, or a call
+ * mutable registry: the capture's step metadata and each call's decision
+ * history and analysis units. If the step cannot be tied to the capture, or a call
  * cannot be tied to its original frozen call, the affected original call is
  * denied as a whole. A unit-level inconsistency also denies its whole call: a
  * unit is analysis metadata, never an independently executable action.
@@ -51,52 +49,7 @@ function validReason(value: unknown, required: boolean): value is string | Reaso
     (!hasDetail || (typeof reason.detail === "string" && reason.detail.length <= MAX_REASON_LENGTH));
 }
 
-function safeDigest(value: unknown): string | undefined {
-  try {
-    return jsonDigest(value);
-  } catch {
-    return undefined;
-  }
-}
-
 const DECISION_STATES: ReadonlySet<string> = new Set(["unknown", "allow", "ask", "escalate", "deny"]);
-
-function captureFacts(capture: StepCapture): Record<string, unknown> {
-  return {
-    stepKey: capture.stepKey,
-    sessionId: capture.sessionId,
-    sourceEntryId: capture.sourceEntryId,
-    manifestRevision: capture.manifestRevision,
-    complete: true,
-    directCalls: capture.directCalls,
-  };
-}
-
-function captureCallFacts(call: CapturedDirectCall): Record<string, unknown> {
-  return {
-    toolCallId: call.toolCallId,
-    toolName: call.toolName,
-    arguments: call.arguments,
-    argumentsDigest: call.argumentsDigest,
-    ...(call.hostExecutionRequest === undefined
-      ? {}
-      : { hostExecutionRequest: call.hostExecutionRequest }),
-    ...(call.parentToolCallId === undefined
-      ? {}
-      : { parentToolCallId: call.parentToolCallId }),
-  };
-}
-
-function stateFacts(state: StepState): Record<string, unknown> {
-  return {
-    stepKey: state.stepKey,
-    sessionId: state.sessionId,
-    sourceEntryId: state.sourceEntryId,
-    captureDigest: state.captureDigest,
-    revision: state.revision,
-    calls: state.calls,
-  };
-}
 
 /** A unit is analysis metadata: an id and the description the analysis wrote. */
 function verifyUnit(unit: UnitState): readonly string[] {
@@ -183,10 +136,6 @@ function verifyCall(
   if (call.toolCallId !== captureCall.toolCallId) issues.push("call-id");
   if (call.toolName !== captureCall.toolName) issues.push("call-tool");
   if (call.parentToolCallId !== captureCall.parentToolCallId) issues.push("call-parent");
-  if (call.argumentsDigest !== captureCall.argumentsDigest) issues.push("call-arguments-digest");
-  if (safeDigest(call.arguments) !== call.argumentsDigest) issues.push("call-arguments-frozen");
-  if (call.digest !== captureCall.digest) issues.push("call-digest");
-  if (safeDigest(captureCallFacts(call)) !== call.digest) issues.push("call-digest-frozen");
   if ((call.hostExecutionRequest === undefined) !== (captureCall.hostExecutionRequest === undefined)) {
     issues.push("call-host-execution");
   }
@@ -220,28 +169,15 @@ function analyzeIdentity(capture: StepCapture, state: StepState): IdentityAnalys
   const stepIssues: string[] = [];
   const callIssues = new Map<string, readonly string[]>();
 
-  if (safeDigest(captureFacts(capture)) !== capture.digest) {
-    stepIssues.push("capture-digest");
-  }
-  for (const directCall of capture.directCalls) {
-    if (safeDigest(captureCallFacts(directCall)) !== directCall.digest) {
-      stepIssues.push(`capture-call:${directCall.toolCallId}`);
-    }
-  }
-
   if (
     state.stepKey !== capture.stepKey ||
     state.sessionId !== capture.sessionId ||
-    state.sourceEntryId !== capture.sourceEntryId ||
-    state.captureDigest !== capture.digest
+    state.sourceEntryId !== capture.sourceEntryId
   ) {
     stepIssues.push("metadata");
   }
   if (!Number.isSafeInteger(state.revision) || state.revision < 1) {
     stepIssues.push("revision");
-  }
-  if (safeDigest(stateFacts(state)) !== state.digest) {
-    stepIssues.push("state-digest");
   }
 
   const capturedById = new Map(

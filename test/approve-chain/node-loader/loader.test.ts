@@ -24,7 +24,6 @@ function effectiveNode(overrides: Partial<EffectiveNode> = {}): EffectiveNode {
 const nodeConfig: EffectiveNodeConfiguration = {
   nodes: [],
   warnings: [],
-  digest: "config-digest",
 };
 
 describe("loadApprovalNodes", () => {
@@ -33,7 +32,7 @@ describe("loadApprovalNodes", () => {
     t.onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
     const modulePath = join(directory, "node.mjs");
     const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../../src/sdk/index.ts", import.meta.url))).href;
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     writeFileSync(modulePath, "export default {};\n");
     await expect(loadApprovalNodes(input)).rejects.toThrow("user/check");
@@ -48,7 +47,7 @@ describe("loadApprovalNodes", () => {
     const modulePath = join(directory, "node.ts");
     const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../../src/sdk/index.ts", import.meta.url))).href;
     writeFileSync(modulePath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; export default class extends ApprovalNode { evaluate(): { decisions: [] } { return { decisions: [] }; } }\n`);
-    const loaded = await loadApprovalNodes({ effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const loaded = await loadApprovalNodes({ effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false });
     expect(loaded.nodes[0]?.node.id).toBe("user/check");
   });
@@ -76,7 +75,7 @@ describe("loadApprovalNodes", () => {
     ].join("\n"));
     const writeDependency = (value: string) => writeFileSync(dependencyPath,
       `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(tracePath)}, ${JSON.stringify(`${value}\n`)}); await Promise.resolve(); export const value = ${JSON.stringify(value)};\n`);
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     writeDependency("first");
     const first = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { value: string; readDependency(): Promise<string> };
@@ -98,7 +97,7 @@ describe("loadApprovalNodes", () => {
     const sharedPath = join(directory, "shared.cjs");
     const sdkPath = fileURLToPath(new URL("../../../src/sdk/index.ts", import.meta.url));
     const jitiPath = createRequire(import.meta.url).resolve("jiti");
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "commonjs" }));
     writeFileSync(modulePath, `export { default } from './dependency.${extension}';\n`);
@@ -128,7 +127,7 @@ describe("loadApprovalNodes", () => {
         catch (error) { await pending.catch(() => {}); throw error; } }
     }`);
     writeFileSync(dependencyPath, `require('node:fs').appendFileSync(${JSON.stringify(tracePath)}, 'loaded\\n'); module.exports = { value: 7 };`);
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     const node = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { read(): Promise<{ same: boolean; value: number }> };
     const value = await node.read();
@@ -146,7 +145,7 @@ describe("loadApprovalNodes", () => {
     const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../../src/sdk/index.ts", import.meta.url))).href;
     writeFileSync(modulePath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { value } from './dependency.mjs';
       export default class extends ApprovalNode { constructor(context) { super(context); this.value = value; } evaluate() { return { decisions: [] }; } }`);
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     writeFileSync(dependencyPath, "export const value = 'first';");
     const first = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { value: string };
@@ -165,7 +164,7 @@ describe("loadApprovalNodes", () => {
       export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } values() { return [a.read(), b.read()]; } }`);
     writeFileSync(join(directory, "a.mjs"), "import * as b from './b.mjs'; export const name = 'a'; export function read() { return name + b.name; }");
     writeFileSync(join(directory, "b.mjs"), "import * as a from './a.mjs'; export const name = 'b'; export function read() { return name + a.name; }");
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -192,7 +191,7 @@ describe("loadApprovalNodes", () => {
       "import { value as shared } from './shared.mjs'; export const value = shared;");
     writeFileSync(join(directory, "shared.mjs"), `import { appendFileSync } from 'node:fs';
       appendFileSync(${JSON.stringify(tracePath)}, 'loaded\\n'); await new Promise(resolve => setTimeout(resolve, 20)); export const value = 'ready';`);
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     const node = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { values(): string[] };
     expect(node.values()).toEqual(["ready", "ready"]);
@@ -208,7 +207,7 @@ describe("loadApprovalNodes", () => {
       const b = await pending; export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } value() { return b.seen; } }`);
     writeFileSync(join(directory, "a.mjs"), "export const pending = import('./b.mjs'); await new Promise(resolve => setTimeout(resolve, 20)); export const value = 'ready';");
     writeFileSync(join(directory, "b.mjs"), "import { value } from './a.mjs'; export const seen = value;");
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     const node = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { value(): string };
     expect(node.value()).toBe("ready");
@@ -225,7 +224,7 @@ describe("loadApprovalNodes", () => {
     for (const name of ["a", "b"]) writeFileSync(join(directory, `${name}.mjs`),
       "import { value as shared } from './shared.ts'; export const value = shared;");
     writeFileSync(join(directory, "shared.ts"), "await new Promise(resolve => setTimeout(resolve, 20)); export const value: string = 'ready';");
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     const node = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { values(): string[] };
     expect(node.values()).toEqual(["ready", "ready"]);
@@ -241,7 +240,7 @@ describe("loadApprovalNodes", () => {
       export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } read() { return impl.read(); } }`);
     writeFileSync(join(directory, "impl.cjs"), "exports.lookup = () => require('./dep.js'); exports.read = async () => (await import('./dep.js')).same;");
     writeFileSync(join(directory, "dep.js"), "const impl = require('./impl.cjs'); exports.same = impl.lookup() === exports;");
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     const node = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { read(): Promise<boolean> };
     expect(await node.read()).toBe(true);
@@ -255,7 +254,7 @@ describe("loadApprovalNodes", () => {
     const sdkUrl = pathToFileURL(fileURLToPath(new URL("../../../src/sdk/index.ts", import.meta.url))).href;
     writeFileSync(modulePath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)};
       export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } async read() { return (await import('./policy.json')).value; } }`);
-    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig, configDigest: "digest",
+    const input = { effectiveNodes: [effectiveNode({ path: modulePath })], nodeConfig,
       globalConfigDir: directory, projectConfigDir: directory, projectTrusted: false };
     writeFileSync(policyPath, '\uFEFF{"value":"first"}');
     const first = (await loadApprovalNodes(input)).nodes[0]!.node as ApprovalNode & { read(): Promise<string> };
@@ -280,7 +279,7 @@ describe("loadApprovalNodes", () => {
       getToolPermission: () => "deny",
     };
     const loaded = await loadApprovalNodes({
-      effectiveNodes: [effectiveNode()], nodeConfig, configDigest: "config-digest",
+      effectiveNodes: [effectiveNode()], nodeConfig,
       globalConfigDir: tmpdir(), projectConfigDir: tmpdir(), projectTrusted: false,
       permissions, importModule: async () => ({ default: ExampleNode }),
     });
@@ -299,7 +298,7 @@ describe("loadApprovalNodes", () => {
       dispose() { disposed = true; }
     }
     await expect(loadApprovalNodes({
-      effectiveNodes: [effectiveNode()], nodeConfig, configDigest: "digest",
+      effectiveNodes: [effectiveNode()], nodeConfig,
       globalConfigDir: tmpdir(), projectConfigDir: tmpdir(), projectTrusted: false,
       importModule: async () => ({ default: InvalidNode }),
     })).rejects.toThrow(/user\/check.*check\.js/);
@@ -314,7 +313,7 @@ describe("loadApprovalNodes", () => {
     }
     Object.defineProperty(OtherSdkNode.prototype, Symbol.for("@sirzero/pi-sandbox/approval-node/v1"), { value: 1 });
     const loaded = await loadApprovalNodes({
-      effectiveNodes: [effectiveNode()], nodeConfig, configDigest: "config-digest",
+      effectiveNodes: [effectiveNode()], nodeConfig,
       globalConfigDir: tmpdir(), projectConfigDir: tmpdir(), projectTrusted: false,
       importModule: async () => ({ default: OtherSdkNode }),
     });
@@ -329,7 +328,7 @@ describe("loadApprovalNodes", () => {
     }
     await expect(loadApprovalNodes({
       effectiveNodes: [effectiveNode(), effectiveNode({ id: "user/bad", path: "nodes/bad.js" })],
-      nodeConfig, configDigest: "config-digest", globalConfigDir: tmpdir(), projectConfigDir: tmpdir(), projectTrusted: false,
+      nodeConfig, globalConfigDir: tmpdir(), projectConfigDir: tmpdir(), projectTrusted: false,
       importModule: async (url) => fileURLToPath(url).endsWith("bad.js")
         ? { apiVersion: "1", createNode: () => ({}) }
         : { default: ValidNode },
@@ -343,7 +342,7 @@ describe("loadApprovalNodes", () => {
       evaluate() { return { decisions: [] }; }
     }
     await expect(loadApprovalNodes({
-      effectiveNodes: [effectiveNode()], nodeConfig, configDigest: "config-digest",
+      effectiveNodes: [effectiveNode()], nodeConfig,
       globalConfigDir: tmpdir(), projectConfigDir: tmpdir(), projectTrusted: false,
       importModule: async () => ({ default: BrokenNode }),
     })).rejects.toThrow(/user\/check.*constructor failed.*check\.js/);
@@ -357,7 +356,7 @@ describe("loadApprovalNodes", () => {
       dispose() { disposed = true; }
     }
     await expect(loadApprovalNodes({
-      effectiveNodes: [effectiveNode()], nodeConfig, configDigest: "config-digest",
+      effectiveNodes: [effectiveNode()], nodeConfig,
       globalConfigDir: tmpdir(), projectConfigDir: tmpdir(), projectTrusted: false,
       importModule: async () => ({ default: WrongIdentity }),
     })).rejects.toThrow(/user\/check.*other.*check\.js/);
@@ -379,7 +378,6 @@ describe("loadApprovalNodes", () => {
         effectiveNode({ id: "user/check", priority: -2 }),
       ],
       nodeConfig,
-      configDigest: "config-digest",
       globalConfigDir,
       projectConfigDir,
       projectTrusted: false,

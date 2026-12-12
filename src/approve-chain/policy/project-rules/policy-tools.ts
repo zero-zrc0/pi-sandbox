@@ -50,7 +50,7 @@ export interface ProjectRulePolicyRuleSummary {
     readonly judge?: string;
     readonly actor: string;
   };
-  readonly tool: { readonly name: string; readonly origin: string; readonly definitionRevision: string };
+  readonly tool: { readonly name: string; readonly origin: string; readonly definitionRevision?: string };
   readonly cwd: string;
   readonly requiredScopes: readonly RuleScope[];
   readonly suspension?: ProjectRulesSuspension;

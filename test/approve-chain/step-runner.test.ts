@@ -71,15 +71,13 @@ function makeCall(toolCallId: string): Record<string, unknown> {
     toolCallId,
     toolName: "bash",
     arguments: { command: `run ${toolCallId}` },
-    argumentsDigest: "a".repeat(64),
-    digest: `call-digest-${toolCallId}`,
+
   };
 }
 
 interface CaptureInput {
   stepKey?: string;
   sessionId?: string;
-  digest?: string;
   toolCallIds?: readonly string[];
 }
 
@@ -91,7 +89,6 @@ function makeCapture(input: CaptureInput = {}): StepCapture {
     manifestRevision: 4,
     complete: true,
     directCalls: (input.toolCallIds ?? ["call-1"]).map(makeCall),
-    digest: input.digest ?? "capture-digest-1",
   } as unknown as StepCapture;
 }
 
@@ -99,7 +96,7 @@ function makeUnits(toolCallIds: readonly string[]): readonly UnitPreparation[] {
   return toolCallIds.map((toolCallId) => ({
     toolCallId,
     unitId: `${toolCallId}:unit-1`,
-    actionDigest: `call-digest-${toolCallId}`,
+
     reason: "structure:analysis:whole-command",
   })) as unknown as readonly UnitPreparation[];
 }
@@ -148,15 +145,14 @@ function makeState(toolCallIds: readonly string[]): StepState {
     stepKey: "step-1",
     sessionId: "session-1",
     sourceEntryId: "entry-1",
-    captureDigest: "capture-digest-1",
+
     revision: 1,
     calls: toolCallIds.map((toolCallId) => ({
       toolCallId,
       toolName: "bash",
       arguments: {},
-      argumentsDigest: "a".repeat(64),
-      digest: `call-digest-${toolCallId}`,
-      decision: "allow",
+
+        decision: "allow",
       source: "builtin/policy",
       history: [
         {
@@ -180,7 +176,6 @@ function makeState(toolCallIds: readonly string[]): StepState {
         },
       ],
     })),
-    digest: "state-digest-1",
   } as unknown as StepState;
 }
 
@@ -310,7 +305,6 @@ function makeRunner(
   const chain = options.chain ?? createChain();
   const audit: StepAuditEvent[] = [];
   const runner = createStepRunner({
-    currentGeneration: options.generation ?? (() => DEFAULT_GENERATION),
     runChain: chain.runChain,
     now: clock.now,
     learning: options.learning,
@@ -381,7 +375,6 @@ describe("createStepRunner: limits and first chain run", () => {
     });
 
     expect(handle.stepKey).toBe("step-1");
-    expect(handle.captureDigest).toBe("capture-digest-1");
     expect(handle.generation).toBe(DEFAULT_GENERATION);
     expect(chain.runs).toHaveLength(1);
 
@@ -452,7 +445,7 @@ describe("createStepRunner: begin validation and generation fence", () => {
     const cases: readonly Partial<StepBeginInput>[] = [
       { capture: { ...base, directCalls: [] } as unknown as StepCapture },
       { capture: { ...base, complete: false } as unknown as StepCapture },
-      { capture: { ...base, digest: "" } as unknown as StepCapture },
+      { capture: { ...base, sourceEntryId: "" } as unknown as StepCapture },
       {
         capture: {
           ...base,
@@ -487,32 +480,26 @@ describe("createStepRunner: begin validation and generation fence", () => {
     expect(chain.runs).toHaveLength(0);
   });
 
-  it("rejects a step whose generation is not the current publication generation", () => {
-    const { runner, chain } = makeRunner({ generation: () => 4 });
-    expect(beginFailure(runner, { generation: 3 })).toBe("generation-stale");
-    expect(chain.runs).toHaveLength(0);
-
-    const { runner: unavailable, chain: unavailableChain } = makeRunner({
-      generation: () => undefined,
-    });
-    expect(beginFailure(unavailable, { generation: 3 })).toBe("generation-stale");
-    expect(unavailableChain.runs).toHaveLength(0);
-    expect(unavailable.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
+  it("accepts a step pinned to an earlier publication", () => {
+    const { runner, chain } = makeRunner();
+    const handle = beginOk(runner, { generation: 3 });
+    expect(handle.generation).toBe(3);
+    expect(chain.runs[0]?.input.generation).toBe(3);
   });
 });
 
 // ---------------------------------------------------------------------------
-// Slice 3: same-step handle reuse and digest mismatch
+// Slice 3: same-step handle reuse and batch identity
 // ---------------------------------------------------------------------------
 
-describe("createStepRunner: same-step handle reuse and digest mismatch", () => {
+describe("createStepRunner: same-step handle reuse and batch identity", () => {
   it("does not reuse an in-flight step from a different directory", () => {
     const { runner } = makeRunner();
     beginOk(runner);
     expect(beginFailure(runner, { cwd: "/elsewhere" })).toBe("capture-mismatch");
   });
 
-  it("returns the existing handle for the same stepKey and captureDigest without rerunning the chain", () => {
+  it("returns the existing handle for the same stepKey and session without rerunning the chain", () => {
     const { runner, chain } = makeRunner();
     const first = beginOk(runner);
 
@@ -524,11 +511,11 @@ describe("createStepRunner: same-step handle reuse and digest mismatch", () => {
     expect(runner.state()).toEqual({ activeSteps: 1, pendingCalls: 1 });
   });
 
-  it("rejects a same-step begin whose captureDigest differs", () => {
+  it("rejects a same-step begin from a different session", () => {
     const { runner, chain } = makeRunner();
     beginOk(runner);
 
-    expect(beginFailure(runner, { capture: makeCapture({ digest: "capture-digest-2" }) })).toBe(
+    expect(beginFailure(runner, { capture: makeCapture({ sessionId: "another-session" }) })).toBe(
       "capture-mismatch",
     );
     expect(chain.runs).toHaveLength(1);
@@ -545,13 +532,13 @@ describe("createStepRunner: capacity", () => {
     const { runner, chain } = makeRunner();
     for (let index = 0; index < 64; index += 1) {
       beginOk(runner, {
-        capture: makeCapture({ stepKey: `step-${index}`, digest: `digest-${index}`, toolCallIds: [`call-${index}`] }),
+        capture: makeCapture({ stepKey: `step-${index}`, toolCallIds: [`call-${index}`] }),
         units: makeUnits([`call-${index}`]),
       });
     }
     expect(
       beginFailure(runner, {
-        capture: makeCapture({ stepKey: "step-extra", digest: "digest-extra" }),
+        capture: makeCapture({ stepKey: "step-extra" }),
       }),
     ).toBe("capacity");
     expect(chain.runs).toHaveLength(64);
@@ -561,7 +548,7 @@ describe("createStepRunner: capacity", () => {
     expect(runner.state()).toEqual({ activeSteps: 63, pendingCalls: 63 });
 
     beginOk(runner, {
-      capture: makeCapture({ stepKey: "step-extra", digest: "digest-extra" }),
+      capture: makeCapture({ stepKey: "step-extra" }),
       units: makeUnits(["call-1"]),
     });
     expect(chain.runs).toHaveLength(65);
@@ -576,7 +563,7 @@ describe("createStepRunner: capacity", () => {
     });
     expect(
       beginFailure(runner, {
-        capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-extra"] }),
+        capture: makeCapture({ stepKey: "step-2", toolCallIds: ["call-extra"] }),
         units: makeUnits(["call-extra"]),
       }),
     ).toBe("capacity");
@@ -585,7 +572,7 @@ describe("createStepRunner: capacity", () => {
     chain.runs[0]!.input.delivery?.deliver(makeFinalResult("call-0", "allow"), makeState(calls));
     expect(runner.state().pendingCalls).toBe(511);
     beginOk(runner, {
-      capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-extra"] }),
+      capture: makeCapture({ stepKey: "step-2", toolCallIds: ["call-extra"] }),
       units: makeUnits(["call-extra"]),
     });
     expect(chain.runs).toHaveLength(2);
@@ -866,7 +853,7 @@ describe("createStepRunner: settled results", () => {
     chain.runs[0].resolve(chainOk(makeState(calls), firstResults));
     await first.done;
     const second = beginOk(runner, {
-      capture: makeCapture({ stepKey: "step-2", digest: "digest-2", toolCallIds: ["last"] }),
+      capture: makeCapture({ stepKey: "step-2", toolCallIds: ["last"] }),
       units: makeUnits(["last"]),
     });
     const last = makeFinalResult("last", "deny", { stepKey: "step-2" });
@@ -941,7 +928,7 @@ describe("createStepRunner: audit envelope", () => {
     | { readonly kind: "call-change"; readonly changes: readonly ChainCallChange[] }
     | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] }): void {
     input.onAudit?.({ sessionId: input.capture.sessionId, generation: input.generation,
-      stepKey: input.capture.stepKey, captureDigest: input.capture.digest, ...event });
+      stepKey: input.capture.stepKey,  ...event });
   }
   const nodeEntry: ChainAuditEntry = {
     kind: "node",
@@ -998,7 +985,7 @@ describe("createStepRunner: audit envelope", () => {
         sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
-        captureDigest: "capture-digest-1",
+
         entry: { ...nodeEntry, reason: { code: "RULE_DENIED", detail: "rules:bash:deny command: …" } },
       },
       {
@@ -1006,7 +993,7 @@ describe("createStepRunner: audit envelope", () => {
         sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
-        captureDigest: "capture-digest-1",
+
         entry: startEntry,
       },
       {
@@ -1014,7 +1001,7 @@ describe("createStepRunner: audit envelope", () => {
         sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
-        captureDigest: "capture-digest-1",
+
         changes: [{ ...callChanges[0], reason: { code: "RULE_DENIED", detail: "rules:bash:deny …" } }],
       },
       {
@@ -1022,7 +1009,7 @@ describe("createStepRunner: audit envelope", () => {
         sessionId: "session-1",
         generation: DEFAULT_GENERATION,
         stepKey: "step-1",
-        captureDigest: "capture-digest-1",
+
         changes: [{ ...reviewChanges[0], reason: { code: "HUMAN_DENIED", detail: "deny …" } }],
       },
     ]);
@@ -1156,35 +1143,26 @@ describe("createStepRunner: onFinal observer", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Slice 10: generation fencing at publication
+// Slice 10: publication changes do not invalidate pinned batches
 // ---------------------------------------------------------------------------
 
-describe("createStepRunner: generation fencing at publication", () => {
-  it("refuses to install an allow when the publication generation moved on", async () => {
-    let generation: number | undefined = DEFAULT_GENERATION;
-    const { runner, chain } = makeRunner({ generation: () => generation });
+describe("createStepRunner: pinned publication", () => {
+  it("delivers a pinned batch even if the current publication changes", async () => {
+    const { runner, chain } = makeRunner();
     const onFinalSeen: FinalCallResult[] = [];
-    const handle = beginOk(runner, { onFinal: (result) => onFinalSeen.push(result) });
-    const join = handle.join("call-1");
-
-    generation = DEFAULT_GENERATION + 1;
-    chain.runs[0].resolve(chainOk(makeState(["call-1"]), [makeFinalResult("call-1", "allow")]));
-
-    expect(await join).toEqual({ decision: "blocked", reason: "generation-stale" });
-    expect(onFinalSeen).toHaveLength(0);
-    expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
-  });
-
-  it("treats an unavailable current generation as stale at publication", async () => {
-    let generation: number | undefined = DEFAULT_GENERATION;
-    const { runner, chain } = makeRunner({ generation: () => generation });
-    const handle = beginOk(runner);
-    const join = handle.join("call-1");
-
-    generation = undefined;
-    chain.runs[0].resolve(chainOk(makeState(["call-1"]), [makeFinalResult("call-1", "allow")]));
-
-    expect(await join).toEqual({ decision: "blocked", reason: "generation-stale" });
+    const old = beginOk(runner, { onFinal: result => onFinalSeen.push(result) });
+    const next = beginOk(runner, {
+      capture: makeCapture({ stepKey: "step-2", toolCallIds: ["call-2"] }),
+      units: makeUnits(["call-2"]), generation: DEFAULT_GENERATION + 1,
+    });
+    const oldResult = makeFinalResult("call-1", "allow");
+    chain.runs[0].resolve(chainOk(makeState(["call-1"]), [oldResult]));
+    expect(await old.join("call-1")).toEqual({ decision: "allow", result: oldResult });
+    expect(onFinalSeen).toEqual([oldResult]);
+    expect(chain.runs[0].input.generation).toBe(DEFAULT_GENERATION);
+    expect(chain.runs[1].input.generation).toBe(DEFAULT_GENERATION + 1);
+    next.done.catch(() => undefined);
+    runner.dispose();
   });
 });
 
@@ -1201,7 +1179,7 @@ describe("createStepRunner: invalidate and dispose", () => {
     await first.done;
 
     const second = beginOk(runner, {
-      capture: makeCapture({ stepKey: "step-2", digest: "capture-digest-2", toolCallIds: ["call-2"] }),
+      capture: makeCapture({ stepKey: "step-2", toolCallIds: ["call-2"] }),
       units: makeUnits(["call-2"]),
     });
     const secondJoin = second.join("call-2");
@@ -1251,7 +1229,7 @@ describe("createStepRunner: duplicate step", () => {
     chain.runs[0].resolve(chainOk(makeState(["call-1"]), [makeFinalResult("call-1", "allow")]));
     await first.done;
 
-    beginOk(runner, { capture: makeCapture({ digest: "capture-digest-2" }) });
+    beginOk(runner, { capture: makeCapture() });
     expect(chain.runs).toHaveLength(2);
     expect(await first.join("call-1")).toMatchObject({ decision: "allow" });
   });
@@ -1262,7 +1240,7 @@ describe("createStepRunner: duplicate step", () => {
 // ---------------------------------------------------------------------------
 
 describe("createStepRunner: deferred learning", () => {
-  it("finalizes the allowed calls after the join was delivered", async () => {
+  it("finalizes allowed and denied calls after the join was delivered", async () => {
     const order: string[] = [];
     const finalized: LearningFinalizeInput[] = [];
     const dropped: string[] = [];
@@ -1296,7 +1274,7 @@ describe("createStepRunner: deferred learning", () => {
     await flushAsync();
 
     expect(order).toEqual(["join", "finalize"]);
-    expect(dropped).toEqual(["call-2"]);
+    expect(dropped).toEqual([]);
     expect(finalized).toHaveLength(1);
     expect(finalized[0]).toEqual({
       stepKey: "step-1",
@@ -1307,10 +1285,16 @@ describe("createStepRunner: deferred learning", () => {
           toolCallId: "call-1",
           toolName: "bash",
           arguments: {},
-          argumentsDigest: "a".repeat(64),
-          digest: "call-digest-call-1",
+
           units: state.calls[0].units,
           decision: "allow",
+        },
+        {
+          toolCallId: "call-2",
+          toolName: "bash",
+          arguments: {},
+          units: state.calls[1].units,
+          decision: "deny",
         },
       ],
       mode: "auto-review",

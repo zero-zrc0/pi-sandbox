@@ -1,9 +1,8 @@
 /**
  * C2: the sandbox default run handler of one call.
  *
- * `sandbox-default-run` (priority 60) binds the call to a sandbox receipt whose
- * claims are checked against the frozen call digest. When strict approval is off
- * and the host reports a working backend, that receipt may resolve a clean
+ * `sandbox-default-run` (priority 60) uses the host's sandbox capabilities.
+ * When strict approval is off and the host reports a working backend, it may resolve a clean
  * unknown. Existing asks, escalations and denies remain unchanged.
  */
 import type { CallState } from "#approve-chain/contracts";
@@ -11,7 +10,7 @@ import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/fact
 import type { Handler } from "#approve-chain/nodes/policy/evaluation/run";
 import type { StepContext } from "#approve-chain/step/run-step-chain";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
-import { chainCallDigest, createSandboxReceipt } from "#approve-chain/nodes/policy/evaluation/receipt";
+import { createSandboxReceipt } from "#approve-chain/nodes/policy/evaluation/receipt";
 import { createSandboxDefaultRunHandler } from "#approve-chain/nodes/policy/evaluation/handlers/sandbox-default-run";
 
 /** How long a C2 receipt stays valid; it is issued and checked in one decision. */
@@ -37,7 +36,7 @@ export async function sandboxDefaultRunHandler(
     }
   } else if (call.toolName === "powershell") {
     const view = context.powershellPrograms?.[call.toolCallId];
-    if (view === undefined || view.callDigest !== sourceCall.digest ||
+    if (view === undefined || view.toolCallId !== sourceCall.toolCallId ||
       view.commandText !== sourceCall.arguments.command || !view.result.ok ||
       view.result.summary.completeness !== "complete") return undefined;
   } else {
@@ -48,7 +47,6 @@ export async function sandboxDefaultRunHandler(
     sessionId: capability.sessionId,
     backend: capability.backend,
     planRevision: capability.planRevision,
-    callDigest: chainCallDigest(call),
     issuedAtMs,
     expiresAtMs: issuedAtMs + SANDBOX_RECEIPT_TTL_MS,
     workspaceRoot: capability.workspaceRoot,

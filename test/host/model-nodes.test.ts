@@ -31,9 +31,9 @@ import type {
   ReviewRevisions,
   ReviewView,
 } from "#approve-chain/context/types";
-import { reviewDigest } from "#approve-chain/context/types";
 import {
   assembleModelNodes,
+  captureModelRegistry,
   type ApproverConfig,
   type ModelAssemblyInput,
   type ModelNodeAssembly,
@@ -319,6 +319,17 @@ const JUDGE_MODEL = modelOf({
   maxTokens: 4_096,
 });
 const APPROVER_MODEL = modelOf();
+
+it("captures model and classifier records before a later registry change", () => {
+  const model = modelOf({ contextWindow: 8_000 });
+  const classifier = classifierModelOf({ contextWindow: 4_000 });
+  const captured = captureModelRegistry({ find: () => model, findClassifier: () => classifier },
+    { provider: model.provider, modelId: model.id }, { provider: classifier.provider, modelId: classifier.id });
+  model.contextWindow = 1_000;
+  classifier.contextWindow = 1_000;
+  expect(captured.find(model.provider, model.id)?.contextWindow).toBe(8_000);
+  expect(captured.findClassifier(classifier.provider, classifier.id)?.contextWindow).toBe(4_000);
+});
 const CURRENT_MODEL = modelOf({
   id: "current-model",
   provider: "current-provider",
@@ -546,7 +557,7 @@ describe("llm profile output budget", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Reviewer identity revisions digest the documented dimensions only (§5)
+// Reviewer identity revisions cover the documented dimensions only (§5)
 // ---------------------------------------------------------------------------
 
 const BASE_MODEL = modelOf();
@@ -564,108 +575,13 @@ function profileForModel(
   return profileOf(h);
 }
 
-function identityOf(profile: LlmReviewerProfile) {
-  return {
-    endpoint: profile.endpointRevision,
-    authSubject: profile.authSubjectRevision,
-    protocol: profile.protocolRevision,
-    projection: profile.projectionRevision,
-  };
-}
-
-describe("llm profile identity revisions", () => {
-  it("digests the documented dimension fields", () => {
-    const profile = profileForModel(BASE_MODEL);
-
-    expect(profile.endpointRevision).toBe(
-      reviewDigest({ api: BASE_MODEL.api, baseUrl: BASE_MODEL.baseUrl }),
-    );
-    expect(profile.authSubjectRevision).toBe(
-      reviewDigest({ provider: BASE_MODEL.provider, modelId: BASE_MODEL.id }),
-    );
-    expect(profile.protocolRevision).toBe(reviewDigest({ api: BASE_MODEL.api }));
-    expect(profile.projectionRevision).toBe(
-      reviewDigest({
-        contextWindow: BASE_MODEL.contextWindow,
-        maxTokens: BASE_MODEL.maxTokens,
-      }),
-    );
-    expect(new Set(Object.values(identityOf(profile))).size).toBe(4);
-  });
-
-  it("changes the endpoint revision for an API identity change", () => {
-    const base = identityOf(profileForModel(BASE_MODEL));
-
-    const moved = identityOf(
-      profileForModel({ ...BASE_MODEL, baseUrl: "https://moved.example.test" }),
-    );
-    expect(moved.endpoint).not.toBe(base.endpoint);
-    expect(moved.authSubject).toBe(base.authSubject);
-    expect(moved.protocol).toBe(base.protocol);
-    expect(moved.projection).toBe(base.projection);
-
-    const switched = identityOf(
-      profileForModel({ ...BASE_MODEL, api: "openai-completions" }),
-    );
-    expect(switched.endpoint).not.toBe(base.endpoint);
-    expect(switched.authSubject).toBe(base.authSubject);
-    expect(switched.protocol).not.toBe(base.protocol);
-    expect(switched.projection).toBe(base.projection);
-  });
-
-  it("changes the auth subject revision for a registry identity change", () => {
-    const base = identityOf(profileForModel(BASE_MODEL));
-
-    const provider = identityOf(
-      profileForModel({ ...BASE_MODEL, provider: "openai" }),
-    );
-    expect(provider.authSubject).not.toBe(base.authSubject);
-    expect(provider.endpoint).toBe(base.endpoint);
-    expect(provider.protocol).toBe(base.protocol);
-    expect(provider.projection).toBe(base.projection);
-
-    const model = identityOf(profileForModel({ ...BASE_MODEL, id: "other-model" }));
-    expect(model.authSubject).not.toBe(base.authSubject);
-    expect(model.endpoint).toBe(base.endpoint);
-    expect(model.protocol).toBe(base.protocol);
-    expect(model.projection).toBe(base.projection);
-  });
-
-  it("changes the projection revision for window or output-limit changes", () => {
-    const base = identityOf(profileForModel(BASE_MODEL));
-
-    const window = identityOf(
-      profileForModel({ ...BASE_MODEL, contextWindow: 100_000 }),
-    );
-    expect(window.projection).not.toBe(base.projection);
-    expect(window.endpoint).toBe(base.endpoint);
-    expect(window.authSubject).toBe(base.authSubject);
-    expect(window.protocol).toBe(base.protocol);
-
-    const limit = identityOf(profileForModel({ ...BASE_MODEL, maxTokens: 4_096 }));
-    expect(limit.projection).not.toBe(base.projection);
-    expect(limit.endpoint).toBe(base.endpoint);
-    expect(limit.authSubject).toBe(base.authSubject);
-    expect(limit.protocol).toBe(base.protocol);
-  });
-
-  it("ignores model fields that carry no reviewer identity", () => {
-    const base = identityOf(profileForModel(BASE_MODEL));
-    const renamed = identityOf(
-      profileForModel({ ...BASE_MODEL, name: "Renamed Model", reasoning: true }),
-    );
-
-    expect(renamed).toEqual(base);
-  });
-});
-
 // ---------------------------------------------------------------------------
 // Rubric, guidance and framing margin defaults (§5)
 // ---------------------------------------------------------------------------
 
 const GUIDANCE: readonly LlmGuidance[] = [
-  { path: "AGENTS.md", content: "Prefer small diffs.", trusted: true, digest: "digest-1" },
-  { path: "docs/review.md", content: "Ask before pushing.", trusted: false, digest: "digest-2" },
+  { path: "AGENTS.md", content: "Prefer small diffs.", trusted: true },
+  { path: "docs/review.md", content: "Ask before pushing.", trusted: false },
 ];
 
 describe("llm profile rubric and guidance", () => {

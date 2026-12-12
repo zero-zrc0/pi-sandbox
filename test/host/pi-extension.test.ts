@@ -58,11 +58,9 @@ import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
   ReviewerSessionMemory,
-  ReviewToolEvent,
   ReviewView,
   LearningFinalizeInput,
 } from "#approve-chain/context";
-import { reviewDigest } from "#approve-chain/context/types";
 import { createReviewerSessionMemory } from "#approve-chain/context/session-memory";
 
 // ---------------------------------------------------------------------------
@@ -122,7 +120,6 @@ function makeContext(
 
 interface FakeMemory {
   readonly memory: ReviewerSessionMemory;
-  readonly events: ReviewToolEvent[];
   readonly revisions: { owner: number; navigation: number; authorization: number };
   setManifest(manifest: ReviewView["manifest"]): void;
   bumpAuthorization(): void;
@@ -130,7 +127,6 @@ interface FakeMemory {
 
 function makeFakeMemory(): FakeMemory {
   const revisions = { owner: 1, navigation: 1, authorization: 1 };
-  const events: ReviewToolEvent[] = [];
   let captureSeq = 1;
   let manifest: ReviewView["manifest"];
   const view = (owner: string): ReviewView => ({
@@ -157,7 +153,6 @@ function makeFakeMemory(): FakeMemory {
       view: view(OWNER),
       historyVersion: 1,
       captureSeq,
-      pendingEvents: 0,
     }),
     capture: (owner: string) => ({ ok: true as const, view: view(owner), revisions: { ...revisions } }),
     isCurrent: (_owner: string, _view: ReviewView, captured: typeof revisions) =>
@@ -171,14 +166,10 @@ function makeFakeMemory(): FakeMemory {
     requestHistoryRebuild: () => {
       revisions.navigation += 1;
     },
-    recordToolEvent: (event: ReviewToolEvent) => {
-      events.push(event);
-    },
     dispose: () => undefined,
   } as unknown as ReviewerSessionMemory;
   return {
     memory,
-    events,
     revisions,
     setManifest: (value) => {
       manifest = value;
@@ -257,11 +248,9 @@ function makeCapture(input: StepCaptureInput): StepCapture {
       ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
       toolName: call.toolName as string,
       arguments: call.arguments as Readonly<Record<string, unknown>>,
-      argumentsDigest: call.argumentsDigest as string,
+
       ...(call.hostExecutionRequest === undefined ? {} : { hostExecutionRequest: call.hostExecutionRequest }),
-      digest: `call:${call.toolCallId as string}`,
     })),
-    digest: `digest:${input.stepKey}:${input.directCalls.length}`,
   } as unknown as StepCapture;
 }
 
@@ -271,7 +260,7 @@ function makeUnits(capture: StepCapture): UnitPreparation[] {
   return capture.directCalls.map((call) => ({
     toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}:whole`,
-    actionDigest: call.digest,
+
     reason: "review this call",
   }));
 }
@@ -331,7 +320,7 @@ function chainState(
     stepKey: capture.stepKey,
     sessionId: capture.sessionId,
     sourceEntryId: capture.sourceEntryId,
-    captureDigest: capture.digest,
+
     revision: 2,
     calls: capture.directCalls.map((call) => {
       const decision = decisions.find((entry) => entry.toolCallId === call.toolCallId)?.decision ?? "ask";
@@ -339,8 +328,7 @@ function chainState(
         toolCallId: call.toolCallId,
         toolName: call.toolName,
         arguments: call.arguments,
-        argumentsDigest: call.argumentsDigest,
-        digest: call.digest,
+
         decision,
         source: decision === "ask" ? "structure-analysis" : "builtin/policy",
         reason: "worked-example call",
@@ -348,7 +336,6 @@ function chainState(
         units: [{ unitId: `${call.toolCallId}:whole`, reason: "worked-example unit" }],
       };
     }),
-    digest: "state-digest",
   };
 }
 
@@ -396,7 +383,7 @@ function manifestOf(calls: readonly { readonly toolCallId: string; readonly comm
       toolCallId: call.toolCallId,
       toolName: "bash",
       arguments: { command: call.command },
-      argumentsDigest: reviewDigest({ command: call.command }),
+
     })),
   };
 }
@@ -667,6 +654,55 @@ describe("host publication lifecycle (§5)", () => {
     expect(h.extension.state().sessions[0]?.publication).toBe("ready");
   });
 
+  it("lets an already captured batch finish when a node reload fails", async () => {
+    let fail = false;
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        if (fail) throw new ApprovalNodeLoadError({ code: "module-shape", id: "user/bad", path: "bad.js", message: "bad node" });
+        return makePublication(input.generation);
+      },
+    };
+    const h = await harness({ publications: port });
+    const old = h.toolCall("before-failed-reload");
+    await waitFor(() => h.chain.calls.length === 1, "old batch");
+    fail = true;
+    await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    expect(h.extension.state().sessions[0]?.publication).toBe("unavailable");
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "before-failed-reload", "allow", 1));
+    expect(await old).toBeUndefined();
+    expect(await h.toolCall("after-failed-reload")).toMatchObject({ block: true });
+  });
+
+  it("lets a sibling join its original preparation after a node reload fails", async () => {
+    let fail = false;
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        if (fail) throw new ApprovalNodeLoadError({ code: "module-shape", id: "user/bad", path: "bad.js", message: "bad node" });
+        return makePublication(input.generation);
+      },
+    };
+    const h = await harness({ publications: port, tools: [{ name: "bash" }] });
+    h.memory.setManifest(manifestOf([{ toolCallId: "old-a", command: "ls" }, { toolCallId: "old-b", command: "pwd" }]));
+    const analyze = h.analysis.analyze.bind(h.analysis);
+    let release!: () => void;
+    h.analysis.analyze = async (capture, input) => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return analyze(capture, input);
+    };
+    const first = h.toolCall("old-a", "bash", { command: "ls" });
+    await waitFor(() => release !== undefined, "old batch preparation");
+    fail = true;
+    await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    const sibling = h.toolCall("old-b", "bash", { command: "pwd" });
+    release();
+    await waitFor(() => h.chain.calls.length === 1, "old batch chain");
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "old-a", decision: "allow" }, { toolCallId: "old-b", decision: "allow" },
+    ], 1));
+    expect(await first).toBeUndefined();
+    expect(await sibling).toBeUndefined();
+  });
+
   it("publishes one generation on session_start and audits it", async () => {
     const h = await harness();
     expect(h.publications.inputs).toHaveLength(1);
@@ -691,6 +727,125 @@ describe("host publication lifecycle (§5)", () => {
     expect(chainInputs[0]?.mode).toBe("read-only");
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-session-mode", "allow", generation!));
     expect(await call).toBeUndefined();
+  });
+
+  it("publishes a new model for future batches without invalidating a running batch", async () => {
+    const configurationChanged = vi.fn();
+    const h = await harness({ sandbox: { guard: async (_event, _ctx, review) => review(), configurationChanged } });
+    const first = h.toolCall("before-model-select");
+    await waitFor(() => h.chain.calls.length === 1, "old model batch");
+    await h.fire("model_select", { type: "model_select", model: { provider: "new", id: "model" }, source: "set" });
+    expect(h.publications.inputs.map(input => input.generation)).toEqual([1, 2]);
+    expect(configurationChanged).not.toHaveBeenCalled();
+    const second = h.toolCall("after-model-select");
+    await waitFor(() => h.chain.calls.length === 2, "new model batch");
+    expect(h.chain.calls.map(input => input.generation)).toEqual([1, 2]);
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "before-model-select", "allow", 1));
+    expect(await first).toBeUndefined();
+    h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "after-model-select", "allow", 2));
+    expect(await second).toBeUndefined();
+  });
+
+  it("pins queued model selections and their waiting batches to each event", async () => {
+    let release!: () => void;
+    let releaseB!: () => void;
+    const models: Array<string | undefined> = [];
+    const disposed: number[] = [];
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        models.push(input.model?.id);
+        if (input.generation === 2) await new Promise<void>(resolve => { release = resolve; });
+        return { ...makePublication(input.generation), dispose: () => { disposed.push(input.generation); } };
+      },
+    };
+    const h = await harness({ publications: port, sandbox: {
+      guard: async (event, _ctx, review) => {
+        if (event.toolCallId === "during-model-B") await new Promise<void>(resolve => { releaseB = resolve; });
+        return review();
+      },
+    } });
+    const old = h.toolCall("before-queued-models");
+    await waitFor(() => h.chain.calls.length === 1, "old model batch");
+    const reload = h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    await waitFor(() => release !== undefined, "blocked publication");
+    const modelB = { provider: "provider", id: "B" };
+    const modelC = { provider: "provider", id: "C" };
+    Object.defineProperty(h.ctx, "model", { configurable: true, value: modelB });
+    const selectB = h.fire("model_select", { type: "model_select", model: modelB, source: "set" });
+    const callB = h.toolCall("during-model-B");
+    Object.defineProperty(h.ctx, "model", { configurable: true, value: modelC });
+    const selectC = h.fire("model_select", { type: "model_select", model: modelC, source: "set" });
+    const callC = h.toolCall("during-model-C");
+    release();
+    await Promise.all([reload, selectB, selectC]);
+    await waitFor(() => releaseB !== undefined, "delayed B review");
+    expect(disposed).not.toContain(3);
+    releaseB();
+    await waitFor(() => h.chain.calls.length === 3, "queued model batches");
+    expect(models).toEqual([undefined, undefined, "B", "C"]);
+    for (const [id, generation] of [["before-queued-models", 1], ["during-model-B", 3], ["during-model-C", 4]] as const) {
+      const chain = h.chain.calls.find(call => call.capture.directCalls.some(call => call.toolCallId === id))!;
+      expect(chain.generation).toBe(generation);
+    }
+    for (const chain of h.chain.calls) {
+      const id = chain.capture.directCalls[0]!.toolCallId;
+      h.chain.resolve(chainResult(chain.capture, id, "allow", chain.generation));
+    }
+    expect(await Promise.all([old, callB, callC])).toEqual([undefined, undefined, undefined]);
+  });
+
+  it.each(["model_select", "resources_discover"])("waits for %s publication before starting the next batch", async event => {
+    let release!: () => void;
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        if (input.generation === 2) await new Promise<void>(resolve => { release = resolve; });
+        return makePublication(input.generation);
+      },
+    };
+    const h = await harness({ publications: port });
+    const changing = h.fire(event, event === "model_select"
+      ? { type: event, model: { provider: "new", id: "model" }, source: "set" }
+      : { type: event, cwd: CWD, reason: "reload" });
+    await waitFor(() => release !== undefined, "model publication");
+    const call = h.toolCall("model-publication-wait");
+    await Promise.resolve();
+    expect(h.chain.calls).toHaveLength(0);
+    release();
+    await changing;
+    await waitFor(() => h.chain.calls.length === 1, "new model batch");
+    expect(h.chain.calls[0]?.generation).toBe(2);
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "model-publication-wait", "allow", 2));
+    expect(await call).toBeUndefined();
+  });
+
+  it("delivers an old batch's sibling while a newer publication is still loading", async () => {
+    let release!: () => void;
+    const port: PublicationFactoryPort = {
+      async publish(input) {
+        if (input.generation === 2) await new Promise<void>(resolve => { release = resolve; });
+        return makePublication(input.generation);
+      },
+    };
+    const h = await harness({ publications: port, tools: [{ name: "bash" }] });
+    h.memory.setManifest(manifestOf([{ toolCallId: "old-a", command: "ls" }, { toolCallId: "old-b", command: "pwd" }]));
+    const first = h.toolCall("old-a", "bash", { command: "ls" });
+    await waitFor(() => h.chain.calls.length === 1, "old batch chain");
+    const reload = h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
+    await waitFor(() => release !== undefined, "new publication");
+    const sibling = h.toolCall("old-b", "bash", { command: "pwd" });
+    let siblingDone = false;
+    void sibling.then(() => { siblingDone = true; });
+    try {
+      h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+        { toolCallId: "old-a", decision: "allow" }, { toolCallId: "old-b", decision: "allow" },
+      ], 1));
+      expect(await first).toBeUndefined();
+      await waitFor(() => siblingDone, "old sibling delivery before new publication");
+      expect(await sibling).toBeUndefined();
+    } finally {
+      release();
+      await reload;
+    }
   });
 
   it("keeps the previous publication when a reload fails and stays unavailable on a first failure", async () => {
@@ -815,11 +970,10 @@ describe("host publication lifecycle (§5)", () => {
       path: "check.js",
       priority: 0,
     };
-    const nodeConfig: EffectiveNodeConfiguration = { nodes: [node], warnings: [], digest: "config-digest" };
+    const nodeConfig: EffectiveNodeConfiguration = { nodes: [node], warnings: [] };
     const plan: ApprovalNodeLoadPlan = {
       effectiveNodes: [node],
       nodeConfig,
-      configDigest: "config-digest",
       globalConfigDir: join(tmpdir(), "pi-node-global"),
       projectConfigDir: join(tmpdir(), "pi-node-project"),
       projectTrusted: false,
@@ -951,9 +1105,9 @@ describe("host publication lifecycle (§5)", () => {
     ]);
     expect(h.publications.inputs.map((input) => input.generation)).toEqual([1, 2, 3]);
 
-    // The old step is fenced: its late allow is never published.
+    // The old step finishes with the publication it captured.
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-1", "allow", 1));
-    expect(await call).toEqual({ block: true, reason: "Host check failed." });
+    expect(await call).toBeUndefined();
 
     // A step started afterwards uses the current publication.
     const next = h.toolCall("call-2");
@@ -985,8 +1139,8 @@ describe("host tool call processing (§6)", () => {
     const read = { path: `${CWD}\\in.txt` };
     h.memory.setManifest({ stepKey: "policy-step", sourceEntryId: "policy-entry", revision: 0, complete: true,
       directCalls: [
-        { toolCallId: "write", toolName: "write", arguments: write, argumentsDigest: reviewDigest(write) },
-        { toolCallId: "read", toolName: "read", arguments: read, argumentsDigest: reviewDigest(read) },
+        { toolCallId: "write", toolName: "write", arguments: write },
+        { toolCallId: "read", toolName: "read", arguments: read },
       ],
     });
     expect(await h.toolCall("write", "write", write)).toMatchObject({ block: true });
@@ -1026,8 +1180,8 @@ describe("host tool call processing (§6)", () => {
     const second = { path: `${CWD}\\b.txt` };
     h.memory.setManifest({ stepKey: "baselines", sourceEntryId: "baseline-entry", revision: 0, complete: true,
       directCalls: [
-        { toolCallId: "a", toolName: "read", arguments: first, argumentsDigest: reviewDigest(first) },
-        { toolCallId: "b", toolName: "read", arguments: second, argumentsDigest: reviewDigest(second) },
+        { toolCallId: "a", toolName: "read", arguments: first },
+        { toolCallId: "b", toolName: "read", arguments: second },
       ],
     });
     await h.toolCall("a", "read", first);
@@ -1113,25 +1267,16 @@ describe("host tool call processing (§6)", () => {
     expect(capture).toHaveBeenCalledTimes(1);
   });
 
-  it("records nested tool execution start and its real result without a separate review", async () => {
-    const h = await harness();
-    const args = { path: "notes.txt", content: "nested" };
-    await h.fire("tool_execution_start", { type: "tool_execution_start", toolCallId: "inner", parentToolCallId: "outer", toolName: "write", args });
-    await h.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "inner", parentToolCallId: "outer", toolName: "write", isError: false, result: { content: [{ type: "text", text: "written" }] } });
-    expect(h.memory.events).toEqual([
-      { kind: "call", sessionId: SESSION_ID, toolCallId: "inner", parentToolCallId: "outer", toolName: "write", input: args },
-      { kind: "result", sessionId: SESSION_ID, toolCallId: "inner", toolName: "write", text: "written", isError: false },
-    ]);
-  });
-
-  it("includes a completed nested execution in the next approval snapshot", async () => {
+  it("audits nested execution without adding transient events to session history", async () => {
     const h = await harness({ useRealMemory: true });
     await h.fire("tool_execution_start", { type: "tool_execution_start", toolCallId: "inner", parentToolCallId: "outer", toolName: "write", args: { path: "note.txt", content: "value" } });
     await h.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "inner", parentToolCallId: "outer", toolName: "write", isError: false, result: { content: [{ type: "text", text: "written" }] } });
     const call = h.toolCall("next");
     await waitFor(() => h.chain.calls.length === 1, "next approval");
-    expect(h.memoryInstance.state().view?.transcript.filter(entry => entry.tool?.callId === "inner").map(entry => entry.content)).toEqual([
-      { path: "note.txt", content: "value" }, "written",
+    expect(h.memoryInstance.state().view?.transcript).toEqual([]);
+    expect(h.audit.filter(event => event.kind === "execution")).toMatchObject([
+      { phase: "start", toolCallId: "inner", parentToolCallId: "outer" },
+      { phase: "end", toolCallId: "inner", parentToolCallId: "outer", isError: false },
     ]);
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "next", "allow", 1));
     expect(await call).toBeUndefined();
@@ -1145,8 +1290,8 @@ describe("host tool call processing (§6)", () => {
       revision: 0,
       complete: true,
       directCalls: [
-        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" }, argumentsDigest: reviewDigest({ command: "ls" }) },
-        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" }, argumentsDigest: reviewDigest({ command: "pwd" }) },
+        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" } },
+        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" } },
       ],
     });
     const analyze = h.analysis.analyze.bind(h.analysis);
@@ -1201,16 +1346,16 @@ describe("host tool call processing (§6)", () => {
 
     const first = h.toolCall("call-1");
     await waitFor(() => h.chain.calls.length === 1, "first chain run");
-    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-1", "allow", 1));
-    expect(await first).toBeUndefined();
     expect(h.analysis.inputs[0]?.judgment).toBe(firstInputs);
 
     await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
     const second = h.toolCall("call-2");
     await waitFor(() => h.chain.calls.length === 2, "second chain run");
+    expect(h.analysis.inputs.at(-1)?.judgment).toBe(secondInputs);
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-1", "allow", 1));
+    expect(await first).toBeUndefined();
     h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "call-2", "allow", 2));
     expect(await second).toBeUndefined();
-    expect(h.analysis.inputs.at(-1)?.judgment).toBe(secondInputs);
 
     // A failed reload keeps the last publication, so the next step still reads
     // the inputs of generation 2 rather than a live configuration.
@@ -1295,8 +1440,8 @@ describe("host tool call processing (§6)", () => {
       revision: 0,
       complete: true,
       directCalls: [
-        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" }, argumentsDigest: reviewDigest({ command: "ls" }) },
-        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" }, argumentsDigest: reviewDigest({ command: "pwd" }) },
+        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" } },
+        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" } },
       ],
     });
     const analyze = h.analysis.analyze.bind(h.analysis);
@@ -1315,11 +1460,17 @@ describe("host tool call processing (§6)", () => {
     await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
     expect(h.publications.disposed).toEqual([]);
     release();
-    expect(await first).toEqual({ block: true, reason: "Host check failed." });
-    expect(await second).toEqual({ block: true, reason: "Host check failed." });
+    await waitFor(() => h.chain.calls.length === 1, "pinned preparation chain");
+    expect(h.chain.calls[0]?.generation).toBe(1);
+    h.chain.resolve(chainResults(h.chain.calls[0]!.capture, [
+      { toolCallId: "call-a", decision: "allow" },
+      { toolCallId: "call-b", decision: "allow" },
+    ], 1));
+    expect(await first).toBeUndefined();
+    expect(await second).toBeUndefined();
     await waitFor(() => h.publications.disposed.includes(1), "preparation reference release");
     expect(h.publications.disposed).toEqual([1]);
-    expect(h.chain.calls).toHaveLength(0);
+    expect(h.chain.calls).toHaveLength(1);
   });
 
   it("cancels waiters and keeps a replacement preparation when old analysis finishes late", async () => {
@@ -1330,9 +1481,9 @@ describe("host tool call processing (§6)", () => {
       revision: 0,
       complete: true,
       directCalls: [
-        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" }, argumentsDigest: reviewDigest({ command: "ls" }) },
-        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" }, argumentsDigest: reviewDigest({ command: "pwd" }) },
-        { toolCallId: "call-c", toolName: "bash", arguments: { command: "git status" }, argumentsDigest: reviewDigest({ command: "git status" }) },
+        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" } },
+        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" } },
+        { toolCallId: "call-c", toolName: "bash", arguments: { command: "git status" } },
       ],
     });
     const analyze = h.analysis.analyze.bind(h.analysis);
@@ -1378,8 +1529,8 @@ describe("host tool call processing (§6)", () => {
       revision: 0,
       complete: true,
       directCalls: [
-        { toolCallId: "call-first", toolName: "write", arguments: firstInput, argumentsDigest: reviewDigest(firstInput) },
-        { toolCallId: "call-second", toolName: "write", arguments: secondInput, argumentsDigest: reviewDigest(secondInput) },
+        { toolCallId: "call-first", toolName: "write", arguments: firstInput },
+        { toolCallId: "call-second", toolName: "write", arguments: secondInput },
       ],
     });
 
@@ -1455,7 +1606,7 @@ describe("host tool call processing (§6)", () => {
     expect(JSON.stringify([step, deny])).not.toContain("secret-value");
   });
 
-  it("reviews a host-certified rewrite of a late sibling as a single call", async () => {
+  it("delivers a late sibling by call ID without comparing its arguments again", async () => {
     const h = await harness({ tools: [{ name: "bash" }], sandbox: {
       guard: async (_event, _ctx, review) => review(),
       sanctionedArgumentRewrite: (_name, original, current) =>
@@ -1470,14 +1621,9 @@ describe("host tool call processing (§6)", () => {
       { toolCallId: "call-a", decision: "allow" }, { toolCallId: "call-b", decision: "deny" },
     ], 1));
     expect(await first).toBeUndefined();
-    const second = h.toolCall("call-b", "bash", { command: "pwd rewritten" });
-    let completed = false;
-    void second.then(() => { completed = true; });
-    await waitFor(() => completed || h.chain.calls.length === 2, "rewritten call");
-    expect(h.chain.calls).toHaveLength(2);
-    expect(h.chain.calls[1]!.capture).toMatchObject({ stepKey: "call:call-b", directCalls: [{ arguments: { command: "pwd rewritten" } }] });
-    h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "call-b", "allow", 1));
-    expect(await second).toBeUndefined();
+    const second = await h.toolCall("call-b", "bash", { command: "pwd rewritten" });
+    expect(second).toMatchObject({ block: true });
+    expect(h.chain.calls).toHaveLength(1);
   });
 
   it("discards an undispatched sibling when its source turn ends", async () => {
@@ -1499,7 +1645,7 @@ describe("host tool call processing (§6)", () => {
     expect(h.chain.calls).toHaveLength(1);
   });
 
-  it("rejects a changed call while its shared step is pending", async () => {
+  it("joins the pending batch by call ID and still rejects repeated deliveries", async () => {
     const h = await harness();
     h.memory.setManifest({
       stepKey: "step-changed",
@@ -1507,8 +1653,8 @@ describe("host tool call processing (§6)", () => {
       revision: 0,
       complete: true,
       directCalls: [
-        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" }, argumentsDigest: reviewDigest({ command: "ls" }) },
-        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" }, argumentsDigest: reviewDigest({ command: "pwd" }) },
+        { toolCallId: "call-a", toolName: "bash", arguments: { command: "ls" } },
+        { toolCallId: "call-b", toolName: "bash", arguments: { command: "pwd" } },
       ],
     });
     const first = h.toolCall("call-a", "bash", { command: "ls" });
@@ -1520,7 +1666,7 @@ describe("host tool call processing (§6)", () => {
       { toolCallId: "call-a", decision: "allow" },
       { toolCallId: "call-b", decision: "allow" },
     ], 1));
-    expect(await changed).toEqual({ block: true, reason: "Host check failed." });
+    expect(await changed).toBeUndefined();
     expect(await renamed).toEqual({ block: true, reason: "Host check failed." });
     expect(await nested).toEqual({ block: true, reason: "Host check failed." });
     expect(await first).toBeUndefined();
@@ -1536,7 +1682,7 @@ describe("host tool call processing (§6)", () => {
     } });
     const call = h.toolCall("call-delayed");
     await waitFor(() => started, "bash facts");
-    await h.fire("mcp_servers_change", { type: "mcp_servers_change" });
+    await h.fire("session_tree", { type: "session_tree", newLeafId: "other", oldLeafId: null });
     release();
     let settled = false;
     void call.then(() => { settled = true; });
@@ -1575,8 +1721,7 @@ describe("host tool call processing (§6)", () => {
         toolCallId: "call-5",
         toolName: "bash",
         arguments: { command: "ls" },
-        argumentsDigest: "d",
-        digest: "c",
+
         units: [],
       } as never,
       summary: { toolCallId: "call-5", decision: "ask", reasons: [] } as never,
@@ -1594,7 +1739,7 @@ describe("host tool call processing (§6)", () => {
 // ---------------------------------------------------------------------------
 
 describe("host sandbox bypass channel (§6)", () => {
-  it("does not reuse an approval when the host execution reason changes", async () => {
+  it("rejects a repeated host execution request while its first approval is pending", async () => {
     const h = await harness();
     const request = {
       toolCallId: "call-bypass-changed",
@@ -1828,14 +1973,29 @@ describe("host session events (§7)", () => {
     expect(h.api.messages()).toHaveLength(0);
   });
 
-  it("invalidates host results on compaction, navigation and MCP server changes", async () => {
+  it("invalidates history on compaction and navigation, then publishes MCP changes", async () => {
     const h = await harness();
     await h.fire("session_compact", { type: "session_compact", compactionEntry: {}, fromExtension: false, reason: "manual", willRetry: false });
     await h.fire("session_tree", { type: "session_tree", newLeafId: "leaf-2", oldLeafId: null });
     await h.fire("mcp_servers_change", { type: "mcp_servers_change", servers: [] });
     const invalidations = h.audit.filter((event) => event.kind === "invalidate");
-    expect(invalidations.length).toBeGreaterThanOrEqual(3);
+    expect(invalidations).toHaveLength(2);
+    expect(h.publications.inputs.map(input => input.generation)).toEqual([1, 2]);
     expect(h.memory.revisions.navigation).toBeGreaterThan(1);
+  });
+
+  it("keeps an in-flight approval when MCP servers change", async () => {
+    const h = await harness();
+    const old = h.toolCall("old-call");
+    await waitFor(() => h.chain.calls.length === 1, "old MCP-change batch");
+    await h.fire("mcp_servers_change", { type: "mcp_servers_change", servers: [] });
+    const next = h.toolCall("new-call");
+    await waitFor(() => h.chain.calls.length === 2, "new MCP-change batch");
+    expect(h.chain.calls.map(call => call.generation)).toEqual([1, 2]);
+    h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "old-call", "allow", 1));
+    expect(await old).toBeUndefined();
+    h.chain.resolve(chainResult(h.chain.calls[1]!.capture, "new-call", "allow", 2));
+    expect(await next).toBeUndefined();
   });
 
   it("disposes session resources and the current publication on shutdown", async () => {
@@ -1998,7 +2158,7 @@ describe("host spec-conformance fixes", () => {
     expect(h.publications.disposed).toEqual([2]);
 
     h.chain.resolve(chainResult(h.chain.calls[0]!.capture, "call-retire", "allow", 1));
-    expect(await call).toEqual({ block: true, reason: "Host check failed." });
+    expect(await call).toBeUndefined();
     await waitFor(() => h.publications.disposed.includes(1), "retired generation release");
     expect(new Set(h.publications.disposed)).toEqual(new Set([1, 2]));
   });
@@ -2021,7 +2181,7 @@ describe("host spec-conformance fixes", () => {
     const h = await harness({
       onChainInput: (input) => {
         input.onAudit?.({ kind: "call-change", sessionId: input.capture.sessionId,
-          generation: input.generation, stepKey: input.capture.stepKey, captureDigest: input.capture.digest, changes: [
+          generation: input.generation, stepKey: input.capture.stepKey,  changes: [
           {
             toolCallId: "call-unit",
             nodeId: "builtin/policy",
@@ -2056,7 +2216,7 @@ describe("host spec-conformance fixes", () => {
     const h = await harness({
       onChainInput: (input) => {
         input.onAudit?.({ kind: "call-change", sessionId: input.capture.sessionId,
-          generation: input.generation, stepKey: input.capture.stepKey, captureDigest: input.capture.digest, changes: [
+          generation: input.generation, stepKey: input.capture.stepKey,  changes: [
           {
             toolCallId: "call-denied",
             nodeId: "builtin/policy",

@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-import hashlib
 import json
-import re
 import sys
 import tarfile
 from pathlib import Path
@@ -20,7 +18,6 @@ expected_files = {
     "bwrap": ("bubblewrap", True),
     "bwrap.LICENSE": ("bubblewrapLicense", False),
 }
-hash_pattern = re.compile(r"^[0-9a-f]{64}$")
 
 
 def fail(message):
@@ -32,20 +29,12 @@ for arch in ("x64", "arm64"):
     arch_dir = root / arch
     archive_path = arch_dir / archive_name
     size_path = arch_dir / f"{archive_name}.size"
-    digest_path = arch_dir / f"{archive_name}.sha256"
     manifest_sidecar = arch_dir / f"pi-sandbox-linux-{arch}.runtime.json"
-    if not all(path.is_file() for path in (archive_path, size_path, digest_path, manifest_sidecar)):
+    if not all(path.is_file() for path in (archive_path, size_path, manifest_sidecar)):
         fail(f"{arch} archive set is incomplete")
     actual_size = archive_path.stat().st_size
     if size_path.read_text(encoding="ascii").strip() != str(actual_size):
         fail(f"{arch} archive size sidecar is incorrect")
-    digest_line = digest_path.read_text(encoding="ascii").strip().split()
-    if len(digest_line) != 2 or digest_line[1].lstrip("*") != archive_name or not hash_pattern.fullmatch(digest_line[0]):
-        fail(f"{arch} archive SHA-256 sidecar is malformed")
-    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-    if digest != digest_line[0]:
-        fail(f"{arch} archive SHA-256 does not match its sidecar")
-
     with tarfile.open(archive_path, "r:gz") as archive:
         members = archive.getmembers()
         if {member.name for member in members} != {*expected_files, "runtime.json"} or len(members) != 5:
@@ -74,11 +63,9 @@ for arch in ("x64", "arm64"):
             if path not in expected_files or expected_files[path] != (role, entry.get("executable")) or path in seen:
                 fail(f"{arch} runtime manifest contains an invalid file entry")
             seen.add(path)
-            if not hash_pattern.fullmatch(entry.get("sha256", "")):
-                fail(f"{arch} runtime manifest has an invalid file SHA-256")
             member = archive.getmember(path)
+            if member.size < 1:
+                fail(f"{arch} runtime file {path} is empty")
             if entry["executable"] and member.mode & 0o111 == 0:
                 fail(f"{arch} runtime file {path} is missing executable permissions")
-            if hashlib.sha256(archive.extractfile(member).read()).hexdigest() != entry["sha256"]:
-                fail(f"{arch} runtime file {path} failed SHA-256 verification")
-    print(f"Verified {arch}: {archive_name}, {actual_size} bytes, SHA-256 {digest}")
+    print(f"Verified {arch}: {archive_name}, {actual_size} bytes")

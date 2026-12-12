@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseRuntimeCatalog } from "#sandbox/services/runtime/runtime-catalog";
 
-const hash = "a".repeat(64);
 
 function linuxRelease(overrides: Record<string, unknown> = {}) {
   return {
@@ -17,13 +16,13 @@ function linuxRelease(overrides: Record<string, unknown> = {}) {
     url: "https://github.com/sirzero/pi-sandbox/releases/download/v1.0.0/linux-x64.tar.gz",
     archiveFormat: "tar.gz",
     archiveSizeBytes: 2048,
-    archiveSha256: hash,
+
     files: [
-      { role: "linuxLauncher", path: "linux-sandbox", sha256: hash, executable: true },
-      { role: "egressBridge", path: "linux-egress-bridge", sha256: hash, executable: true },
-      { role: "bubblewrap", path: "bwrap", sha256: hash, executable: true },
-      { role: "bubblewrapLicense", path: "bwrap.LICENSE", sha256: hash, executable: false },
-      { role: "runtimeManifest", path: "runtime.json", sha256: hash, executable: false },
+      { role: "linuxLauncher", path: "linux-sandbox", executable: true },
+      { role: "egressBridge", path: "linux-egress-bridge", executable: true },
+      { role: "bubblewrap", path: "bwrap", executable: true },
+      { role: "bubblewrapLicense", path: "bwrap.LICENSE", executable: false },
+      { role: "runtimeManifest", path: "runtime.json", executable: false },
     ],
     ...overrides,
   };
@@ -86,26 +85,26 @@ describe("parseRuntimeCatalog", () => {
   it("rejects non-GitHub URLs, missing files, and paths outside the fixed layout", () => {
     for (const release of [
       linuxRelease({ url: "https://example.org/runtime.tar.gz" }),
-      linuxRelease({ files: [{ role: "linuxLauncher", path: "linux-sandbox", sha256: hash, executable: true }] }),
+      linuxRelease({ files: [{ role: "linuxLauncher", path: "linux-sandbox", executable: true }] }),
       linuxRelease({ files: [
-        { role: "linuxLauncher", path: "../linux-sandbox", sha256: hash, executable: true },
-        { role: "egressBridge", path: "linux-egress-bridge", sha256: hash, executable: true },
-        { role: "bubblewrap", path: "bwrap", sha256: hash, executable: true },
-        { role: "bubblewrapLicense", path: "bwrap.LICENSE", sha256: hash, executable: false },
-        { role: "runtimeManifest", path: "runtime.json", sha256: hash, executable: false },
+        { role: "linuxLauncher", path: "../linux-sandbox", executable: true },
+        { role: "egressBridge", path: "linux-egress-bridge", executable: true },
+        { role: "bubblewrap", path: "bwrap", executable: true },
+        { role: "bubblewrapLicense", path: "bwrap.LICENSE", executable: false },
+        { role: "runtimeManifest", path: "runtime.json", executable: false },
       ] }),
     ]) {
       expect(() => parseRuntimeCatalog({ schemaVersion: 1, runtimes: [release] })).toThrow();
     }
   });
 
-  it("reports a fixed-layout mismatch before an empty file hash", () => {
+  it("reports a fixed-layout mismatch", () => {
     const release = linuxRelease({ files: [
-      { role: "linuxLauncher", path: "../linux-sandbox", sha256: "", executable: true },
-      { role: "egressBridge", path: "linux-egress-bridge", sha256: hash, executable: true },
-      { role: "bubblewrap", path: "bwrap", sha256: hash, executable: true },
-      { role: "bubblewrapLicense", path: "bwrap.LICENSE", sha256: hash, executable: false },
-      { role: "runtimeManifest", path: "runtime.json", sha256: hash, executable: false },
+      { role: "linuxLauncher", path: "../linux-sandbox", executable: true },
+      { role: "egressBridge", path: "linux-egress-bridge", executable: true },
+      { role: "bubblewrap", path: "bwrap", executable: true },
+      { role: "bubblewrapLicense", path: "bwrap.LICENSE", executable: false },
+      { role: "runtimeManifest", path: "runtime.json", executable: false },
     ] });
 
     expect(() => parseRuntimeCatalog({ schemaVersion: 1, runtimes: [release] }))

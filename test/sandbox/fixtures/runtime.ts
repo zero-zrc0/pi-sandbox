@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -29,12 +28,9 @@ export function windowsRuntimeFiles(): ResolvedRuntimeFiles {
     copyFileSync(override, executable);
     prepareWindowsRuntimeExecutable(executable);
     writeFileSync(join(directory, "mxc-runtime.json"), JSON.stringify({ schemaVersion: 1, backend: "windows-mxc", version: "1.0.0",
-      sdkRevision: "b21120168d70befe12356411423266bfef168446",
-      sha256: createHash("sha256").update(readFileSync(executable)).digest("hex") }));
+      sdkRevision: "b21120168d70befe12356411423266bfef168446" }));
   }
   const mxcManifest = join(directory, "mxc-runtime.json");
-  const executableHash = createHash("sha256").update(readFileSync(executable)).digest("hex");
-  const manifestHash = createHash("sha256").update(readFileSync(mxcManifest)).digest("hex");
   return {
     directory,
     storageRoot,
@@ -50,8 +46,8 @@ export function windowsRuntimeFiles(): ResolvedRuntimeFiles {
       maxPluginVersionExclusive: "2.0.0",
       backendId: "windows-mxc",
       files: [
-        { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: executableHash, executable: true },
-        { role: "mxcManifest", path: "mxc-runtime.json", sha256: manifestHash, executable: false },
+        { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+        { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
       ],
     },
     files: { windowsExecutable: executable, mxcManifest },
@@ -105,7 +101,6 @@ export function installLinuxTestRuntime(directory: string): void {
     role,
     path,
     executable,
-    sha256: createHash("sha256").update(readFileSync(join(directory, path))).digest("hex"),
   }));
   writeFileSync(join(directory, "runtime.json"), JSON.stringify({
     schemaVersion: 1,

@@ -40,8 +40,8 @@ export interface CodemodeHostToolExecutorOptions {
   readonly supervisor: {
     execute(request: CodemodeRuntimeRequest): Promise<CodemodeResult>;
   };
-  readonly resolveBackend: (context: ExtensionToolContext) => CodemodeRuntimeBackend;
-  readonly resolveSensitivePaths?: (context: ExtensionToolContext) => readonly SensitivePath[];
+  readonly resolveBackend: (context: ExtensionToolContext, toolCallId: string) => CodemodeRuntimeBackend;
+  readonly resolveSensitivePaths?: (context: ExtensionToolContext, toolCallId: string) => readonly SensitivePath[];
   readonly getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
   readonly getToolGuidelines?: (toolName: string) => readonly string[];
   readonly appendEntry?: (customType: string, data: unknown) => void;
@@ -413,7 +413,7 @@ export function createCodemodeHostToolExecutor(
 
     let backend: CodemodeRuntimeBackend;
     try {
-      backend = options.resolveBackend(context);
+      backend = options.resolveBackend(context, toolCallId);
     } catch (error) {
       return failureResponse(errorMessage(error), calls, startedAt);
     }
@@ -619,7 +619,7 @@ export function createCodemodeHostToolExecutor(
       const result = await options.supervisor.execute({
         backend,
         ...(backend === "restricted" && options.resolveSensitivePaths !== undefined
-          ? { sensitivePaths: options.resolveSensitivePaths(context) } : {}),
+          ? { sensitivePaths: options.resolveSensitivePaths(context, toolCallId) } : {}),
         code: parsed.code,
         timeoutMs: parsed.options.timeoutMs,
         signal: executionController.signal,

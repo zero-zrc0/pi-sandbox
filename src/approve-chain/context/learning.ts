@@ -2,7 +2,7 @@
  * Deferred learning lifecycle.
  *
  * A model review may propose project-rule candidates, but nothing becomes
- * durable until the host's final decision for the step still allows the call.
+ * durable until the host's final decision agrees with the model's verdict.
  * This module owns that gap: accepted candidates wait in a bounded, TTL-limited
  * pending table keyed by session/step/tool call, and only an agreeing final
  * decision hands the frozen facts to the durable commit port.
@@ -71,7 +71,8 @@ export type DeferredLearningDiscardReason =
   | "expired"
   | "learning-disabled"
   | "identity-mismatch"
-  | "not-final-allow";
+  | "not-final-allow"
+  | "not-final-deny";
 
 /** Stable finalize failure reasons (§10). */
 export type DeferredLearningFinalizeFailure =
@@ -81,6 +82,7 @@ export type DeferredLearningFinalizeFailure =
   | "no-pending"
   | "duplicate-finalize"
   | "not-final-allow"
+  | "not-final-deny"
   | "identity-mismatch"
   | "expired"
   | "learning-disabled"
@@ -204,6 +206,7 @@ interface PendingEntry {
   readonly view: ReviewView;
   readonly revisions: ReviewRevisions;
   readonly mode: ReviewerMode;
+  readonly verdict: "allow" | "deny";
   readonly attemptId: string;
   readonly acceptedAt: number;
 }
@@ -250,8 +253,6 @@ function freezeCallFacts(call: Partial<LearningCallFacts>): LearningCallFacts {
     parentToolCallId:
       typeof call.parentToolCallId === "string" ? call.parentToolCallId : undefined,
     arguments: isRecord(call.arguments) ? call.arguments : Object.freeze({}),
-    argumentsDigest: typeof call.argumentsDigest === "string" ? call.argumentsDigest : "",
-    digest: typeof call.digest === "string" ? call.digest : "",
     units: Array.isArray(call.units)
       ? Object.freeze([...call.units])
       : (Object.freeze([]) as readonly ChainCallUnit[]),
@@ -272,6 +273,7 @@ function discardReasonFor(reason: DeferredLearningFinalizeFailure): DeferredLear
     case "learning-disabled":
     case "identity-mismatch":
     case "not-final-allow":
+    case "not-final-deny":
     case "cancelled":
     case "deadline":
       return reason;
@@ -391,7 +393,7 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
       return;
     }
 
-    if (source?.verdict !== "allow") {
+    if (source?.verdict !== "allow" && source?.verdict !== "deny") {
       this.#rejectAccept(attemptId, toolCallId, "invalid-verdict");
       return;
     }
@@ -424,6 +426,7 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
       view: source.view as ReviewView,
       revisions: source.revisions as ReviewRevisions,
       mode: source.mode,
+      verdict: source.verdict,
       attemptId,
       acceptedAt,
     });
@@ -546,7 +549,7 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
         attemptId: entry.attemptId,
       });
       try {
-        const result = await this.#commit.commit(this.#commitInput(entry));
+        const result = await this.#commit.commit(this.#commitInput(entry, finalInput));
         if (isCommittedResult(result)) {
           commits.push(
             Object.freeze({
@@ -759,7 +762,7 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
   /**
    * Re-verify one pending candidate against the final host decision (§10).
    *
-   * Only a call the host finally resolved to `allow`, found under the same
+   * Only a call whose final verdict agrees with the accepted verdict, found under the same
    * session/step/tool call, may reach the durable transaction. Approval is
    * call-level and a unit is analysis metadata, so the call decision alone
    * decides the commit. Expiry, the learning switch and the accepted identity
@@ -786,11 +789,10 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
     const match = calls.find(
       (candidate) => isRecord(candidate) && candidate.toolCallId === entry.call.toolCallId,
     ) as Partial<LearningFinalCall> | undefined;
-    if (match === undefined) return "not-final-allow";
-    if (match.decision !== "allow") return "not-final-allow";
+    if (match === undefined || match.decision !== entry.verdict) {
+      return entry.verdict === "allow" ? "not-final-allow" : "not-final-deny";
+    }
 
-    if (match.digest !== entry.call.digest) return "identity-mismatch";
-    if (match.argumentsDigest !== entry.call.argumentsDigest) return "identity-mismatch";
     if (match.toolName !== entry.call.toolName) return "identity-mismatch";
     if (normalizedParentId(match.parentToolCallId) !== normalizedParentId(entry.call.parentToolCallId)) {
       return "identity-mismatch";
@@ -819,7 +821,7 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
     this.#rememberFinalizationBound();
   }
 
-  #commitInput(entry: PendingEntry): DeferredLearningCommitInput {
+  #commitInput(entry: PendingEntry, finalInput: Partial<LearningFinalizeInput>): DeferredLearningCommitInput {
     return Object.freeze({
       sessionId: entry.sessionId,
       stepKey: entry.stepKey,
@@ -829,7 +831,9 @@ export class ReviewerDeferredLearning implements ReviewerLearningLifecycle {
       view: entry.view,
       revisions: entry.revisions,
       mode: entry.mode,
-      verdict: "allow" as const,
+      verdict: entry.verdict,
+      ...(finalInput.signal === undefined ? {} : { signal: finalInput.signal }),
+      ...(finalInput.deadline === undefined ? {} : { deadline: finalInput.deadline }),
     });
   }
 

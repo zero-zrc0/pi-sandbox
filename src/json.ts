@@ -1,5 +1,5 @@
 import { cloneFrozenJson } from "#approve-chain/services/tool-analysis/tool-access/tool-definition";
-import { canonicalJson, sha256Hex } from "#approve-chain/policy/project-rules/types";
+import { canonicalJson } from "#approve-chain/policy/project-rules/types";
 
 export type JsonValue =
   | null
@@ -15,10 +15,6 @@ export function freezeJson(value: unknown): JsonValue {
   const result = cloneFrozenJson(value);
   if (!result.ok) throw new TypeError("value is not JSON data");
   return result.value as JsonValue;
-}
-
-export function jsonDigest(value: unknown): string {
-  return sha256Hex(canonicalJson(value));
 }
 
 export function jsonBytes(value: JsonValue): number {

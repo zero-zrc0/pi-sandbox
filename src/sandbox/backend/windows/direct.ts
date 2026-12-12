@@ -3,7 +3,6 @@ import { spawn } from "node:child_process";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { EgressGrantRef } from "../../execution/controller";
-import { jsonDigest } from "../../../json";
 import type { DirectBackendDriver, DirectBackendProbe, DirectBackendUnavailable, NativeLaunchPlan } from "../direct";
 import { isPathWithin } from "../../filesystem/path";
 import type { ResolvedRuntimeFiles } from "../../services/runtime/runtime-store";

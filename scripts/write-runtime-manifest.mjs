@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { createReadStream, lstatSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const [directoryArg, platform, arch, version, minPluginVersion, maxPluginVersionExclusive, bubblewrapVersion, bubblewrapSourceCommit] = process.argv.slice(2);
@@ -36,22 +35,17 @@ if (platform === "linux" && (!bubblewrapVersion || !versionPattern.test(bubblewr
     !bubblewrapSourceCommit || !/^[0-9a-f]{40}$/u.test(bubblewrapSourceCommit))) {
   throw new Error("Linux runtimes require the bubblewrap version and source commit");
 }
-const hashFile = async path => {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-};
 const entries = [];
 for (const [role, name, executable] of files) {
   const path = join(directory, name);
   const metadata = lstatSync(path);
-  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink > 1) {
+  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink > 1 || metadata.size < 1) {
     throw new Error(`${name} must be a regular file`);
   }
   if (platform === "linux" && executable && (metadata.mode & 0o111) === 0) {
     throw new Error(`${name} must have executable permissions`);
   }
-  entries.push({ role, path: name, sha256: await hashFile(path), executable });
+  entries.push({ role, path: name, executable });
 }
 const manifest = {
   schemaVersion: 1,

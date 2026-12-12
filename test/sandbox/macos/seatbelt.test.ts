@@ -122,6 +122,31 @@ describe.skipIf(process.platform !== "darwin")("macOS Seatbelt profiles", () => 
     });
   });
 
+  it("compares complete inputs and snapshots them before caching", () => {
+    const permissions = structuredClone(plan());
+    const args = [...installation.args!];
+    const mutableInstallation = { ...installation, args };
+    const input = { installation: mutableInstallation, plan: permissions, cwd: workspace };
+    const first = buildSeatbeltProfile(input);
+    expect(first.ok).toBe(true);
+    expect(buildSeatbeltProfile(structuredClone(input))).toEqual(first);
+
+    const extraDirectory = join(root, "extra", "nested");
+    mkdirSync(extraDirectory, { recursive: true });
+    args.push(join(extraDirectory, "worker.mjs"));
+    const changedInstallation = buildSeatbeltProfile(input);
+    expect(changedInstallation.ok).toBe(true);
+    if (first.ok && changedInstallation.ok) expect(changedInstallation.profile).not.toBe(first.profile);
+
+    const otherCwd = join(root, "other", "workspace");
+    mkdirSync(otherCwd, { recursive: true });
+    const changedCwd = buildSeatbeltProfile({ ...input, cwd: otherCwd });
+    expect(changedCwd.ok).toBe(true);
+    if (changedCwd.ok && changedInstallation.ok) expect(changedCwd.profile).not.toBe(changedInstallation.profile);
+    expect(buildSeatbeltProfile({ ...input, plan: { ...permissions, network: { kind: "all" } } }))
+      .toMatchObject({ ok: false, code: "sandbox-capability-unsupported" });
+  });
+
   it("emits canonical grant paths and denies writes to the install root", () => {
     const result = buildSeatbeltProfile({ installation, plan: plan(), cwd: workspace });
 

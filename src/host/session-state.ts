@@ -1,8 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { StepCapture } from "#approve-chain/contracts";
 import type {
   ReviewerContextStore,
-  ReviewerLearningLifecycle,
   ReviewerMode,
   ReviewerSessionFacts,
   ReviewerSessionMemory,
@@ -14,7 +14,8 @@ import type { AskSessionMemory } from "#approve-chain/policy/ask-session-memory"
 import type { SessionCommandGrants } from "#approve-chain/policy/session-command-grants";
 import type { HumanPromptTarget } from "./human-approval";
 import type { ModeReminder } from "./mode-reminder";
-import type { StepHandle, StepRunner, StepRunnerLearningPort } from "#approve-chain/index";
+import type { StepHandle, StepRunner } from "#approve-chain/index";
+import type { LearningPort } from "./extension-ports";
 
 export type PermissionMode = ReviewerMode;
 
@@ -30,6 +31,8 @@ export interface PermissionPublication {
   readonly rulesRevision: number;
   readonly intentRevision: number;
   readonly learningEnabled: boolean;
+  /** Judge selected for this publication's model-based rule learning. */
+  readonly learningModel?: Model<Api>;
   commit?(): boolean;
   dispose(): void | Promise<void>;
 }
@@ -49,7 +52,6 @@ export interface HostState {
 
 export interface PreparedStep {
   readonly stepKey: string;
-  readonly captureDigest: string;
   readonly capture: StepCapture;
   readonly generation: number;
   /** The directory this step was prepared in; a later call must match it. */
@@ -73,7 +75,6 @@ export type PreparationResult =
 
 export interface PreparingStep {
   readonly stepKey: string;
-  readonly captureDigest: string;
   readonly capture: StepCapture;
   readonly generation: number;
   /** The directory this preparation was started in; a later call must match it. */
@@ -105,11 +106,7 @@ export interface HostSession {
   readonly askDecisions: AskSessionMemory;
   readonly commandGrants: SessionCommandGrants;
   readonly context: ReviewerContextStore;
-  readonly learning: {
-    readonly model?: ReviewerLearningLifecycle;
-    readonly stepRunner?: StepRunnerLearningPort;
-    dispose(): void;
-  };
+  readonly learning: ReturnType<LearningPort["create"]>;
   readonly runner: StepRunner;
   readonly reminder: ModeReminder;
   publication: PermissionPublication | undefined;

@@ -30,8 +30,7 @@ function makeCall(toolCallId: string, toolName: string, command: string): Record
     toolCallId,
     toolName,
     arguments: { command },
-    argumentsDigest: "a".repeat(64),
-    digest: `call-digest-${toolCallId}`,
+
   };
 }
 
@@ -45,7 +44,6 @@ function makeCapture(
     manifestRevision: 4,
     complete: true,
     directCalls: calls,
-    digest: "capture-digest-1",
   } as unknown as StepCapture;
 }
 
@@ -208,7 +206,7 @@ describe("analysis cache", () => {
   it("fails a cancelled preparation and parses again for the replacement capture", async () => {
     const parser = fakeParser();
     const cache = createAnalysisCache({ parser });
-    const call = { toolCallId: "call-1", toolName: "powershell", arguments: { command: "Get-ChildItem" }, digest: "call-digest-call-1" };
+    const call = { toolCallId: "call-1", toolName: "powershell", arguments: { command: "Get-ChildItem" } };
     const cancelled = makeCapture([makeCall("call-1", "powershell", "Get-ChildItem")]);
     const controller = new AbortController();
     controller.abort();
@@ -219,7 +217,7 @@ describe("analysis cache", () => {
     // A retry presents a new capture and a new signal, so the aborted parse is
     // never replayed.
     const replacement = makeCapture([
-      { ...makeCall("call-1", "powershell", "Get-ChildItem"), digest: "call-digest-call-1" },
+      { ...makeCall("call-1", "powershell", "Get-ChildItem") },
     ]);
     const retryController = new AbortController();
     const retryProvider = cache

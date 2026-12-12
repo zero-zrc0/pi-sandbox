@@ -50,10 +50,8 @@ const UNKNOWN_ACCESS: readonly UnitAccessFact[] = Object.freeze([
  * Project the shell facts of one call.
  *
  * Returns `undefined` when the call is not a shell call, when the matching view
- * is absent, when the view was parsed from a different command
- * (`commandText`), or when the view carries a call digest that differs from
- * `call.digest`. A Bash view without a digest is accepted: it is keyed by
- * `toolCallId` already, and its `commandText` is still checked.
+ * is absent or when the view was parsed from a different call or command.
+ * Bash views are keyed by `toolCallId`, and their command text is checked.
  *
  * The returned map has exactly one entry per `call.units` entry, in declaration
  * order; units no operation reached are `[{ kind: "unknown" }]`.
@@ -70,7 +68,7 @@ export async function projectShellFacts(input: {
 
   if (input.call.toolName === "powershell") {
     const view = input.powershellView;
-    if (view === undefined || view.callDigest !== input.call.digest ||
+    if (view === undefined || view.toolCallId !== input.call.toolCallId ||
         view.commandText !== command) {
       return undefined;
     }
@@ -80,8 +78,6 @@ export async function projectShellFacts(input: {
   if (!BASH_TOOL_NAMES.has(input.call.toolName)) return undefined;
   const view = input.bashView;
   if (view === undefined || view.commandText !== command) return undefined;
-  const viewDigest = bashViewDigest(view);
-  if (viewDigest !== undefined && viewDigest !== input.call.digest) return undefined;
   return projectBashFacts(input.call, view, options);
 }
 
@@ -133,16 +129,6 @@ function projectPowerShellFacts(
       options: dangerOptions(options),
     }),
   });
-}
-
-/**
- * `BashProgramFactsView` is keyed by `toolCallId` and does not carry a call
- * digest today. A host (or a future view) may stamp one; when it is a string it
- * must match, when it is absent the command text is the only binding left.
- */
-function bashViewDigest(view: BashProgramFactsView): string | undefined {
-  const digest: unknown = view.callDigest;
-  return typeof digest === "string" ? digest : undefined;
 }
 
 /**

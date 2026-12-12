@@ -27,8 +27,7 @@ function callState(
     toolCallId: CALL_ID,
     toolName,
     arguments: args,
-    argumentsDigest: "arguments-digest",
-    digest: "call-digest",
+
     decision: "unknown",
     source: "",
     history: [],
@@ -41,10 +40,9 @@ function stepContext(call: CallState): StepContext {
     stepKey: "step",
     sessionId: "session",
     sourceEntryId: "entry",
-    captureDigest: "capture-digest",
+
     revision: 0,
     calls: [call],
-    digest: "state-digest",
   };
   return {
     capture: {
@@ -53,13 +51,11 @@ function stepContext(call: CallState): StepContext {
       sourceEntryId: "entry",
       manifestRevision: 0,
       complete: true,
-      digest: "capture-digest",
       directCalls: [{
         toolCallId: call.toolCallId,
         toolName: call.toolName,
         arguments: call.arguments,
-        argumentsDigest: call.argumentsDigest,
-        digest: call.digest,
+
       }],
     },
     state,

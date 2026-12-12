@@ -59,7 +59,7 @@ export function createHostSession(input: {
   const id = ctx.sessionManager.getSessionId();
   const memory = memoryPort.create({ host: installHost(ctx), now });
   const context = contextPort.create(now);
-  const learning = learningPort?.create({ sessionId: id, now }) ?? { dispose: () => undefined };
+  const learning = learningPort?.create({ sessionId: id, now, ctx }) ?? { dispose: () => undefined };
   const session: HostSession = {
     id,
     memory,
@@ -68,7 +68,6 @@ export function createHostSession(input: {
     context,
     learning,
     runner: createStepRunner({
-      currentGeneration: () => session.publication?.generation,
       runChain,
       now,
       ...(learning.stepRunner === undefined ? {} : { learning: learning.stepRunner }),
@@ -79,7 +78,6 @@ export function createHostSession(input: {
             sessionId: session.id,
             generation: event.generation,
             stepKey: event.stepKey,
-            captureDigest: event.captureDigest,
             nodeId: event.entry.nodeId,
             outcome: event.entry.outcome,
             ...(event.entry.reason === undefined ? {} : { reason: event.entry.reason }),
@@ -90,7 +88,6 @@ export function createHostSession(input: {
             sessionId: session.id,
             generation: event.generation,
             stepKey: event.stepKey,
-            captureDigest: event.captureDigest,
             changes: event.changes.map((change) => ({
               toolCallId: change.toolCallId,
               nodeId: change.nodeId,
@@ -105,7 +102,6 @@ export function createHostSession(input: {
             sessionId: session.id,
             generation: event.generation,
             stepKey: event.stepKey,
-            captureDigest: event.captureDigest,
             changes: event.changes.map((change) => ({
               toolCallId: change.toolCallId,
               nodeId: change.nodeId,

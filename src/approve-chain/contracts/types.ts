@@ -62,7 +62,6 @@ export interface StepCaptureInput {
     readonly parentToolCallId?: string;
     readonly toolName?: string;
     readonly arguments?: unknown;
-    readonly argumentsDigest?: string;
     readonly hostExecutionRequest?: ToolElevationRequest;
   }[];
 }
@@ -72,10 +71,7 @@ export interface CapturedDirectCall {
   readonly parentToolCallId?: string;
   readonly toolName: string;
   readonly arguments: JsonObject;
-  readonly argumentsDigest: string;
   readonly hostExecutionRequest?: ToolElevationRequest;
-  /** Digest over the frozen original call facts; units bind to this value. */
-  readonly digest: string;
 }
 
 export interface StepCapture {
@@ -85,7 +81,6 @@ export interface StepCapture {
   readonly manifestRevision: number;
   readonly complete: true;
   readonly directCalls: readonly CapturedDirectCall[];
-  readonly digest: string;
 }
 
 export type CaptureFailure =
@@ -95,8 +90,6 @@ export type CaptureFailure =
   | "missing-call-identity"
   | "invalid-call-facts"
   | "invalid-arguments"
-  | "missing-arguments-digest"
-  | "arguments-digest-mismatch"
   | "duplicate-tool-call-id"
   | "call-limit-exceeded";
 
@@ -111,7 +104,6 @@ export type CaptureStepResult =
 export interface UnitPreparation {
   readonly toolCallId: string;
   readonly unitId: string;
-  readonly actionDigest: string;
   readonly reason: string;
 }
 
@@ -144,9 +136,7 @@ export interface CallState {
   readonly parentToolCallId?: string;
   readonly toolName: string;
   readonly arguments: JsonObject;
-  readonly argumentsDigest: string;
   readonly hostExecutionRequest?: ToolElevationRequest;
-  readonly digest: string;
   /** `unknown` until a node writes the first decision; never written back. */
   readonly decision: CallDecisionState;
   /** The node that produced the current decision. */
@@ -162,10 +152,8 @@ export interface StepState {
   readonly stepKey: string;
   readonly sessionId: string;
   readonly sourceEntryId: string;
-  readonly captureDigest: string;
   readonly revision: number;
   readonly calls: readonly CallState[];
-  readonly digest: string;
 }
 
 export type PrepareFailure =
@@ -174,8 +162,7 @@ export type PrepareFailure =
   | "unit-limit-exceeded"
   | "unknown-tool-call-id"
   | "duplicate-unit"
-  | "action-without-unit"
-  | "unit-action-mismatch";
+  | "action-without-unit";
 
 export type PrepareStepResult =
   | { readonly ok: true; readonly state: StepState }

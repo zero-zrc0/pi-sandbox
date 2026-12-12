@@ -20,7 +20,6 @@ import {
   normalizeHostPath,
   protectedPathsForGrant,
 } from "#sandbox/filesystem/path";
-import { jsonDigest } from "../../json";
 import { intersectNetworkScopes } from "./network-scope";
 import type { SensitivePath } from "../filesystem/sensitive-paths";
 
@@ -387,11 +386,7 @@ export function compilePermissionPlan(
     network: network.scope,
     metadataRead: input.metadataRead ?? "none",
   } as const;
-  const digest = jsonDigest(facts);
-  const plan: ExecutionPlan = deepFreeze({
-    ...facts,
-    digest,
-  });
+  const plan: ExecutionPlan = deepFreeze(facts);
   return { ok: true, plan };
 }
 
@@ -517,10 +512,9 @@ function validNetworkScope(value: unknown): boolean {
 }
 
 function validExecutionPlan(value: unknown): value is ExecutionPlan {
-  if (!isRecord(value) || !onlyKeys(value, ["version", "filesystem", "network", "metadataRead", "digest"]) ||
+  if (!isRecord(value) || !onlyKeys(value, ["version", "filesystem", "network", "metadataRead"]) ||
       value.version !== EXECUTION_PLAN_VERSION || !Array.isArray(value.filesystem) ||
-      !validNetworkScope(value.network) || (value.metadataRead !== "none" && value.metadataRead !== "all") ||
-      typeof value.digest !== "string" || !/^[0-9a-f]{64}$/u.test(value.digest)) return false;
+      !validNetworkScope(value.network) || (value.metadataRead !== "none" && value.metadataRead !== "all")) return false;
   return value.filesystem.every(rule => {
     if (!isRecord(rule) || typeof rule.path !== "string" || !rule.path ||
         (rule.granularity !== "file" && rule.granularity !== "directory")) return false;
@@ -537,7 +531,7 @@ function validExecutionPlan(value: unknown): value is ExecutionPlan {
   });
 }
 
-/** Capture a permission plan into a private copy; its digest is not a transport integrity check. */
+/** Capture a permission plan into a private copy. */
 export function captureExecutionPlan(value: unknown): ExecutionPlan | null {
   const captured = captureExecutionData(value);
   return validExecutionPlan(captured) ? deepFreeze(captured) : null;
@@ -546,13 +540,12 @@ export function captureExecutionPlan(value: unknown): ExecutionPlan | null {
 /** Capture and validate the host request independently from its permission rules. */
 export function captureExecutionRequest(value: unknown): SandboxExecutionRequest | null {
   const captured = captureExecutionData(value);
-  if (!isRecord(captured) || !onlyKeys(captured, ["plan", "requestId", "toolCallId", "actionDigest", "sessionId", "toolName",
+  if (!isRecord(captured) || !onlyKeys(captured, ["plan", "requestId", "toolCallId", "sessionId", "toolName",
     "mode", "policyRevision", "configRevision", "backendId", "start"])) return null;
   const plan = captureExecutionPlan(captured.plan);
   const start = captured.start;
   if (!plan || typeof captured.requestId !== "string" || !captured.requestId ||
       typeof captured.toolCallId !== "string" || !captured.toolCallId ||
-      typeof captured.actionDigest !== "string" || !captured.actionDigest ||
       typeof captured.sessionId !== "string" || !captured.sessionId ||
       typeof captured.toolName !== "string" || !captured.toolName ||
       (captured.mode !== "default" && captured.mode !== "read-only" && captured.mode !== "auto-review" &&

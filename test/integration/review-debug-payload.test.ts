@@ -50,9 +50,8 @@ it("records the reviewer request and response JSON in the debug log", { timeout:
     (context) => {
       const material = JSON.parse(context.messages.at(-1)?.content as string);
       return fauxAssistantMessage(JSON.stringify({
-        results: material.pendingOriginalCalls.map((call: { toolCallId: string; actionDigest: string }) => ({
+        results: material.pendingOriginalCalls.map((call: { toolCallId: string }) => ({
           toolCallId: call.toolCallId,
-          actionDigest: call.actionDigest,
           verdict: "approve",
         })),
       }));

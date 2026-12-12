@@ -17,7 +17,7 @@ import type {
   StepCapture,
   StepCaptureInput,
 } from "#approve-chain/contracts";
-import { reviewDigest } from "#approve-chain/context/types";
+import { canonicalJson } from "#approve-chain/policy/project-rules/types";
 import type { ReviewManifestCall, ReviewStepManifest } from "#approve-chain/context/types";
 
 /** Step key boundary of a per-call capture; the rest of the key is the call id. */
@@ -122,7 +122,6 @@ function perCallCaptureInput(event: StepFactsEvent, input: Record<string, unknow
         toolCallId: event.toolCallId,
         toolName: event.toolName,
         arguments: input,
-        argumentsDigest: reviewDigest(input),
         ...(event.parentToolCallId === undefined
           ? {}
           : { parentToolCallId: event.parentToolCallId }),
@@ -145,7 +144,7 @@ function manifestCaptureInput(
 ): StepCaptureInput | undefined {
   if (!Number.isSafeInteger(manifest.revision) || manifest.revision < 0) return undefined;
   if (manifestCall.toolName !== event.toolName) return undefined;
-  if (manifestCall.argumentsDigest !== reviewDigest(event.input)) return undefined;
+  if (canonicalJson(manifestCall.arguments) !== canonicalJson(event.input)) return undefined;
   const directCalls = manifest.directCalls.filter((call) =>
     call.toolCallId === event.toolCallId || !failedBeforeExecution?.has(call.toolCallId));
   if (registeredTools !== undefined && directCalls.some((call) => !registeredTools.includes(call.toolName))) {
@@ -162,7 +161,6 @@ function manifestCaptureInput(
       toolCallId: call.toolCallId,
       toolName: call.toolName,
       arguments: call.arguments,
-      argumentsDigest: call.argumentsDigest,
       ...(call.parentToolCallId === undefined
         ? {}
         : { parentToolCallId: call.parentToolCallId }),

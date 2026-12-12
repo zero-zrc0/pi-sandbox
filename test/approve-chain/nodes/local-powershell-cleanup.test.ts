@@ -5,7 +5,6 @@ import { collectStepPowerShellFacts } from "#approve-chain/nodes/analysis/powers
 import { createPolicyNode } from "#approve-chain/nodes/policy";
 import { PowerShellParser, resolveTrustedPowerShellEngine } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
 import { projectShellFacts } from "#approve-chain/nodes/policy/facts/shell";
-import { jsonDigest } from "../../../src/json";
 
 describe.skipIf(resolveTrustedPowerShellEngine() === undefined)("local PowerShell cleanup", () => {
   it.each([
@@ -19,7 +18,7 @@ describe.skipIf(resolveTrustedPowerShellEngine() === undefined)("local PowerShel
     const cwd = "E:\\AGENT";
     const args = { command };
     const captured = captureStep({ stepKey: "cleanup", sessionId: "cleanup", sourceEntryId: "test",
-      manifestRevision: 0, complete: true, directCalls: [{ toolCallId: "call", toolName: "powershell", arguments: args, argumentsDigest: jsonDigest(args) }] });
+      manifestRevision: 0, complete: true, directCalls: [{ toolCallId: "call", toolName: "powershell", arguments: args}] });
     if (!captured.ok) throw Error(captured.reason);
     const parser = new PowerShellParser();
     try {

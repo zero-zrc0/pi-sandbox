@@ -5,14 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   FileProjectRulesStore,
   createDefaultProjectRulesFs,
-  projectRulesParseCacheSize,
   type ProjectRulesChange,
   type ProjectRulesStoreDeps,
 } from "#approve-chain/policy/project-rules/storage";
 import {
   PROJECT_RULES_SCHEMA_VERSION,
-  canonicalJson,
-  sha256Hex,
   type ExactAction,
   type ProjectIdentity,
   type ProjectRulesFile,
@@ -26,11 +23,11 @@ const identity: ProjectIdentity = {
   rootPath: "/work/project",
   displayName: "project",
   slug: "project",
-  identityHash: "0123456789abcdef",
+
 };
 
 const argumentsValue = { command: "cat file.txt" };
-const argumentsDigest = sha256Hex(canonicalJson(argumentsValue));
+
 
 function rule(id: string, overrides: Partial<StoredProjectRule> = {}): StoredProjectRule {
   return {
@@ -41,11 +38,11 @@ function rule(id: string, overrides: Partial<StoredProjectRule> = {}): StoredPro
       contractVersion: 1,
       type: "exact_action",
       tool: { name: "bash", origin: "builtin", definitionRevision: "7" },
-      definitionDigest: "definition-digest",
+      definition: { revision: "definition-version" },
       arguments: argumentsValue,
-      argumentsDigest,
+
       cwd: "/work/project",
-      environmentDigest: "environment-digest",
+      execution: { platform: "linux", sandbox: { enabled: true, backend: "environment-version", configuration: {} } },
       requiredScopes: [{ surface: "bash", target: "cat file.txt", access: "other" }],
     },
     provenance: {
@@ -112,39 +109,27 @@ function makeStore(options: StoreOptions = {}) {
 
 async function writeRules(path: string, value: unknown): Promise<void> {
   await mkdir(join(path, ".."), { recursive: true });
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  await writeFile(path, `${JSON.stringify({ schemaVersion: 1, projects: [value] }, null, 2)}\n`, "utf8");
 }
 
 describe("project rules file loading", () => {
   it("reports a missing file as revision 0 and creates nothing", async () => {
     const { store, directory } = makeStore();
     await expect(store.load()).resolves.toEqual({ kind: "missing", path: join(directory, "project-rules.json"), revision: 0 });
-    expect(store.cacheSize()).toBe(0);
     await expect(readdir(directory)).rejects.toThrow();
   });
 
-  it("loads and caches an available file", async () => {
+  it("loads and parses an available file on each read", async () => {
     const { store, filePath } = makeStore();
     await writeRules(filePath, rulesFile(3));
     const first = await store.load();
     expect(first).toMatchObject({ kind: "available", path: filePath });
     if (first.kind !== "available") throw new Error("expected available");
     expect(first.file.revision).toBe(3);
-    expect(first.contentHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(store.cacheSize()).toBe(1);
-
     const second = await store.load();
     if (second.kind !== "available") throw new Error("expected available");
-    // A cache hit returns the same frozen parse.
-    expect(second.file).toBe(first.file);
-    expect(second.contentHash).toBe(first.contentHash);
-
-    store.clearCache();
-    expect(store.cacheSize()).toBe(0);
-    const third = await store.load();
-    if (third.kind !== "available") throw new Error("expected available");
-    expect(third.file).not.toBe(first.file);
-    expect(third.file.revision).toBe(3);
+    expect(second.file).toEqual(first.file);
+    expect(second.file).not.toBe(first.file);
   });
 
   it("reparses when external content changes", async () => {
@@ -155,42 +140,10 @@ describe("project rules file loading", () => {
     const second = await store.load();
     if (first.kind !== "available" || second.kind !== "available") throw new Error("expected available");
     expect(second.file.revision).toBe(4);
-    expect(second.contentHash).not.toBe(first.contentHash);
-    // Writing identical content again reuses the cached parse.
     const third = await store.load();
     if (third.kind !== "available") throw new Error("expected available");
-    expect(third.file).toBe(second.file);
-  });
-
-  it("keeps the parsed-file cache bounded and evicts the least recently used project", async () => {
-    const stores = Array.from({ length: 65 }, (_, index) => makeStore({ directory: join(root, `project-${index}`) }));
-    const references: unknown[] = [];
-    for (let index = 0; index < 64; index += 1) {
-      const { store, filePath } = stores[index]!;
-      await writeRules(filePath, rulesFile(1));
-      const loaded = await store.load();
-      if (loaded.kind !== "available") throw new Error("expected available");
-      references[index] = loaded.file;
-    }
-    expect(projectRulesParseCacheSize()).toBeLessThanOrEqual(64);
-    // Touch the first project, so the second one is now the least recently used.
-    const refreshed = await stores[0]!.store.load();
-    if (refreshed.kind !== "available") throw new Error("expected available");
-    expect(refreshed.file).toBe(references[0]);
-
-    const last = stores[64]!;
-    await writeRules(last.filePath, rulesFile(1));
-    const loadedLast = await last.store.load();
-    if (loadedLast.kind !== "available") throw new Error("expected available");
-    expect(projectRulesParseCacheSize()).toBeLessThanOrEqual(64);
-
-    // The touched project is still cached; the untouced second project was evicted.
-    const againFirst = await stores[0]!.store.load();
-    if (againFirst.kind !== "available") throw new Error("expected available");
-    expect(againFirst.file).toBe(references[0]);
-    const againSecond = await stores[1]!.store.load();
-    if (againSecond.kind !== "available") throw new Error("expected available");
-    expect(againSecond.file).not.toBe(references[1]);
+    expect(third.file).toEqual(second.file);
+    expect(third.file).not.toBe(second.file);
   });
 
   it("maps corrupt JSON, unknown schema versions and identity mismatches separately", async () => {
@@ -202,12 +155,12 @@ describe("project rules file loading", () => {
     await writeRules(filePath, { ...rulesFile(1), schemaVersion: 7 });
     expect(await store.load()).toMatchObject({ kind: "unavailable", category: "unknown-schema" });
 
-    await writeRules(filePath, { ...rulesFile(1), identity: { ...identity, identityHash: "ffffffffffffffff" } });
-    expect(await store.load()).toMatchObject({ kind: "unavailable", category: "identity-mismatch" });
+    await writeRules(filePath, { ...rulesFile(1), identity: { ...identity, displayName: "other" } });
+    expect(await store.load()).toMatchObject({ kind: "available" });
 
     await writeRules(filePath, rulesFile(1));
     const otherIdentity = makeStore({ identity: { ...identity, rootPath: "/work/other" }, directory: join(root, "project") });
-    expect(await otherIdentity.store.load()).toMatchObject({ kind: "unavailable", category: "identity-mismatch" });
+    expect(await otherIdentity.store.load()).toMatchObject({ kind: "missing", revision: 0 });
   });
 
   it("rejects a directory at the rules path and oversized files", async () => {
@@ -250,6 +203,23 @@ describe("project rules file loading", () => {
 });
 
 describe("project rules atomic commit", () => {
+  it("retains both projects when independent stores commit concurrently to the shared file", async () => {
+    const first = makeStore();
+    const otherIdentity = { rootPath: "/work/other", displayName: "other", slug: "other" };
+    const second = makeStore({ identity: otherIdentity });
+    const [a, b] = await Promise.all([
+      first.store.commit(applyChange([rule("rule-0123456789abcdef01234567")]), 0),
+      second.store.commit(applyChange([rule("rule-fedcba9876543210fedcba98")]), 0),
+    ]);
+    expect(a.kind).toBe("committed");
+    expect(b.kind).toBe("committed");
+    const firstLoaded = await first.store.load();
+    const secondLoaded = await second.store.load();
+    expect(firstLoaded).toMatchObject({ kind: "available", file: { revision: 1, identity, rules: [{ id: "rule-0123456789abcdef01234567" }] } });
+    expect(secondLoaded).toMatchObject({ kind: "available", file: { revision: 1, identity: otherIdentity, rules: [{ id: "rule-fedcba9876543210fedcba98" }] } });
+    const contents = JSON.parse(await readFile(first.filePath, "utf8")) as { projects: unknown[] };
+    expect(contents.projects).toHaveLength(2);
+  });
   it("creates the project directory and writes revision 1 from a missing file", async () => {
     const { store, filePath } = makeStore();
     const result = await store.commit(applyChange([rule("rule-0123456789abcdef01234567")]), 0);
@@ -260,7 +230,7 @@ describe("project rules atomic commit", () => {
     await expect(readFile(filePath, "utf8")).resolves.toMatch(/\n$/);
   });
 
-  it("bumps the revision on an existing file and updates the cache", async () => {
+  it("bumps the revision on an existing file", async () => {
     const { store, filePath } = makeStore();
     await writeRules(filePath, rulesFile(3));
     const result = await store.commit(applyChange([rule("rule-0123456789abcdef01234567")]), 3);
@@ -281,13 +251,13 @@ describe("project rules atomic commit", () => {
       apply: (input) => {
         seenRevision = input.revision;
         seenRules = input.file.rules;
-        seenIdentity = input.file.identity.identityHash;
+        seenIdentity = input.file.identity.rootPath;
         return { kind: "apply", rules: [], tombstones: [] };
       },
     }, 0);
     expect(seenRevision).toBe(0);
     expect(seenRules).toEqual([]);
-    expect(seenIdentity).toBe(identity.identityHash);
+    expect(seenIdentity).toBe(identity.rootPath);
   });
 
   it("does not create the rules file for a no-change on a missing file", async () => {
@@ -494,11 +464,11 @@ describe("service over the real file store", () => {
   const action: ExactAction = {
     requestId: "req-1",
     tool: { name: "bash", origin: "builtin", definitionRevision: "7" },
-    definitionDigest: "definition-digest",
+    definition: { revision: "definition-version" },
     arguments: argumentsValue,
-    argumentsDigest,
+
     cwd: "/work/project",
-    environmentDigest: "environment-digest",
+    execution: { platform: "linux", sandbox: { enabled: true, backend: "environment-version", configuration: {} } },
     scopes: [{ id: "s1", surface: "bash", target: "cat file.txt", access: "other" }],
   };
 
@@ -546,7 +516,7 @@ describe("service over the real file store", () => {
     const revoked = loaded.file.rules.find((item) => item.id === ruleId);
     expect(revoked).toMatchObject({ status: "revoked", revocation: { actor: "user-1", reason: "no longer needed" } });
     expect(loaded.file.tombstones).toEqual([
-      { ruleId, effect: "allow", matchDigest: expect.any(String), revokedAt: "2026-01-02T00:00:00.000Z", revision: 2 },
+      { ruleId, effect: "allow", revokedAt: "2026-01-02T00:00:00.000Z", revision: 2 },
     ]);
     // A revoked rule no longer evaluates as an allow.
     expect((await rules.evaluate(action)).kind).toBe("none");
@@ -562,7 +532,7 @@ describe("service over the real file store", () => {
     const ruleId = "rule-0123456789abcdef01234567";
     await store.commit(applyChange([matchedRule(ruleId)]), 0);
     const rules = service(store);
-    const evaluation = await rules.evaluate({ ...action, definitionDigest: "definition-digest-2" });
+    const evaluation = await rules.evaluate({ ...action, definition: { revision: "definition-version-2" } });
     expect(evaluation.kind).toBe("none");
     if (evaluation.kind !== "none") throw new Error("expected none");
     expect(evaluation.needsReviewRuleIds).toEqual([ruleId]);

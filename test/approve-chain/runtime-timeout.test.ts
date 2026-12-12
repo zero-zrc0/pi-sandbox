@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import { captureStep } from "#approve-chain/contracts";
 import { orderChainNodes, runStepChain } from "../../src/approve-chain/step/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
@@ -10,14 +9,14 @@ describe("reviewer timeout", () => {
   it("uses the fixed base execution method when a node overrides it", async () => {
     const args = { command: "example" };
     const capture = captureStep({ stepKey: "fixed-entry", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
-      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }] });
+      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args}] });
     if (!capture.ok) throw new Error("valid call was rejected");
     class Node extends ApprovalNode {
       override execute(): never { throw new Error("override must not run"); }
       evaluate() { return { decisions: [{ toolCallId: "call", decision: "deny" as const, reason: { code: "RULE_DENIED" as const } }] }; }
     }
     const result = await runStepChain({ capture: capture.capture, generation: 1,
-      units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
+      units: [{ toolCallId: "call", unitId: "unit",  reason: "pending" }],
       nodes: [{ position: "user", priority: 1, node: new Node({ id: "test/node" }) }],
     });
     expect(result.ok && result.results).toMatchObject([{ toolCallId: "call", decision: "deny" }]);
@@ -40,14 +39,14 @@ describe("approval runtime faults", () => {
     t.onTestFinished(() => { vi.useRealTimers(); });
     const args = { command: "example" };
     const capture = captureStep({ stepKey: "node-timeout", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
-      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }] });
+      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args}] });
     if (!capture.ok) throw new Error("valid call was rejected");
     let started!: () => void;
     const nodeStarted = new Promise<void>((resolve) => { started = resolve; });
     let nodeSignal: AbortSignal | undefined;
     let laterRan = false;
     const run = runStepChain({ capture: capture.capture, generation: 1,
-      units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
+      units: [{ toolCallId: "call", unitId: "unit",  reason: "pending" }],
       nodes: [
         { position: "user", priority: 1, timeoutMs: 1_000, node: createBuiltinApprovalNode("slow", {
           evaluate: (context) => { nodeSignal = context.signal; started(); return new Promise(() => {}); },
@@ -67,13 +66,13 @@ describe("approval runtime faults", () => {
   it.for([false, true])("handles a large fault result for a call with elevation=%s", async (elevation) => {
     const args = { command: "example" };
     const capture = captureStep({ stepKey: "large-fault", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
-      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args),
+      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args,
         ...(elevation ? { hostExecutionRequest: { reason: "run once", elevation: { tier: "host" as const } } } : {}) }],
     });
     if (!capture.ok) throw new Error("valid call was rejected");
     const result = await runStepChain({ capture: capture.capture, generation: 1,
       units: Array.from({ length: 256 }, (_, index) => ({ toolCallId: "call", unitId: `unit-${index}`,
-        actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" })),
+         reason: "pending" })),
       nodes: [{ position: "user", priority: 1, node: createBuiltinApprovalNode("fault", {
         evaluate: () => { throw new Error("failure".repeat(300)); },
       }) }],
@@ -85,11 +84,11 @@ describe("approval runtime faults", () => {
   it("accepts a node resubmitting the same decision without fault", async () => {
     const args = { command: "read" };
     const capture = captureStep({ stepKey: "grant-step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
-      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }] });
+      directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args}] });
     if (!capture.ok) throw new Error("valid call was rejected");
     const allow = () => ({ decisions: [{ toolCallId: "call", decision: "allow" as const }] });
     const result = await runStepChain({ capture: capture.capture, generation: 1,
-      units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
+      units: [{ toolCallId: "call", unitId: "unit",  reason: "pending" }],
       nodes: [
         { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: allow }) },
         { position: "user", priority: 1, node: createBuiltinApprovalNode("grant", { evaluate: allow }) },
@@ -107,15 +106,15 @@ describe("approval runtime faults", () => {
     const args = { command: "example" };
     const capture = captureStep({ stepKey: "fault-batch", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
       directCalls: [
-        { toolCallId: "ordinary", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) },
-        { toolCallId: "elevation", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args),
+        { toolCallId: "ordinary", toolName: "bash", arguments: args},
+        { toolCallId: "elevation", toolName: "bash", arguments: args,
           hostExecutionRequest: { reason: "run once", elevation: { tier: "host" } } },
       ],
     });
     if (!capture.ok) throw new Error("valid batch was rejected");
     const units = capture.capture.directCalls.flatMap((call) =>
       Array.from({ length: call.toolCallId === "ordinary" ? 255 : 2 }, (_, index) => ({
-        toolCallId: call.toolCallId, unitId: `${call.toolCallId}-${index}`, actionDigest: call.digest, reason: "pending",
+        toolCallId: call.toolCallId, unitId: `${call.toolCallId}-${index}`,  reason: "pending",
       })));
     const result = await runStepChain({ capture: capture.capture, units, generation: 1,
       nodes: [{ position: "user", priority: 1, node: createBuiltinApprovalNode("fault", { evaluate: () => { throw new Error("failure"); } }) }],
@@ -129,14 +128,14 @@ describe("approval runtime faults", () => {
   it("limits a model failure to pending calls and continues with the next node", async () => {
     const calls = ["a", "b"].map((id) => {
       const args = { command: id };
-      return { toolCallId: id, toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) };
+      return { toolCallId: id, toolName: "bash", arguments: args};
     });
     const capture = captureStep({ stepKey: "model-fault", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid batch was rejected");
     let nextRan = false;
     const result = await runStepChain({
       capture: capture.capture,
-      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
+      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`,  reason: "pending" })),
       generation: 1,
       nodes: [
         { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
@@ -157,7 +156,7 @@ describe("approval runtime faults", () => {
   it("rejects a reviewer submission against an already delivered sibling", async () => {
     const calls = ["a", "b"].map((id) => {
       const args = { command: id };
-      return { toolCallId: id, toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) };
+      return { toolCallId: id, toolName: "bash", arguments: args};
     });
     const capture = captureStep({ stepKey: "sealed-sibling", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid batch was rejected");
@@ -166,7 +165,7 @@ describe("approval runtime faults", () => {
     const early = delivery.join("a");
     let seen: readonly string[] = [];
     const result = await runStepChain({ capture: capture.capture, generation: 1, delivery,
-      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
+      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`,  reason: "pending" })),
       nodes: [
         { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
           { toolCallId: "a", decision: "allow" as const },
@@ -196,7 +195,7 @@ describe("approval runtime faults", () => {
         toolCallId: "fault-call",
         toolName: "bash",
         arguments: args,
-        argumentsDigest: reviewDigest(args),
+
       }],
     });
     if (!capture.ok) throw new Error("valid fault call was rejected");
@@ -206,7 +205,7 @@ describe("approval runtime faults", () => {
       units: [{
         toolCallId: "fault-call",
         unitId: "fault-unit",
-        actionDigest: capture.capture.directCalls[0]!.digest,
+
         reason: "structure:unit:fault-call",
       }],
       generation: 1,
@@ -238,14 +237,14 @@ describe("step facts", () => {
       sourceEntryId: "facts-entry",
       manifestRevision: 1,
       complete: true,
-      directCalls: [{ toolCallId: "facts-call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }],
+      directCalls: [{ toolCallId: "facts-call", toolName: "bash", arguments: args}],
     });
     if (!capture.ok) throw new Error("valid facts call was rejected");
     const view = Object.freeze({ commandText: args.command, commands: [], programCalls: [], workingDirectory: "/workspace", pathRuleCandidates: [], externalAccesses: [], parsed: true, parseUnresolved: false });
     const observed: Array<{ bashPrograms?: unknown; selectedFilePaths?: unknown }> = [];
     const result = await runStepChain({
       capture: capture.capture,
-      units: [{ toolCallId: "facts-call", unitId: "facts-unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
+      units: [{ toolCallId: "facts-call", unitId: "facts-unit",  reason: "pending" }],
       generation: 1,
       bashPrograms: { "facts-call": view },
       selectedFilePaths: { "facts-call": "/workspace/selected.txt" },
@@ -282,7 +281,7 @@ describe("approval audit", () => {
   it("records an accepted denial with step identity before delivering it while a sibling waits", async () => {
     const calls = ["a", "b"].map((id) => {
       const args = { command: id };
-      return { toolCallId: id, toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) };
+      return { toolCallId: id, toolName: "bash", arguments: args};
     });
     const capture = captureStep({ stepKey: "audit-step", sessionId: "audit-session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid audit batch was rejected");
@@ -292,7 +291,7 @@ describe("approval audit", () => {
     let delivered = false;
     const input = {
       capture: capture.capture,
-      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
+      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`,  reason: "pending" })),
       generation: 3,
       nodes: [{ position: "front" as const, priority: null, node: createBuiltinApprovalNode("deny-node", { evaluate: () => ({ decisions: [
         { toolCallId: "a", decision: "deny" as const, reason: { code: "RULE_DENIED" as const } },
@@ -310,7 +309,7 @@ describe("approval audit", () => {
       (event.changes as Array<{ nodeId: string }>).some((change) => change.nodeId === "deny-node"));
     expect(accepted).toBeGreaterThanOrEqual(0);
     expect(accepted).toBeLessThan(events.findIndex((event) => event.kind === "delivery"));
-    expect(events[accepted]).toMatchObject({ sessionId: "audit-session", stepKey: "audit-step", generation: 3, captureDigest: capture.capture.digest });
+    expect(events[accepted]).toMatchObject({ sessionId: "audit-session", stepKey: "audit-step", generation: 3});
     release();
     expect((await run).ok).toBe(true);
   });
@@ -320,7 +319,7 @@ describe("per-call delivery", () => {
   it("delivers the first human response without waiting for the other prompt", async () => {
     const calls = ["a", "b"].map((id) => {
       const args = { command: id };
-      return { toolCallId: id, toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) };
+      return { toolCallId: id, toolName: "bash", arguments: args};
     });
     const capture = captureStep({ stepKey: "human-step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid batch was rejected");
@@ -331,7 +330,7 @@ describe("per-call delivery", () => {
     let secondFinished = false;
     const second = delivery.join("b").then((outcome) => { secondFinished = true; return outcome; });
     const run = runStepChain({ capture: capture.capture,
-      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
+      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`,  reason: "pending" })),
       generation: 1,
       nodes: [{ position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
         { toolCallId: "a", decision: "ask" as const, reason: { code: "UNKNOWN_DENIED" as const, detail: "pending" } },
@@ -354,7 +353,7 @@ describe("per-call delivery", () => {
   it("waits for a later restriction before delivering an allowed call", async () => {
     const calls = ["a", "b"].map((id) => {
       const args = { command: id };
-      return { toolCallId: id, toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) };
+      return { toolCallId: id, toolName: "bash", arguments: args};
     });
     const capture = captureStep({ stepKey: "restriction-step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid batch was rejected");
@@ -367,7 +366,7 @@ describe("per-call delivery", () => {
     const delivered: string[] = [];
     const run = runStepChain({
       capture: capture.capture,
-      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
+      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`,  reason: "pending" })),
       generation: 1,
       nodes: [
         { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
@@ -403,7 +402,7 @@ describe("per-call delivery", () => {
   it("delivers an allowed call before a model reviewer finishes its pending sibling", async () => {
     const calls = ["a", "b"].map((id) => {
       const args = { command: id };
-      return { toolCallId: id, toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) };
+      return { toolCallId: id, toolName: "bash", arguments: args};
     });
     const capture = captureStep({ stepKey: "early-step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid batch was rejected");
@@ -413,7 +412,7 @@ describe("per-call delivery", () => {
     const delivered: string[] = [];
     const run = runStepChain({
       capture: capture.capture,
-      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
+      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`,  reason: "pending" })),
       generation: 1,
       nodes: [
         { position: "front", priority: null, node: createBuiltinApprovalNode("policy", { evaluate: () => ({ decisions: [
@@ -439,13 +438,13 @@ describe("human review endings", () => {
   function input() {
     const calls = ["a", "b"].map((id) => {
       const args = { command: id };
-      return { toolCallId: id, toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) };
+      return { toolCallId: id, toolName: "bash", arguments: args};
     });
     const capture = captureStep({ stepKey: "human-ending", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid batch was rejected");
     return {
       capture: capture.capture,
-      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`, actionDigest: call.digest, reason: "pending" })),
+      units: capture.capture.directCalls.map((call) => ({ toolCallId: call.toolCallId, unitId: `${call.toolCallId}-unit`,  reason: "pending" })),
       generation: 1,
       nodes: [{ position: "front" as const, priority: null, node: createBuiltinApprovalNode("policy", {
         evaluate: () => ({ decisions: [

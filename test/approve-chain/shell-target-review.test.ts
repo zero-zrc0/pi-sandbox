@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,8 +14,7 @@ function call(toolName: string, command: string): CallState {
     toolCallId: "call-1",
     toolName,
     arguments: { command },
-    argumentsDigest: "digest",
-    digest: "digest",
+
     decision: "unknown",
     source: "structure-analysis",
     history: [],
@@ -50,7 +49,7 @@ describe("shellTargetReview", () => {
     expect(shellTargetReview({ call: input, bashView: view })).toEqual({
       targets: [{
         requestedPath,
-        actualPath: join(actualDirectory, "result.txt"),
+        actualPath: join(realpathSync(actualDirectory), "result.txt"),
         effect: "write",
       }],
       unknown: false,
@@ -76,7 +75,7 @@ describe("shellTargetReview", () => {
     const command = `Set-Content -LiteralPath '${requestedPath}' -Value result`;
     const input = call("powershell", command);
     const view = {
-      callDigest: input.digest,
+      toolCallId: input.toolCallId,
       commandText: command,
       cwd: root,
       result: {},
@@ -92,7 +91,7 @@ describe("shellTargetReview", () => {
     } as unknown as PowerShellProgramFactsView;
 
     expect(shellTargetReview({ call: input, powershellView: view })).toEqual({
-      targets: [{ requestedPath, actualPath: join(actualDirectory, "result.txt"), effect: "write" }],
+      targets: [{ requestedPath, actualPath: join(realpathSync(actualDirectory), "result.txt"), effect: "write" }],
       unknown: false,
     });
     expect(input.arguments.command).toBe(command);

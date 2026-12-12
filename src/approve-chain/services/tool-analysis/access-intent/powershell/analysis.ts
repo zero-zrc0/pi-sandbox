@@ -1,4 +1,3 @@
-import { jsonDigest } from "../../../../../json";
 import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
 import { PathNormalizer } from "#approve-chain/path/path-normalizer";
 import type {
@@ -33,7 +32,7 @@ export interface PowerShellCallAnalysis {
 }
 
 export interface PowerShellProgramFactsView {
-  readonly callDigest: string;
+  readonly toolCallId: string;
   readonly commandText: string;
   readonly cwd: string;
   readonly result: PowerShellParseResult;
@@ -42,26 +41,22 @@ export interface PowerShellProgramFactsView {
 
 export interface PowerShellAnalysisCall {
   readonly toolCallId: string;
-  readonly digest: string;
 }
 
 export function powerShellUnitId(
   toolCallId: string,
-  callDigest: string,
   extent: SourceExtent,
 ): string {
-  const digest = jsonDigest({ toolCallId, callDigest, start: extent.start, end: extent.end }).slice(0, 16);
-  return `${toolCallId}:u${extent.start}-${extent.end}:${digest}`;
+  return `${toolCallId}:u${extent.start}-${extent.end}`;
 }
 
 function operationId(
   toolCallId: string,
-  callDigest: string,
   kind: string,
   extent: SourceExtent,
+  index: number,
 ): string {
-  const digest = jsonDigest({ toolCallId, callDigest, kind, start: extent.start, end: extent.end }).slice(0, 16);
-  return `${toolCallId}:op:${extent.start}-${extent.end}:${digest}`;
+  return `${toolCallId}:op:${kind}:${extent.start}-${extent.end}:${index}`;
 }
 
 function unknown<T>(reason: string): Knowledge<T> {
@@ -146,13 +141,14 @@ function resolvedLocation(
 function operationForLanguageFact(
   call: PowerShellAnalysisCall,
   operation: PowerShellParseSummary["languageOperations"][number],
+  index: number,
   unitId: string,
   cwd: string | undefined,
   workspaceRoot: string,
   flavor: PathFlavor,
   normalizer: PathNormalizer,
 ): ShellOperationFact {
-  const id = operationId(call.toolCallId, call.digest, operation.kind, operation);
+  const id = operationId(call.toolCallId, `language-${operation.kind}`, operation, index);
   if (operation.kind === "location-change") {
     const location = resolvedLocation(operation.target, cwd, workspaceRoot, flavor, normalizer);
     if (location !== undefined) {
@@ -323,7 +319,7 @@ export function analyzePowerShellParse(input: {
   const summary = input.result.summary;
   const units = Object.freeze(summary.units.map((extent) => Object.freeze({
     ...extent,
-    unitId: powerShellUnitId(input.call.toolCallId, input.call.digest, extent),
+    unitId: powerShellUnitId(input.call.toolCallId, extent),
     text: input.commandText.slice(extent.start, extent.end),
   })));
   if (units.length === 0 || units.some((unit) => unit.text.length === 0)) {
@@ -360,12 +356,13 @@ export function analyzePowerShellParse(input: {
     contextStates.push({ offset: operation.start, context: currentContext });
   }
   const languageFactsByExtent = new Map<string, ShellOperationFact[]>();
-  for (const operation of orderedLanguageOperations) {
+  for (const [index, operation] of orderedLanguageOperations.entries()) {
     const unitId = unitForExtent(units, operation);
     const context = contextBefore(operation.start, contextStates, initialContext);
     const fact = operationForLanguageFact(
       input.call,
       operation,
+      index,
       unitId,
       context.environmentStable ? context.cwd : undefined,
       workspaceRoot,
@@ -394,7 +391,7 @@ export function analyzePowerShellParse(input: {
     }));
   }
   const programInvocations: ProgramInvocation[] = [];
-  for (const programCall of summary.programCalls) {
+  for (const [index, programCall] of summary.programCalls.entries()) {
     const extent = { start: programCall.start, end: programCall.end };
     const unitId = unitForExtent(units, extent);
     const context = contextBefore(programCall.start, contextStates, initialContext);
@@ -411,7 +408,7 @@ export function analyzePowerShellParse(input: {
       argv.value.every(argument => !argument.startsWith("-")) &&
       !summary.languageOperations.some(operation => operation.start < extent.end && operation.end > extent.start)) {
       operations.push(Object.freeze({
-        operationId: operationId(input.call.toolCallId, input.call.digest, "literal-output", extent),
+        operationId: operationId(input.call.toolCallId, "literal-output", extent, index),
         unitId, owner: "powershell", effects: known<readonly ShellEffect[]>([]),
         fileTargets: known<readonly FileTargetFact[]>([]), networkTargets: known<readonly NetworkTargetFact[]>([]),
         dynamicExecution: known(false), processSpawn: known(false), complete: true, source: "powershell-parser",
@@ -419,7 +416,7 @@ export function analyzePowerShellParse(input: {
       continue;
     }
     if (isPowerShellNativeCandidate(programCall)) {
-      const id = operationId(input.call.toolCallId, input.call.digest, "program", extent);
+      const id = operationId(input.call.toolCallId, "program", extent, index);
       const adapted = analyzeExternalProgram({
         operationId: id,
         unitId,

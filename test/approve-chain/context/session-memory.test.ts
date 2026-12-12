@@ -8,6 +8,7 @@
  * implementation.
  */
 import { describe, expect, it, vi } from "vitest";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
   BranchSummaryEntry,
   CompactionEntry,
@@ -31,8 +32,6 @@ import type {
 } from "@earendil-works/pi-ai";
 import {
   REVIEW_MEMORY_LIMITS as SHARED_LIMITS,
-  reviewDigest,
-  type ReviewTranscriptEntry,
   type ReviewView,
 } from "#approve-chain/context/types";
 import {
@@ -40,7 +39,6 @@ import {
   REVIEW_MEMORY_LIMITS,
   type ReviewerHostSession,
   type ReviewerSessionMemory,
-  type ReviewToolEvent,
 } from "#approve-chain/context/session-memory";
 
 // ---------------------------------------------------------------------------
@@ -409,7 +407,6 @@ describe("session memory initialization", () => {
         toolCallId: "call-1",
         toolName: "bash",
         arguments: { command: "ls" },
-        argumentsDigest: reviewDigest({ command: "ls" }),
       }],
     });
     expect(result.view.authorization).toEqual([
@@ -543,11 +540,10 @@ describe("session memory initialization", () => {
       view: undefined,
       historyVersion: 0,
       captureSeq: 0,
-      pendingEvents: 0,
     });
   });
 
-  it("state() reports the published view, counters and no pending events", () => {
+  it("state() reports the published view and counters", () => {
     const state = new FakeHostState();
     state.append(messageEntry("u1", userMessage("hi")));
     const memory = createMemory(state);
@@ -559,7 +555,6 @@ describe("session memory initialization", () => {
     expect(snapshot.view).toBe(view);
     expect(snapshot.historyVersion).toBe(0);
     expect(snapshot.captureSeq).toBe(1);
-    expect(snapshot.pendingEvents).toBe(0);
     expect(Object.isFrozen(snapshot)).toBe(true);
   });
 
@@ -580,7 +575,6 @@ describe("session memory initialization", () => {
     expect(REVIEW_MEMORY_LIMITS.maxTranscriptEntries).toBe(8_192);
     expect(REVIEW_MEMORY_LIMITS.maxAuthorizationEntries).toBe(2_048);
     expect(REVIEW_MEMORY_LIMITS.maxViewBytes).toBe(16 * 1024 * 1024);
-    expect(REVIEW_MEMORY_LIMITS.maxToolEvents).toBe(8_192);
     expect(REVIEW_MEMORY_LIMITS.maxIncrementalEntries).toBe(4_096);
   });
 });
@@ -590,7 +584,7 @@ describe("session memory initialization", () => {
 // ---------------------------------------------------------------------------
 
 describe("session memory dispose", () => {
-  it("dispose clears the view, counters, pending events and host reader", () => {
+  it("dispose clears the view, counters and host reader", () => {
     const state = new FakeHostState();
     state.append(messageEntry("u1", userMessage("hi")));
     const memory = createMemory(state);
@@ -610,7 +604,6 @@ describe("session memory dispose", () => {
       view: undefined,
       historyVersion: 0,
       captureSeq: 0,
-      pendingEvents: 0,
     });
   });
 
@@ -621,21 +614,13 @@ describe("session memory dispose", () => {
     expect(memory.capture("")).toEqual({ ok: false, reason: "disposed" });
   });
 
-  it("is idempotent and ignores notes and tool events after dispose", () => {
+  it("is idempotent and ignores notes after dispose", () => {
     const memory = createMemory(new FakeHostState());
     memory.dispose();
     memory.dispose();
     memory.noteUserInput("ignored");
     memory.noteNavigation();
     memory.requestHistoryRebuild();
-    memory.recordToolEvent({
-      kind: "call",
-      sessionId: "session-1",
-      toolCallId: "call-1",
-      toolName: "bash",
-      input: { command: "ls" },
-    });
-    expect(memory.state().pendingEvents).toBe(0);
     expect(memory.capture("owner-1")).toEqual({ ok: false, reason: "disposed" });
   });
 
@@ -865,7 +850,6 @@ describe("incremental suffix synchronization", () => {
         toolCallId: "call-2",
         toolName: "read",
         arguments: { path: "a.txt" },
-        argumentsDigest: reviewDigest({ path: "a.txt" }),
       }],
     });
     expect(second.view.historyVersion).toBe(0);
@@ -1092,9 +1076,9 @@ describe("incremental suffix synchronization", () => {
     expect(second.view.historyVersion).toBe(1);
     const userEntry = second.view.transcript[0];
     expect(userEntry).toMatchObject({
-      entryKey: "u1:user:0",
-      kind: "user",
-      content: "first request",
+      entryKey: "u1:extension:context-edit",
+      kind: "extension",
+      content: expect.stringContaining("first request"),
       edited: true,
     });
   });
@@ -1176,743 +1160,48 @@ describe("snapshot validity", () => {
   });
 });
 
-describe("capacity limits", () => {
-  it("truncates the oldest transcript entries at the transcript limit", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("first")));
-    state.append(messageEntry("a1", assistantMessage([{ type: "text", text: "answer" }])));
-    const memory = createMemory(state, { limits: { maxTranscriptEntries: 1 } });
-
-    const view = captureView(memory).view;
-    expect(view.transcript.map((entry) => entry.entryKey)).toEqual(["a1:assistant:0"]);
-    expect(memory.state().failure).toBeUndefined();
-    expect(memory.initialized).toBe(true);
-  });
-
-  it("publishes a transcript exactly at the transcript limit", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("first")));
-    state.append(messageEntry("a1", assistantMessage([{ type: "text", text: "answer" }])));
-    const memory = createMemory(state, { limits: { maxTranscriptEntries: 2 } });
-    expect(captureView(memory).view.transcript).toHaveLength(2);
-  });
-
-  it("truncates completed tool pairs as one unit when results settle out of order", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("a1", assistantMessage([
-      toolCall("call-a", "bash", { command: "first" }),
-      toolCall("call-b", "grep", { pattern: "needle" }),
-    ])));
-    state.append(messageEntry("r-b", toolResultMessage("call-b", "grep", "denied", { isError: true })));
-    state.append(messageEntry("r-a", toolResultMessage("call-a", "bash", "done")));
-    const memory = createMemory(state, { limits: { maxTranscriptEntries: 1 } });
-
-    const transcript = captureView(memory).view.transcript;
-    expect(transcript.map((entry) => entry.entryKey)).toEqual(["call:call-b", "result:call-b"]);
-    expect(transcript[1]?.tool).toMatchObject({ callId: "call-b", isError: true });
-  });
-
-  it("removes a complete tool pair when the byte budget cannot retain it", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("a1", assistantMessage([toolCall("call-1", "bash", { command: "run" })])));
-    state.append(messageEntry("r1", toolResultMessage("call-1", "bash", "done")));
-    const memory = createMemory(state, { limits: { maxViewBytes: 16 } });
-
-    const transcript = captureView(memory).view.transcript;
-    expect(transcript).toEqual([]);
-    expect(transcript.some((entry) => entry.tool?.callId === "call-1")).toBe(false);
-  });
-
-  it("limits a large UTF-8 transcript without repeatedly serializing the full view", () => {
-    const state = new FakeHostState();
-    for (let index = 0; index < 80; index += 1) {
-      state.append(messageEntry(`a${index}`, assistantMessage([{ type: "text", text: `内容-${index}-${"字".repeat(40)}` }])));
-    }
-    const memory = createMemory(state, { limits: { maxViewBytes: 2_500 } });
-    const original = JSON.stringify;
-    let wholeViews = 0;
-    const spy = vi.spyOn(JSON, "stringify").mockImplementation(((value: unknown, ...rest: unknown[]) => {
-      if (typeof value === "object" && value !== null && "captureSeq" in value && "transcript" in value) wholeViews += 1;
-      return Reflect.apply(original, JSON, [value, ...rest]);
-    }) as typeof JSON.stringify);
-    try {
-      const view = captureView(memory).view;
-      expect(view.transcript.length).toBeGreaterThan(0);
-      expect(view.transcript.at(-1)?.content).toContain("内容-79-");
-      expect(Buffer.byteLength(original(view), "utf8")).toBeLessThanOrEqual(2_500);
-      expect(wholeViews).toBeLessThanOrEqual(2);
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it("truncates the oldest authorization entries at the authorization limit", () => {
+describe("session history retention", () => {
+  it("keeps user and assistant history for later model-specific window selection", () => {
     const state = new FakeHostState();
     state.append(messageEntry("u1", userMessage("first")));
     state.append(messageEntry("a1", assistantMessage([{ type: "text", text: "answer" }])));
     state.append(messageEntry("u2", userMessage("second")));
-    const memory = createMemory(state, { limits: { maxAuthorizationEntries: 1 } });
+    const memory = createMemory(state, { limits: { maxAuthorizationEntries: 1, maxTranscriptEntries: 1, maxViewBytes: 16 } });
     const view = captureView(memory).view;
-    expect(view.authorization.map((entry) => entry.id)).toEqual(["auth:u2"]);
-  });
-
-  it("publishes authorization exactly at the authorization limit", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("first")));
-    state.append(messageEntry("a1", assistantMessage([{ type: "text", text: "answer" }])));
-    const memory = createMemory(state, { limits: { maxAuthorizationEntries: 1 } });
-    expect(captureView(memory).view.authorization).toHaveLength(1);
-  });
-
-  it("drops the oldest evidence until the frozen view fits the byte budget", () => {
-    const state = new FakeHostState();
-    const prepared = seededMemory(state);
-    const measured = captureView(prepared);
-    const oneViewBytes = Buffer.byteLength(JSON.stringify(measured.view), "utf8") + 8;
-
-    const fresh = new FakeHostState();
-    const memory = seededMemory(fresh, { limits: { maxViewBytes: oneViewBytes } });
-    expect(captureView(memory).view.captureSeq).toBe(1);
-    memory.requestHistoryRebuild();
-    // Repeated publications each fit the budget on their own.
-    expect(captureView(memory).view.captureSeq).toBe(2);
-    memory.requestHistoryRebuild();
-    expect(captureView(memory).view.captureSeq).toBe(3);
-  });
-
-  it("never fails a capture just because the byte budget is smaller than one view", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("first")));
-    const memory = createMemory(state, { limits: { maxViewBytes: 16 } });
-    const view = captureView(memory).view;
-    expect(view.transcript).toEqual([]);
-    expect(memory.state().failure).toBeUndefined();
-  });
-
-  it("truncates an incremental publish at the transcript limit", () => {
-    const state = new FakeHostState();
-    const memory = seededMemory(state, { limits: { maxTranscriptEntries: 2 } });
-    captureView(memory);
-    state.append(messageEntry("a2", assistantMessage([{ type: "text", text: "extra" }])));
-    const view = captureView(memory).view;
-    expect(view.transcript).toHaveLength(2);
-    expect(view.transcript[1]?.entryKey).toBe("a2:assistant:0");
+    expect(view.authorization.map(entry => entry.text)).toEqual(["first", "second"]);
+    expect(view.transcript.map(entry => entry.entryKey)).toEqual(["u1:user:0", "a1:assistant:0", "u2:user:0"]);
+    state.append(messageEntry("a2", assistantMessage([{ type: "text", text: "new answer" }])));
+    expect(captureView(memory).view.transcript.map(entry => entry.entryKey)).toEqual(["u1:user:0", "a1:assistant:0", "u2:user:0", "a2:assistant:0"]);
   });
 });
 
-// ---------------------------------------------------------------------------
-// §5 tool-event reconciliation
-// ---------------------------------------------------------------------------
-
-/** A published view whose latest step manifest owns the direct call `call-1`. */
-function manifestMemory(
-  state: FakeHostState,
-  options: { now?: () => number; limits?: Record<string, number> } = {},
-): ReviewerSessionMemory {
-  state.append(messageEntry("u1", userMessage("run it")));
-  state.append(messageEntry("a1", assistantMessage([
-    { type: "text", text: "running" },
-    toolCall("call-1", "bash", { command: "ls" }),
-  ])));
-  return createMemory(state, options);
-}
-
-function callEvent(overrides: Partial<{
-  sessionId: string;
-  toolCallId: string;
-  parentToolCallId: string | undefined;
-  toolName: string;
-  input: unknown;
-}> = {}): ReviewToolEvent {
-  return {
-    kind: "call",
-    sessionId: overrides.sessionId ?? "session-1",
-    toolCallId: overrides.toolCallId ?? "call-1",
-    ...(overrides.parentToolCallId === undefined
-      ? {}
-      : { parentToolCallId: overrides.parentToolCallId }),
-    toolName: overrides.toolName ?? "bash",
-    input: "input" in overrides ? overrides.input : { command: "ls" },
-  };
-}
-
-function resultEvent(overrides: Partial<{
-  sessionId: string;
-  toolCallId: string;
-  toolName: string;
-  text: string;
-  isError: boolean;
-}> = {}): ReviewToolEvent {
-  return {
-    kind: "result",
-    sessionId: overrides.sessionId ?? "session-1",
-    toolCallId: overrides.toolCallId ?? "call-1",
-    toolName: overrides.toolName ?? "bash",
-    text: overrides.text ?? "output",
-    isError: overrides.isError ?? false,
-  };
-}
-
-function lastEntry(view: ReviewView): ReviewTranscriptEntry {
-  return view.transcript[view.transcript.length - 1]!;
-}
-
-describe("tool event recording", () => {
-  it("folds an event recorded before the first capture into that baseline", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "call-1",
-      toolName: "grep",
-      input: { pattern: "needle" },
-    }));
-    const view = captureView(memory).view;
-
-    expect(view.transcript[view.transcript.length - 1]?.entryKey).toBe("call:nested-1");
-    expect(memory.state().pendingEvents).toBe(0);
-  });
-
-  it("drops an event from a different session", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(resultEvent({ sessionId: "other-session" }));
-    const second = captureView(memory);
-
-    expect(second.view).toBe(first.view);
-    expect(memory.state().pendingEvents).toBe(0);
-    expect(memory.state().failure).toBeUndefined();
-  });
-
-  it("drops a malformed event", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent({
-      kind: "call",
-      sessionId: "session-1",
-      toolCallId: "",
-      toolName: "bash",
-      input: {},
-    });
-    const second = captureView(memory);
-
-    expect(second.view).toBe(first.view);
-    expect(memory.state().failure).toBeUndefined();
-  });
-
-  it("keeps collecting after a failed capture", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("go")));
-    state.throwing.add("getBranch");
-    const memory = createMemory(state);
-    expect(failureOf(memory)).toBe("sync-failed");
-
-    state.throwing.delete("getBranch");
-    state.append(messageEntry("a1", assistantMessage([
-      { type: "text", text: "running" },
-      toolCall("call-1", "bash", { command: "ls" }),
-    ])));
-    memory.recordToolEvent(resultEvent());
-    const view = captureView(memory).view;
-
-    expect(view.transcript.some((entry) => entry.entryKey === "result:call-1")).toBe(true);
-    expect(memory.state().failure).toBeUndefined();
-  });
-
-  it("stays usable when the very first tool result arrives before any snapshot", () => {
-    // Regression: a gate-rejected first call emits only `tool_execution_end`.
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("run the watchdog")));
-    const memory = createMemory(state);
-    memory.recordToolEvent(resultEvent({
-      toolCallId: "denied-1",
-      toolName: "watchdog_diff",
-      text: "permission:denied",
-      isError: true,
-    }));
-
-    const view = captureView(memory).view;
-    expect(view.transcript.some((entry) => entry.entryKey === "result:denied-1")).toBe(false);
-    expect(memory.state().failure).toBeUndefined();
-
-    // The next call in the same session still works.
-    memory.recordToolEvent(callEvent({ toolCallId: "call-2", toolName: "ls", input: {} }));
-    expect(captureView(memory).ok).toBe(true);
-  });
-
-  it("counts pending events until the next capture and consumes them", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(callEvent());
-    memory.recordToolEvent(resultEvent());
-    expect(memory.state().pendingEvents).toBe(1);
-    const second = captureView(memory);
-    expect(memory.state().pendingEvents).toBe(0);
-    expect(second.view.captureSeq).toBe(2);
-    expect(second.view).not.toBe(first.view);
-  });
-
-  it("stamps each recorded event with the injected clock", () => {
-    let ticks = 0;
-    const clock = (): number => {
-      ticks += 1;
-      return ticks;
-    };
-    const state = new FakeHostState();
-    const memory = manifestMemory(state, { now: clock });
-    captureView(memory);
-    const before = ticks;
-    memory.recordToolEvent(resultEvent());
-    memory.recordToolEvent(resultEvent({ toolCallId: "call-1", text: "again" }));
-    expect(ticks - before).toBe(2);
-  });
-
-  it("treats the tool-event identity budget as a budget, not a failure", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state, { limits: { maxToolEvents: 1 } });
-    captureView(memory);
-    memory.recordToolEvent(resultEvent());
-    memory.recordToolEvent(resultEvent({ toolCallId: "call-2" }));
-    const view = captureView(memory).view;
-
-    expect(view.transcript.filter((entry) => entry.entryKey === "result:call-1")).toHaveLength(1);
-    expect(view.transcript.some((entry) => entry.entryKey === "result:call-2")).toBe(false);
-    expect(memory.state().failure).toBeUndefined();
-  });
-});
-
-describe("direct tool call reconciliation", () => {
-  it("accepts a direct call event that belongs to the complete manifest and reuses the view", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(callEvent());
-
-    const second = captureView(memory);
-    expect(second.view).toBe(first.view);
-    expect(second.view.captureSeq).toBe(1);
-    expect(memory.state().pendingEvents).toBe(0);
-  });
-
-  it("ignores a direct call event that is not in the manifest", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(callEvent({ toolCallId: "call-other" }));
-    const second = captureView(memory);
-
-    expect(second.view).toBe(first.view);
-    expect(memory.state().failure).toBeUndefined();
-  });
-
-  it("ignores a direct call event whose tool name conflicts with the manifest", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(callEvent({ toolName: "read" }));
-    expect(captureView(memory).view).toBe(first.view);
-  });
-
-  it("ignores a direct call event when there is no step manifest", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("hello")));
-    const memory = createMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(callEvent());
-    expect(captureView(memory).view).toBe(first.view);
-  });
-
-  it("ignores a direct call event when the manifest is incomplete", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("u1", userMessage("go")));
-    state.append(messageEntry("a1", assistantMessage([
-      toolCall("call-1", "bash", { command: "ls" }),
-      toolCall("call-1", "bash", { command: "pwd" }),
-    ])));
-    const memory = createMemory(state);
-    expect(captureView(memory).view.manifest?.complete).toBe(false);
-    memory.recordToolEvent(callEvent());
-    expect(memory.state().failure).toBeUndefined();
-    expect(memory.capture("owner-1").ok).toBe(true);
-  });
-
-  it("accepts duplicate identical direct call events idempotently", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent());
-    memory.recordToolEvent(callEvent());
-    expect(failureOf(memory)).toBe("ok");
-  });
-
-  it("keeps the first identity when duplicate call events conflict on input", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent({ input: { command: "ls" } }));
-    memory.recordToolEvent(callEvent({ input: { command: "pwd" } }));
-    expect(memory.state().failure).toBeUndefined();
-    expect(memory.capture("owner-1").ok).toBe(true);
-  });
-
-  it("keeps the first identity when duplicate call events conflict on parent", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent({ toolCallId: "nested-1", parentToolCallId: "call-1", toolName: "grep", input: { pattern: "a" } }));
-    memory.recordToolEvent(callEvent({ toolCallId: "nested-1", parentToolCallId: "nested-2", toolName: "grep", input: { pattern: "a" } }));
-    const view = captureView(memory).view;
-    const nested = view.transcript.filter((entry) => entry.entryKey === "call:nested-1");
-    expect(nested).toHaveLength(1);
-    expect(nested[0]?.tool?.parentCallId).toBe("call-1");
-  });
-});
-
-describe("nested tool call reconciliation", () => {
-  it("appends a frozen nested tool_call placeholder for a known direct parent", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "call-1",
-      toolName: "grep",
-      input: { pattern: "needle" },
-    }));
-    const second = captureView(memory);
-
-    expect(second.view.captureSeq).toBe(2);
-    expect(second.view.historyVersion).toBe(0);
-    expect(second.view.transcript.slice(0, -1)).toEqual(first.view.transcript);
-    const placeholder = lastEntry(second.view);
-    expect(placeholder).toEqual({
-      entryKey: "call:nested-1",
-      kind: "tool_call",
-      content: { pattern: "needle" },
-      tool: {
-        name: "grep",
-        callId: "nested-1",
-        parentCallId: "call-1",
-        part: "call",
-      },
-      edited: false,
-      digest: reviewDigest({
-        entryKey: "call:nested-1",
-        kind: "tool_call",
-        content: { pattern: "needle" },
-        tool: { name: "grep", callId: "nested-1", parentCallId: "call-1", part: "call" },
-        edited: false,
-      }),
-    });
-    expect(Object.isFrozen(placeholder)).toBe(true);
-    expect(Object.isFrozen(placeholder.content)).toBe(true);
-    expect(second.view.manifest).toEqual(first.view.manifest);
-  });
-
-  it("reuses the same view on a capture after the nested call placeholder was published", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "call-1",
-      toolName: "grep",
-      input: { pattern: "needle" },
-    }));
-    const published = captureView(memory);
-    const again = captureView(memory);
-    expect(again.view).toBe(published.view);
-    expect(again.view.captureSeq).toBe(2);
-  });
-
-  it("accepts a nested call under another registered nested call", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "call-1",
-      toolName: "grep",
-      input: { pattern: "a" },
-    }));
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-2",
-      parentToolCallId: "nested-1",
-      toolName: "read",
-      input: { path: "a.txt" },
-    }));
-    const view = captureView(memory).view;
-    expect(view.transcript.slice(-2).map((entry) => entry.entryKey)).toEqual([
-      "call:nested-1",
-      "call:nested-2",
-    ]);
-    expect(view.transcript[view.transcript.length - 1]?.tool).toEqual({
-      name: "read",
-      callId: "nested-2",
-      parentCallId: "nested-1",
-      part: "call",
-    });
-  });
-
-  it("renders a nested call whose parent is unknown", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "unknown-parent",
-      toolName: "grep",
-      input: { pattern: "a" },
-    }));
-    const view = captureView(memory).view;
-    expect(lastEntry(view).entryKey).toBe("call:nested-1");
-    expect(lastEntry(view).tool?.parentCallId).toBe("unknown-parent");
-  });
-
-  it("renders a nested call without a JSON object input with omitted content", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "call-1",
-      toolName: "grep",
-      input: ["not", "an", "object"],
-    }));
-    const view = captureView(memory).view;
-    expect(lastEntry(view).entryKey).toBe("call:nested-1");
-    expect(lastEntry(view).content).toEqual({ omitted: true });
-    expect(Object.isFrozen(lastEntry(view).content)).toBe(true);
-  });
-});
-
-describe("tool result reconciliation", () => {
-  it("admits new nested events after the default 8192-ID budget is filled", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("a1", assistantMessage([toolCall("parent", "bash", { command: "run" })])));
-    const memory = createMemory(state);
-    captureView(memory);
-    for (let index = 0; index < 8_194; index += 1) {
-      const id = `nested-${index}`;
-      memory.recordToolEvent(callEvent({ toolCallId: id, parentToolCallId: "parent", input: { index } }));
-      memory.recordToolEvent(resultEvent({ toolCallId: id, text: `result-${index}` }));
-    }
-    const transcript = captureView(memory).view.transcript;
-    expect(transcript.some(entry => entry.tool?.callId === "nested-0")).toBe(false);
-    expect(transcript.filter(entry => entry.tool?.callId === "nested-8193").map(entry => entry.content)).toEqual([
-      { index: 8193 }, "result-8193",
-    ]);
-    expect(memory.state().failure).toBeUndefined();
-  }, 30_000);
-
-  it("preserves in-flight calls while completed event slots are reused", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("a1", assistantMessage([toolCall("parent", "bash", { command: "run" })])));
-    const memory = createMemory(state, { limits: { maxToolEvents: 2, maxTranscriptEntries: 10 } });
-    captureView(memory);
-    for (const id of ["a", "b"]) memory.recordToolEvent(callEvent({ toolCallId: id, parentToolCallId: "parent", input: { id } }));
-    memory.recordToolEvent(resultEvent({ toolCallId: "b", text: "finished-b" }));
-    memory.recordToolEvent(callEvent({ toolCallId: "c", parentToolCallId: "parent", input: { id: "c" } }));
-    memory.recordToolEvent(resultEvent({ toolCallId: "c", text: "finished-c" }));
-    memory.recordToolEvent(resultEvent({ toolCallId: "b", text: "finished-b" }));
-    const entries = captureView(memory).view.transcript.filter(entry => ["a", "b", "c"].includes(entry.tool?.callId ?? ""));
-    expect(entries.map(entry => entry.entryKey)).toEqual(["call:a", "call:b", "result:b", "call:c", "result:c"]);
-    expect(entries.find(entry => entry.tool?.callId === "a")?.content).toEqual({ id: "a" });
-  });
-
-  it("retains completed nested calls in the bounded view when live event slots are reused", () => {
-    const state = new FakeHostState();
-    state.append(messageEntry("a1", assistantMessage([toolCall("parent", "bash", { command: "run" })])));
-    const memory = createMemory(state, { limits: { maxToolEvents: 2, maxTranscriptEntries: 10 } });
-    captureView(memory);
-    for (const id of ["nested-a", "nested-b", "nested-c"]) {
-      memory.recordToolEvent(callEvent({ toolCallId: id, parentToolCallId: "parent", input: { id } }));
-      memory.recordToolEvent(resultEvent({ toolCallId: id, text: `result-${id}` }));
-    }
-    const view = captureView(memory).view;
-    expect(view.transcript.filter(entry => entry.tool?.callId?.startsWith("nested-")).map(entry => entry.entryKey)).toEqual([
-      "call:nested-a", "result:nested-a", "call:nested-b", "result:nested-b", "call:nested-c", "result:nested-c",
-    ]);
-  });
-
-  it("appends a result placeholder for a known direct call", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(resultEvent({ text: "file.txt" }));
-    const second = captureView(memory);
-
-    expect(second.view.captureSeq).toBe(2);
-    expect(second.view.transcript.slice(0, -1)).toEqual(first.view.transcript);
-    expect(lastEntry(second.view)).toEqual({
-      entryKey: "result:call-1",
-      kind: "tool_result",
-      content: "file.txt",
-      tool: { name: "bash", callId: "call-1", part: "result" },
-      edited: false,
-      digest: reviewDigest({
-        entryKey: "result:call-1",
-        kind: "tool_result",
-        content: "file.txt",
-        tool: { name: "bash", callId: "call-1", part: "result" },
-        edited: false,
-      }),
-    });
-  });
-
-  it("keeps the error fact of an error result placeholder", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(resultEvent({ text: "boom", isError: true }));
-    expect(lastEntry(captureView(memory).view).tool).toEqual({
-      name: "bash",
-      callId: "call-1",
-      part: "result",
-      isError: true,
-    });
-  });
-
-  it("drops a result event whose call is unknown", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(resultEvent({ toolCallId: "unknown-call" }));
-    const second = captureView(memory);
-    expect(second.view).toBe(first.view);
-    expect(memory.state().failure).toBeUndefined();
-  });
-
-  it("drops a result event whose tool name conflicts with the call", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(resultEvent({ toolName: "read" }));
-    expect(captureView(memory).view).toBe(first.view);
-  });
-
-  it("accepts duplicate identical result events", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(resultEvent({ text: "output" }));
-    memory.recordToolEvent(resultEvent({ text: "output" }));
-    const view = captureView(memory).view;
-    expect(view.transcript.filter((entry) => entry.entryKey === "result:call-1")).toHaveLength(1);
-  });
-
-  it("keeps the first result when duplicate result events conflict on text", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(resultEvent({ text: "one" }));
-    memory.recordToolEvent(resultEvent({ text: "two" }));
-    const view = captureView(memory).view;
-    expect(view.transcript.find((entry) => entry.entryKey === "result:call-1")?.content).toBe("one");
-  });
-
-  it("keeps the first result when duplicate result events conflict on the error identity", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(resultEvent({ isError: false }));
-    memory.recordToolEvent(resultEvent({ isError: true }));
-    const view = captureView(memory).view;
-    expect(view.transcript.find((entry) => entry.entryKey === "result:call-1")?.tool).toEqual({
-      name: "bash",
-      callId: "call-1",
-      part: "result",
-    });
-  });
-
-  it("lets a persisted result replace the event placeholder without duplication", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(resultEvent({ text: "output" }));
-    expect(lastEntry(captureView(memory).view).entryKey).toBe("result:call-1");
-
-    state.append(messageEntry("r1", toolResultMessage("call-1", "bash", "output")));
-    const replaced = captureView(memory).view;
-    const results = replaced.transcript.filter((entry) => entry.entryKey === "result:call-1");
-    expect(results).toHaveLength(1);
-    expect(results[0]).toMatchObject({
-      entryKey: "result:call-1",
-      sourceEntryId: "r1",
-      content: "output",
-    });
-    expect(replaced.transcript[replaced.transcript.length - 1]?.entryKey).toBe("result:call-1");
-    expect(memory.state().pendingEvents).toBe(0);
-  });
-
-  it("never overwrites a persisted authoritative nested call with an event placeholder", () => {
+describe("persisted tool history", () => {
+  it("reads persisted nested calls and results incrementally and after rebuilding", () => {
     const state = new FakeHostState();
     state.append(messageEntry("u1", userMessage("run it")));
     state.append(messageEntry("a1", assistantMessage([toolCall("call-1", "bash", { command: "ls" })])));
+    const memory = createMemory(state);
+    const before = captureView(memory).view;
+    expect(before.transcript.some(entry => entry.tool?.callId === "nested-1")).toBe(false);
     state.append(messageEntry("r1", toolResultMessage("call-1", "bash", "done", {
       nestedCalls: {
         calls: [{ id: "nested-1", name: "grep", arguments: { pattern: "needle" }, status: "ok" }],
         complete: true,
       },
     })));
-    const memory = createMemory(state);
-    const first = captureView(memory);
-    expect(first.view.transcript.some((entry) => entry.entryKey === "call:nested-1")).toBe(true);
-
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "call-1",
-      toolName: "grep",
-      input: { pattern: "needle" },
-    }));
-    const second = captureView(memory);
-    expect(second.view).toBe(first.view);
-    expect(second.view.transcript.filter((entry) => entry.entryKey === "call:nested-1")).toHaveLength(1);
-    expect(second.view.transcript.find((entry) => entry.entryKey === "call:nested-1")?.sourceEntryId).toBe("r1");
+    const incremental = captureView(memory).view;
+    const nested = incremental.transcript.filter(entry => entry.tool?.callId === "nested-1");
+    expect(nested).toHaveLength(1);
+    expect(nested[0]).toMatchObject({ entryKey: "call:nested-1", sourceEntryId: "r1", content: { pattern: "needle" } });
+    expect(incremental.transcript.find(entry => entry.entryKey === "result:call-1"))
+      .toMatchObject({ sourceEntryId: "r1", content: "done" });
+    memory.requestHistoryRebuild();
+    const rebuilt = captureView(memory).view;
+    expect(rebuilt.transcript).toEqual(incremental.transcript);
+    expect(rebuilt.historyVersion).toBe(incremental.historyVersion + 1);
   });
 
-  it("drops a result placeholder when the host persists the result in the same capture", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(resultEvent({ text: "output" }));
-    state.append(messageEntry("r1", toolResultMessage("call-1", "bash", "output")));
-    const view = captureView(memory).view;
-    expect(view.transcript.filter((entry) => entry.entryKey === "result:call-1")).toHaveLength(1);
-    expect(view.transcript.find((entry) => entry.entryKey === "result:call-1")?.sourceEntryId).toBe("r1");
-  });
-});
-
-describe("tool events in degraded mode", () => {
-  it("validates and consumes events without adding them to the reviewed history", () => {
-    const state = new FakeHostState({ projection: "none" });
-    const memory = createMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(callEvent());
-    memory.recordToolEvent(resultEvent());
-    const second = captureView(memory);
-
-    expect(second.view).toBe(first.view);
-    expect(second.view.degraded).toBe(true);
-    expect(second.view.transcript).toHaveLength(1);
-    expect(memory.state().pendingEvents).toBe(0);
-  });
-
-  it("keeps the first of conflicting duplicate events in degraded mode", () => {
-    const state = new FakeHostState({ projection: "none" });
-    const memory = createMemory(state);
-    const first = captureView(memory);
-    memory.recordToolEvent(resultEvent({ text: "one" }));
-    memory.recordToolEvent(resultEvent({ text: "two" }));
-    const second = captureView(memory);
-    expect(second.view).toBe(first.view);
-    expect(memory.state().failure).toBeUndefined();
-  });
-
-  it("fails with projection-unavailable when the degraded session becomes non-empty", () => {
+  it("fails when a projection-less session becomes non-empty", () => {
     const state = new FakeHostState({ projection: "none" });
     const memory = createMemory(state);
     captureView(memory);
@@ -1921,30 +1210,38 @@ describe("tool events in degraded mode", () => {
   });
 });
 
-describe("tool event ordering", () => {
-  it("orders a nested call placeholder before its result placeholder by event order", () => {
-    const state = new FakeHostState();
-    const memory = manifestMemory(state);
-    captureView(memory);
-    memory.recordToolEvent(callEvent({
-      toolCallId: "nested-1",
-      parentToolCallId: "call-1",
-      toolName: "grep",
-      input: { pattern: "needle" },
-    }));
-    memory.recordToolEvent(resultEvent({ toolCallId: "nested-1", toolName: "grep", text: "matched" }));
-    const view = captureView(memory).view;
+describe("real Pi session history", () => {
+  it("increments on append and rebuilds for edits, branch switches and compaction", () => {
+    const host = SessionManager.inMemory();
+    const userId = host.appendMessage(userMessage("original request"));
+    const assistantId = host.appendMessage(assistantMessage([toolCall("read-1", "read", { path: "a" })]));
+    const memory = createReviewerSessionMemory({ host });
+    const initial = captureView(memory).view;
 
-    expect(view.transcript.slice(-2).map((entry) => [entry.entryKey, entry.kind])).toEqual([
-      ["call:nested-1", "tool_call"],
-      ["result:nested-1", "tool_result"],
-    ]);
+    host.appendMessage(toolResultMessage("read-1", "read", "persisted output"));
+    const appended = captureView(memory).view;
+    expect(appended.historyVersion).toBe(initial.historyVersion);
+    expect(appended.transcript.find(entry => entry.entryKey === "result:read-1")?.content).toBe("persisted output");
+
+    host.appendContextEdit(userId, { content: "edited request" });
+    const edited = captureView(memory).view;
+    expect(edited.historyVersion).toBe(appended.historyVersion + 1);
+    expect(edited.authorization.map(entry => entry.text)).toContain("original request");
+    expect(edited.transcript.some(entry => entry.kind === "extension" && entry.edited &&
+      typeof entry.content === "string" && entry.content.includes("edited request"))).toBe(true);
+
+    host.branch(assistantId);
+    host.appendMessage(toolResultMessage("read-1", "read", "branch output"));
+    const branched = captureView(memory).view;
+    expect(branched.historyVersion).toBe(edited.historyVersion + 1);
+    expect(branched.transcript.find(entry => entry.entryKey === "result:read-1")?.content).toBe("branch output");
+
+    host.appendCompaction("summary of older work", assistantId, 100);
+    const compacted = captureView(memory).view;
+    expect(compacted.historyVersion).toBe(branched.historyVersion + 1);
+    expect(compacted.transcript.some(entry => entry.kind === "parent_summary" && entry.content === "summary of older work")).toBe(true);
   });
 });
-
-// ---------------------------------------------------------------------------
-// Identity changes and old-view immutability
-// ---------------------------------------------------------------------------
 
 describe("session identity changes", () => {
   it("fails the capture when the host reports a different session id, then recovers", () => {

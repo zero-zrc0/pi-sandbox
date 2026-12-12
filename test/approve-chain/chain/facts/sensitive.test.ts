@@ -21,8 +21,7 @@ function callState(
     toolCallId: "call-1",
     toolName,
     arguments: args,
-    argumentsDigest: "arguments-digest",
-    digest: "call-digest",
+
     decision: "unknown",
     source: "",
     history: [],

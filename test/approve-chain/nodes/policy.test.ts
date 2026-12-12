@@ -17,7 +17,6 @@ import { PathNormalizer } from "#approve-chain/path/path-normalizer";
 import { pathFlavorForPlatform, POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
 import { PowerShellParser, resolveTrustedPowerShellEngine } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
 import type { Rule } from "#approve-chain/policy/rule";
-import { jsonDigest } from "../../../src/json";
 import * as shellPolicyModule from "#approve-chain/nodes/policy/shell-policy";
 import * as shellFactsModule from "#approve-chain/nodes/policy/facts/shell";
 
@@ -41,6 +40,7 @@ interface RunOptions {
   readonly sandboxRun?: SandboxRunCapability;
   readonly additionalLocalPaths?: readonly string[];
   readonly enabledShellNodes?: readonly string[];
+  readonly projectRules?: PolicyNodeOptions["projectRules"];
 }
 
 /**
@@ -64,7 +64,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
       toolCallId: "c",
       toolName,
       arguments: args,
-      argumentsDigest: jsonDigest(args),
+
       ...(options.parentToolCallId === undefined ? {} : { parentToolCallId: options.parentToolCallId }),
       ...(options.hostExecutionRequest === undefined ? {} : { hostExecutionRequest: options.hostExecutionRequest }),
     }],
@@ -100,6 +100,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
     ...(options.sandboxRun === undefined ? {} : { sandboxRun: options.sandboxRun }),
     ...(options.additionalLocalPaths === undefined ? {} : { additionalLocalPaths: options.additionalLocalPaths }),
     ...(options.enabledShellNodes === undefined ? {} : { enabledShellNodes: options.enabledShellNodes }),
+    ...(options.projectRules === undefined ? {} : { projectRules: options.projectRules }),
     ...(options.defaultPolicy === undefined
       ? {}
       : { shellPolicy: { rules: [], modes: { default: { defaultPolicy: options.defaultPolicy }, "auto-review": { defaultPolicy: options.defaultPolicy } } } }),
@@ -137,7 +138,7 @@ async function decidePowerShell(
     sourceEntryId: "e",
     manifestRevision: 0,
     complete: true,
-    directCalls: [{ toolCallId: "c", toolName: "powershell", arguments: args, argumentsDigest: jsonDigest(args) }],
+    directCalls: [{ toolCallId: "c", toolName: "powershell", arguments: args}],
   });
   if (!captured.ok) throw Error(captured.reason);
 
@@ -279,6 +280,19 @@ describe("policy node: default mode", () => {
     });
     expect(summary.decision).toBe("ask");
     expect(summary.reasons[0]?.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
+  });
+
+  it("applies a learned allow to an ask without overriding a hard deny or an incomplete parse", async () => {
+    const projectRules = vi.fn(async () => "allow" as const);
+    expect((await decide("", { toolName: "write", arguments: { path: "out.txt" }, defaultPolicy: "ask", projectRules })).decision).toBe("allow");
+    expect(projectRules.mock.calls).toHaveLength(1);
+    expect((await decide("", { toolName: "write", arguments: { path: "out.txt" }, mode: "read-only", projectRules })).decision).toBe("deny");
+    expect(projectRules.mock.calls).toHaveLength(1);
+    expect((await decide("echo 'unterminated", { projectRules })).decision).toBe("ask");
+  });
+
+  it("applies a learned deny even when ordinary policy permits the call", async () => {
+    expect((await decide("cat README.md", { projectRules: async () => "deny" })).decision).toBe("deny");
   });
 
   it("lets an explicit rule allow resolve strict unknown without changing other checks", async () => {

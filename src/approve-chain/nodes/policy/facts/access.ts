@@ -383,7 +383,7 @@ function powerShellAccessFacts(
   options: ModeNodeOptions,
 ): ShellModeFacts | undefined {
   const command = call.arguments.command;
-  if (view === undefined || view.callDigest !== call.digest ||
+  if (view === undefined || view.toolCallId !== call.toolCallId ||
       typeof command !== "string" || view.commandText !== command) return undefined;
   return shellAccessFacts(call, {
     shell: "powershell",

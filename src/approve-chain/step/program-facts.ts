@@ -5,6 +5,7 @@ export interface StepProgramFacts {
   readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
   readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
   readonly selectedFilePaths?: Readonly<Record<string, string>>;
+  readonly selectedShellTargets?: Readonly<Record<string, string>>;
 }
 
 export function createStepProgramFacts(input: StepProgramFacts): StepProgramFacts {
@@ -14,5 +15,6 @@ export function createStepProgramFacts(input: StepProgramFacts): StepProgramFact
     ...(input.bashPrograms === undefined ? {} : { bashPrograms: freezeIndex(input.bashPrograms) }),
     ...(input.powershellPrograms === undefined ? {} : { powershellPrograms: freezeIndex(input.powershellPrograms) }),
     ...(input.selectedFilePaths === undefined ? {} : { selectedFilePaths: freezeIndex(input.selectedFilePaths) }),
+    ...(input.selectedShellTargets === undefined ? {} : { selectedShellTargets: freezeIndex(input.selectedShellTargets) }),
   });
 }

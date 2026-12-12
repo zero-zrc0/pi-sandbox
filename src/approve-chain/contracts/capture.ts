@@ -1,4 +1,4 @@
-import { freezeJson, jsonDigest, type JsonObject, type JsonValue } from "../../json";
+import { freezeJson, type JsonObject, type JsonValue } from "../../json";
 import {
   CAPTURES,
   freezeTree,
@@ -67,23 +67,12 @@ export function captureStep(input: StepCaptureInput): CaptureStepResult {
     if (!isRecord(candidate.arguments)) {
       return { ok: false, reason: "invalid-arguments" };
     }
-    const argumentsDigest = nonEmptyString(candidate.argumentsDigest);
-    if (!argumentsDigest) {
-      return { ok: false, reason: "missing-arguments-digest" };
-    }
-    if (!/^[0-9a-f]{64}$/.test(argumentsDigest)) {
-      return { ok: false, reason: "arguments-digest-mismatch" };
-    }
     const args = candidate.arguments as JsonObject;
-    if (jsonDigest(args) !== argumentsDigest) {
-      return { ok: false, reason: "arguments-digest-mismatch" };
-    }
 
     const facts: Record<string, JsonValue> = {
       toolCallId,
       toolName,
       arguments: args,
-      argumentsDigest,
     };
     if (isRecord(candidate.hostExecutionRequest)) {
       const reason = nonEmptyString(candidate.hostExecutionRequest.reason);
@@ -117,10 +106,7 @@ export function captureStep(input: StepCaptureInput): CaptureStepResult {
       facts.parentToolCallId = parent;
     }
     seen.add(toolCallId);
-    directCalls.push(freezeTree({
-      ...facts,
-      digest: jsonDigest(facts),
-    }) as unknown as CapturedDirectCall);
+    directCalls.push(freezeTree(facts) as unknown as CapturedDirectCall);
   }
 
   const facts = {
@@ -131,7 +117,7 @@ export function captureStep(input: StepCaptureInput): CaptureStepResult {
     complete: true as const,
     directCalls,
   };
-  const capture = freezeTree({ ...facts, digest: jsonDigest(facts) });
+  const capture = freezeTree(facts);
   CAPTURES.add(capture);
   return { ok: true, capture };
 }

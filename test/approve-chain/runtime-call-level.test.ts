@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import { captureStep } from "#approve-chain/contracts";
 import { runApprovalChain } from "#approve-chain/index";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
@@ -18,7 +17,7 @@ function stepInput(callCount: number) {
       toolCallId: `call-${index}`,
       toolName: "bash",
       arguments: args,
-      argumentsDigest: reviewDigest(args),
+
     };
   });
   const captured = captureStep({
@@ -33,7 +32,7 @@ function stepInput(callCount: number) {
   const units = captured.capture.directCalls.map((call) => ({
     toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}:u0`,
-    actionDigest: call.digest,
+
     reason: "analysis fragment",
   }));
   return { capture: captured.capture, units };

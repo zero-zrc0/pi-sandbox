@@ -3,12 +3,10 @@
  *
  * A tool definition is the frozen public projection of one registered host
  * tool: its identity (name/origin/revision), description, JSON parameter
- * schema and optional annotations/namespace. Only these fields take part in
- * the definition digest; runtime callbacks and host-private metadata are never
+ * schema and optional annotations/namespace. Runtime callbacks and host-private metadata are never
  * captured. The captured origin string is kept verbatim so a package-tool
  * proof can bind its origin key character for character.
  */
-import { canonicalJson, sha256Hex } from "#approve-chain/policy/project-rules/types";
 
 export interface ToolIdentity {
   readonly name: string;
@@ -163,21 +161,4 @@ function normalizeDefinition(raw: unknown): ToolDefinition | undefined {
 function readNestedIdentity(value: unknown): ToolIdentity | undefined {
   if (!isPlainRecord(value) || !hasOnlyKeys(value, IDENTITY_KEYS)) return undefined;
   return readIdentity(value);
-}
-
-/**
- * Deterministic sha256 over every public field. Transport-only fields and
- * host-private metadata never change the digest; the environment is not part
- * of a definition at all.
- */
-export function toolDefinitionDigest(definition: ToolDefinition): string {
-  return sha256Hex(canonicalJson({
-    name: definition.identity.name,
-    origin: definition.identity.origin,
-    revision: definition.identity.revision,
-    description: definition.description,
-    parameters: definition.parameters,
-    ...(definition.annotations === undefined ? {} : { annotations: definition.annotations }),
-    ...(definition.namespace === undefined ? {} : { namespace: definition.namespace }),
-  }));
 }

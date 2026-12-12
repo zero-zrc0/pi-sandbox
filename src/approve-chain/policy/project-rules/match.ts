@@ -7,8 +7,6 @@
  */
 import {
   EXACT_ACTION_CONTRACT_VERSION,
-  canonicalJson,
-  sha256Hex,
   sortRuleScopes,
   type ExactAction,
   type ExactActionMatch,
@@ -16,6 +14,8 @@ import {
   type RuleScope,
   type StoredProjectRule,
 } from "./types";
+import { isDeepStrictEqual } from "node:util";
+import { isRuleExecutionContext } from "./execution-context";
 import { scanStructuredArguments } from "./sensitive";
 
 export interface BuildExactMatchOptions {
@@ -59,7 +59,8 @@ export function buildExactMatch(
 ): ExactActionMatch | undefined {
   if (action.hardDeny === true) return undefined;
   if (action.scopes.length === 0) return undefined;
-  if (!isJsonObject(action.arguments)) return undefined;
+  if (action.resolvedFileTarget !== undefined && !action.resolvedFileTarget.trim()) return undefined;
+  if (!isJsonObject(action.arguments) || !isJsonObject(action.definition) || !isRuleExecutionContext(action.execution)) return undefined;
   if (!scanStructuredArguments(action.arguments).ok) return undefined;
   const requiredScopes: RuleScope[] = sortRuleScopes(action.scopes.map((scope) => ({
     surface: scope.surface,
@@ -70,31 +71,21 @@ export function buildExactMatch(
     contractVersion: EXACT_ACTION_CONTRACT_VERSION,
     type: "exact_action",
     tool: action.tool,
-    definitionDigest: action.definitionDigest,
+    definition: action.definition,
     arguments: action.arguments,
-    argumentsDigest: action.argumentsDigest,
     cwd: options.canonicalizeCwd === undefined ? action.cwd : options.canonicalizeCwd(action.cwd),
-    environmentDigest: action.environmentDigest,
+    ...(action.resolvedFileTarget === undefined ? {} : { resolvedFileTarget: action.resolvedFileTarget }),
+    execution: action.execution,
     requiredScopes,
   };
 }
 
-/** Digest over the persisted match semantics; the raw arguments are excluded. */
-export function exactMatchDigest(match: ExactActionMatch): string {
-  return sha256Hex(canonicalJson({
-    contractVersion: match.contractVersion,
-    type: match.type,
-    tool: {
-      name: match.tool.name,
-      origin: match.tool.origin,
-      definitionRevision: match.tool.definitionRevision,
-    },
-    definitionDigest: match.definitionDigest,
-    argumentsDigest: match.argumentsDigest,
-    cwd: match.cwd,
-    environmentDigest: match.environmentDigest,
-    requiredScopes: match.requiredScopes.map((scope) => [scope.surface, scope.target, scope.access]),
-  }));
+/** Compare persisted conditions directly; object key order is not significant. */
+export function sameExactMatch(left: ExactActionMatch, right: ExactActionMatch): boolean {
+  return left.contractVersion === right.contractVersion && left.type === right.type &&
+    isDeepStrictEqual(left.tool, right.tool) && isDeepStrictEqual(left.definition, right.definition) &&
+    isDeepStrictEqual(left.arguments, right.arguments) && left.cwd === right.cwd && left.resolvedFileTarget === right.resolvedFileTarget &&
+    isDeepStrictEqual(left.execution, right.execution) && isDeepStrictEqual(left.requiredScopes, right.requiredScopes);
 }
 
 function scopeTriple(scope: { readonly surface: string; readonly target: string; readonly access: string }): string {
@@ -116,13 +107,12 @@ export function matchExactAction(rule: StoredProjectRule, action: ExactAction): 
     action.tool.definitionRevision !== match.tool.definitionRevision) {
     return { kind: "no-match" };
   }
-  if (action.definitionDigest !== match.definitionDigest) return { kind: "definition-changed" };
-  if (action.environmentDigest !== match.environmentDigest) return { kind: "environment-changed" };
+  if (!isDeepStrictEqual(action.definition, match.definition)) return { kind: "definition-changed" };
+  if (!isDeepStrictEqual(action.execution, match.execution)) return { kind: "environment-changed" };
   if (action.cwd !== match.cwd) return { kind: "no-match" };
-  if (action.argumentsDigest !== match.argumentsDigest) return { kind: "no-match" };
-  // A rule whose saved arguments no longer hash to their stored digest is not
-  // trustworthy even when the current action carries the same digest.
-  if (sha256Hex(canonicalJson(match.arguments)) !== match.argumentsDigest) return { kind: "no-match" };
+  if (action.resolvedFileTarget !== match.resolvedFileTarget) return { kind: "no-match" };
+  if (!isJsonObject(action.arguments) || !isJsonObject(match.arguments) ||
+      !isDeepStrictEqual(action.arguments, match.arguments)) return { kind: "no-match" };
   if (action.hardDeny === true) return { kind: "no-match" };
 
   const required = match.requiredScopes.map(scopeTriple);

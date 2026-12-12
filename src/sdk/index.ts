@@ -26,7 +26,6 @@ export interface ApprovalNodeContext {
 export interface ApprovalNodeLoadPlan {
   readonly effectiveNodes: readonly EffectiveNode[];
   readonly nodeConfig: ApprovalNodeConfigView;
-  readonly configDigest: string;
   readonly globalConfigDir: string;
   readonly projectConfigDir: string;
   readonly projectTrusted: boolean;

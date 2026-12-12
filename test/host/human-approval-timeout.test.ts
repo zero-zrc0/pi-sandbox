@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
 import { captureStep } from "#approve-chain/contracts";
-import { reviewDigest } from "#approve-chain/context/types";
 import { runStepChain } from "#approve-chain/step/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { approvalText } from "../../src/host/approval-i18n";
@@ -32,7 +31,7 @@ it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends
   });
   const args = { command: "echo hello" };
   const capture = captureStep({ stepKey: "human-prompt", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
-    directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args, argumentsDigest: reviewDigest(args) }] });
+    directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args}] });
   if (!capture.ok) throw new Error("valid call was rejected");
   // A call only reaches the human stage while it is an unreviewed ask; the
   // chain has no policy node here, so a user node supplies that ask.
@@ -42,7 +41,7 @@ it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends
   });
   const run = runStepChain({ capture: capture.capture, generation: 1,
     nodes: [{ node: asker, position: "user", priority: 0 }], human,
-    units: [{ toolCallId: "call", unitId: "unit", actionDigest: capture.capture.directCalls[0]!.digest, reason: "pending" }],
+    units: [{ toolCallId: "call", unitId: "unit",  reason: "pending" }],
   });
   await promptStarted;
   if (ending === "cancel") component!.handleInput("escape");

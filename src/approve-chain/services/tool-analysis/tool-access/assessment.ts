@@ -31,7 +31,6 @@ export interface ToolExecutorCapability {
   readonly checksAllTargetsBeforeStart: boolean;
   /** Host-owned name of the boundary actually enforced; may not be empty. */
   readonly boundary: string;
-  readonly actionDigest?: string;
   readonly reason?: string;
 }
 
@@ -55,7 +54,7 @@ export interface ToolAccessAssessment {
 }
 
 const FACTS_STATUSES = new Set(["verified", "incomplete", "unbound"]);
-const EXECUTOR_KEYS = ["available", "enforcesAllScopes", "checksAllTargetsBeforeStart", "boundary", "actionDigest", "reason"] as const;
+const EXECUTOR_KEYS = ["available", "enforcesAllScopes", "checksAllTargetsBeforeStart", "boundary", "reason"] as const;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

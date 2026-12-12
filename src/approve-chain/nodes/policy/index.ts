@@ -40,7 +40,7 @@ import type {
   CallState,
 } from "#approve-chain/contracts";
 import type { ChainNode, ExecutionBaselinePort, StepContext } from "#approve-chain/step/run-step-chain";
-import type { ChainChannel } from "#approve-chain/nodes/policy/evaluation/facts";
+import type { ChainCallFacts, ChainChannel } from "#approve-chain/nodes/policy/evaluation/facts";
 import type { PermissionMode } from "../../../contracts";
 import type { ShellPolicy } from "#config/shell-policy-schema";
 import type { ShellPolicyPathVariables } from "#approve-chain/policy/shell-policy/evaluate";
@@ -88,10 +88,12 @@ export interface PolicyNodeOptions {
   /**
    * C2: what the execution layer can confine. Present only when the host holds a
    * live sandbox session; the mode's `shellPolicy.modes.<mode>.defaultPolicy`
-   * still has to opt in, and the per-call receipt is issued and validated here
-   * from these claims plus the frozen call digest.
+   * still has to opt in, and the receipt is validated from these claims.
    */
   readonly sandboxRun?: SandboxRunCapability;
+  /** Host-owned learned rules use these same projected access facts. */
+  readonly projectRules?: (input: { readonly call: CallState; readonly facts: ChainCallFacts;
+    readonly step: StepContext }) => Promise<"allow" | "deny" | "none">;
 }
 
 export interface SandboxRunCapability {
@@ -182,10 +184,19 @@ async function decideOneCall(
     };
   }
   const parseFailure = await parseFailureReason(call, context, options);
+  const learned = call.hostExecutionRequest === undefined
+    ? await options.projectRules?.({ call, facts: callFacts, step: context })
+    : undefined;
+  if (learned === "deny") {
+    return { toolCallId: call.toolCallId, decision: "deny", reason: { code: "RULE_DENIED", detail: "project rule denied this call" } };
+  }
   if (parseFailure !== undefined && (verdict.state === "allow" || verdict.state === "unknown")) {
     // An incomplete parse cannot prove what the command does. The ask is a
     // normal decision: a user node may still replace it.
     return { toolCallId: call.toolCallId, decision: "ask", reason: parseFailure };
+  }
+  if (learned === "allow" && verdict.state === "ask" && parseFailure === undefined) {
+    return { toolCallId: call.toolCallId, decision: "allow" };
   }
   if (verdict.state === "allow") {
     return { toolCallId: call.toolCallId, decision: "allow" };

@@ -27,7 +27,7 @@ export async function collectStepPowerShellFacts(input: {
         const result: PowerShellParseResult | undefined = await input.provider(call);
         if (result === undefined || typeof call.arguments.command !== "string") return undefined;
         return [call.toolCallId, freezeFacts({
-          callDigest: call.digest,
+          toolCallId: call.toolCallId,
           commandText: call.arguments.command,
           cwd: input.cwd,
           result,

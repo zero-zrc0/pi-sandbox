@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import {
   applyNodeResult,
   captureStep,
@@ -18,7 +17,6 @@ import {
 } from "#approve-chain/contracts";
 
 const ARGS = { command: "example" };
-const ARGS_DIGEST = reviewDigest(ARGS);
 const HOST_REQUEST = { reason: "run once", elevation: { tier: "host" } } as const;
 
 /* ------------------------------------------------------------------ */
@@ -42,7 +40,7 @@ function prepareCalls(calls: readonly FixtureCall[] = [{ toolCallId: "call-1" }]
       toolCallId: call.toolCallId,
       toolName: "bash",
       arguments: ARGS,
-      argumentsDigest: ARGS_DIGEST,
+
       ...(call.hostExecutionRequest === undefined
         ? {}
         : { hostExecutionRequest: call.hostExecutionRequest }),
@@ -52,7 +50,7 @@ function prepareCalls(calls: readonly FixtureCall[] = [{ toolCallId: "call-1" }]
   const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((call) => ({
     toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}:u0`,
-    actionDigest: call.digest,
+
     reason: "analysis fragment",
   })));
   if (!prepared.ok) throw new Error(`prepare failed: ${prepared.reason}`);
@@ -106,7 +104,6 @@ describe("step capture JSON identity", () => {
   it("keeps captured facts stable when JSON object keys arrive in a different order", () => {
     const firstArguments = { nested: { z: 1, a: 2 }, name: "n" };
     const secondArguments = { name: "n", nested: { a: 2, z: 1 } };
-    const argumentsDigest = reviewDigest(firstArguments);
     const capture = (args: typeof firstArguments) => captureStep({
       stepKey: "step-1",
       sessionId: "session-1",
@@ -117,7 +114,7 @@ describe("step capture JSON identity", () => {
         toolCallId: "call-1",
         toolName: "read",
         arguments: args,
-        argumentsDigest,
+
       }],
     });
 
@@ -127,7 +124,7 @@ describe("step capture JSON identity", () => {
     expect(second.ok).toBe(true);
     if (!first.ok || !second.ok) throw new Error("valid step facts were rejected");
 
-    expect(first.capture.digest).toBe(second.capture.digest);
+    expect(first.capture.directCalls[0]!.arguments).toEqual(second.capture.directCalls[0]!.arguments);
     expect(Object.isFrozen(first.capture.directCalls[0]!.arguments.nested)).toBe(true);
   });
 });
@@ -529,7 +526,7 @@ describe("call-level limits", () => {
       toolCallId: `call-${index}`,
       toolName: "bash",
       arguments: ARGS,
-      argumentsDigest: ARGS_DIGEST,
+
     }));
 
     expect(captureStep({

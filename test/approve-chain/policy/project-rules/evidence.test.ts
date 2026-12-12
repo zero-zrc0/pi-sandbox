@@ -21,8 +21,6 @@ import {
 } from "#approve-chain/policy/project-rules/evidence";
 import {
   EXACT_ACTION_CONTRACT_VERSION,
-  canonicalJson,
-  sha256Hex,
   type ActionScope,
   type AuthorizationEntry,
   type ExactAction,
@@ -41,7 +39,7 @@ type RevokeOk = Extract<RevokeEvidenceResult, { ok: true }>;
 
 const TOOL = { name: "bash", origin: "pi", definitionRevision: "rev-1" } as const;
 const ARGS = { command: "npm test" } as const;
-const ARGS_DIGEST = sha256Hex(canonicalJson(ARGS));
+
 const CWD = "C:\\work\\project";
 
 const RULE_A = `rule-${"a".repeat(24)}`;
@@ -56,11 +54,11 @@ function actionWith(overrides: Partial<ExactAction> = {}): ExactAction {
   return {
     requestId: "req-1",
     tool: TOOL,
-    definitionDigest: "def-digest",
+    definition: { revision: "definition-v1" },
     arguments: ARGS,
-    argumentsDigest: ARGS_DIGEST,
+
     cwd: CWD,
-    environmentDigest: "env-digest",
+    execution: { platform: "linux", sandbox: { enabled: true, backend: "backend-v1", configuration: {} } },
     scopes: [{ id: "s1", surface: "bash", target: "npm test", access: "execute" }],
     ...overrides,
   };
@@ -112,7 +110,7 @@ interface StoredRuleOptions {
   readonly revocation?: RuleRevocation;
   readonly requiredScopes?: readonly RuleScope[];
   readonly argumentValue?: unknown;
-  readonly argumentsDigest?: string;
+
 }
 
 function storedRule(options: StoredRuleOptions = {}): StoredProjectRule {
@@ -125,11 +123,11 @@ function storedRule(options: StoredRuleOptions = {}): StoredProjectRule {
       contractVersion: EXACT_ACTION_CONTRACT_VERSION,
       type: "exact_action",
       tool: TOOL,
-      definitionDigest: "def-digest",
+      definition: { revision: "definition-v1" },
       arguments: argumentValue,
-      argumentsDigest: options.argumentsDigest ?? sha256Hex(canonicalJson(argumentValue)),
+
       cwd: CWD,
-      environmentDigest: "env-digest",
+      execution: { platform: "linux", sandbox: { enabled: true, backend: "backend-v1", configuration: {} } },
       requiredScopes: options.requiredScopes ?? [{ surface: "bash", target: "npm test", access: "execute" }],
     },
     provenance: {

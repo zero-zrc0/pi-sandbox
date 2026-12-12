@@ -21,6 +21,8 @@ import {
   type StoredProjectRule,
 } from "./types";
 import { isSensitiveText, scanStructuredArguments } from "./sensitive";
+import { isRuleExecutionContext } from "./execution-context";
+import { cloneFrozenJson } from "#approve-chain/services/tool-analysis/tool-access/tool-definition";
 
 export type ProjectRulesProblemKind =
   | "not-object"
@@ -120,11 +122,27 @@ function checkArguments(value: unknown, path: string): ProjectRulesProblem | und
     : undefined;
 }
 
+function checkDefinition(value: unknown, path: string): ProjectRulesProblem | undefined {
+  if (!isObject(value)) return invalid(path, "JSON object expected");
+  let copy: ReturnType<typeof cloneFrozenJson>;
+  try { copy = cloneFrozenJson(value); } catch { return invalid(path, "non-json value"); }
+  if (!copy.ok) return invalid(path, "non-json value");
+  if (Buffer.byteLength(canonicalJson(copy.value), "utf8") > PROJECT_RULES_LIMITS.maxRuleArgumentBytes) {
+    return limit(path, "definition exceeds the per-rule byte limit");
+  }
+  const containsSensitiveText = (item: unknown): boolean => {
+    if (typeof item === "string") return isSensitiveText(item);
+    if (item === null || typeof item !== "object") return false;
+    return Object.values(item).some(containsSensitiveText);
+  };
+  return containsSensitiveText(copy.value) ? sensitive(path) : undefined;
+}
+
 function checkTool(value: unknown, path: string): ProjectRulesProblem | undefined {
-  const closed = closedObject(value, path, ["name", "origin", "definitionRevision"]);
+  const closed = closedObject(value, path, ["name", "origin"], ["definitionRevision"]);
   if (closed) return closed;
   const tool = value as Record<string, unknown>;
-  for (const key of ["name", "origin", "definitionRevision"]) {
+  for (const key of ["name", "origin", ...(tool.definitionRevision === undefined ? [] : ["definitionRevision"])]) {
     const problem = checkText(tool[key], `${path}.${key}`);
     if (problem) return problem;
   }
@@ -147,13 +165,12 @@ function checkMatch(value: unknown, path: string): ProjectRulesProblem | undefin
     "contractVersion",
     "type",
     "tool",
-    "definitionDigest",
+    "definition",
     "arguments",
-    "argumentsDigest",
     "cwd",
-    "environmentDigest",
+    "execution",
     "requiredScopes",
-  ]);
+  ], ["resolvedFileTarget"]);
   if (closed) return closed;
   const match = value as Record<string, unknown>;
   if (match.contractVersion !== EXACT_ACTION_CONTRACT_VERSION) return invalid(`${path}.contractVersion`, "unknown contract version");
@@ -161,16 +178,21 @@ function checkMatch(value: unknown, path: string): ProjectRulesProblem | undefin
 
   const toolProblem = checkTool(match.tool, `${path}.tool`);
   if (toolProblem) return toolProblem;
-  if (!nonEmptyString(match.definitionDigest)) return invalid(`${path}.definitionDigest`, "non-empty string expected");
-  if (isSensitiveText(match.definitionDigest)) return sensitive(`${path}.definitionDigest`);
+  const definitionProblem = checkDefinition(match.definition, `${path}.definition`);
+  if (definitionProblem) return definitionProblem;
 
   const argumentsProblem = checkArguments(match.arguments, `${path}.arguments`);
   if (argumentsProblem) return argumentsProblem;
-  if (!nonEmptyString(match.argumentsDigest)) return invalid(`${path}.argumentsDigest`, "non-empty string expected");
 
   const cwdProblem = checkText(match.cwd, `${path}.cwd`);
   if (cwdProblem) return cwdProblem;
-  if (!nonEmptyString(match.environmentDigest)) return invalid(`${path}.environmentDigest`, "non-empty string expected");
+  if (match.resolvedFileTarget !== undefined) {
+    const targetProblem = checkText(match.resolvedFileTarget, `${path}.resolvedFileTarget`);
+    if (targetProblem) return targetProblem;
+  }
+  if (!isRuleExecutionContext(match.execution)) return invalid(`${path}.execution`, "invalid execution context");
+  const sandboxProblem = checkArguments(match.execution.sandbox, `${path}.execution.sandbox`);
+  if (sandboxProblem) return sandboxProblem;
 
   if (!Array.isArray(match.requiredScopes) || match.requiredScopes.length === 0) {
     return invalid(`${path}.requiredScopes`, "at least one scope expected");
@@ -248,25 +270,23 @@ function checkStoredRule(value: unknown, path: string): ProjectRulesProblem | un
 }
 
 function checkTombstone(value: unknown, path: string): ProjectRulesProblem | undefined {
-  const closed = closedObject(value, path, ["ruleId", "effect", "matchDigest", "revokedAt", "revision"]);
+  const closed = closedObject(value, path, ["ruleId", "effect", "revokedAt", "revision"]);
   if (closed) return closed;
   const tombstone = value as Record<string, unknown>;
   if (typeof tombstone.ruleId !== "string" || !RULE_ID_PATTERN.test(tombstone.ruleId)) return invalid(`${path}.ruleId`, "rule ID expected");
   if (!RULE_EFFECTS.has(tombstone.effect as RuleEffect)) return invalid(`${path}.effect`, "allow or deny expected");
-  if (!nonEmptyString(tombstone.matchDigest)) return invalid(`${path}.matchDigest`, "non-empty string expected");
   if (!isTimestamp(tombstone.revokedAt)) return invalid(`${path}.revokedAt`, "timestamp expected");
   return nonNegativeInteger(tombstone.revision) ? undefined : invalid(`${path}.revision`, "non-negative integer expected");
 }
 
 function checkIdentity(value: unknown, expected: ProjectIdentity, path: string): ProjectRulesProblem | undefined {
-  const closed = closedObject(value, path, ["rootPath", "displayName", "slug", "identityHash"]);
+  const closed = closedObject(value, path, ["rootPath", "displayName", "slug"]);
   if (closed) return closed;
   const identity = value as Record<string, unknown>;
-  for (const key of ["rootPath", "displayName", "slug", "identityHash"]) {
+  for (const key of ["rootPath", "displayName", "slug"]) {
     if (!nonEmptyString(identity[key])) return invalid(`${path}.${key}`, "non-empty string expected");
   }
-  if (identity.rootPath !== expected.rootPath || identity.displayName !== expected.displayName ||
-    identity.slug !== expected.slug || identity.identityHash !== expected.identityHash) {
+  if (identity.rootPath !== expected.rootPath) {
     return { kind: "identity-mismatch", path };
   }
   return undefined;

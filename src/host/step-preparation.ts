@@ -18,7 +18,7 @@ import type { ReviewerMode, ShellTargetReview } from "#approve-chain/context/typ
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import type { StepAnalysis } from "#approve-chain/index";
 import { createSessionMemoryNode } from "#approve-chain/nodes/session-memory";
-import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
+import type { PolicyNodeOptions, SandboxRunCapability } from "#approve-chain/nodes/policy";
 import { createChainFrontBindings } from "#approve-chain/nodes/policy/bindings";
 import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
 import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/access-intent/input-normalizer";
@@ -80,6 +80,7 @@ export interface StepPreparationInput {
   readonly sessionReviews?: SessionReviewPort;
   /** The execution layer's per-call file reach; absent when the host cannot confine. */
   readonly executionBaseline?: ExecutionBaselinePort;
+  readonly projectRules?: PolicyNodeOptions["projectRules"];
   /** True once this preparation's own controller aborted. */
   readonly cancelled: () => boolean;
   /** False once a newer preparation or evidence revision superseded this one. */
@@ -96,6 +97,7 @@ export interface StepPreparationDependencies {
     readonly sessionId: string;
     readonly generation: number;
     readonly workspaceRoot: string;
+    readonly toolCallId?: string;
   }) => SandboxRunCapability | undefined;
   /** True when Pi registered `mcp` as an adapter tool for this session. */
   readonly mcpDiscovery: (capture: StepCapture) => boolean;
@@ -124,6 +126,7 @@ function assembleNodes(
     sessionId: input.capture.sessionId,
     generation: input.publication.generation,
     workspaceRoot: input.cwd,
+    ...(input.capture.directCalls[0] === undefined ? {} : { toolCallId: input.capture.directCalls[0].toolCallId }),
   });
   const front = createChainFrontBindings({
     policy: {
@@ -152,6 +155,7 @@ function assembleNodes(
       workspaceBulkDeleteAction: SANDBOX_BULK_DELETE_ACTION,
       ...(input.executionBaseline === undefined ? {} : { executionBaseline: input.executionBaseline }),
       ...(sandboxRun === undefined ? {} : { sandboxRun }),
+      ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
     },
   });
   return Object.freeze([
@@ -226,7 +230,6 @@ export function createStepPreparation(dependencies: StepPreparationDependencies)
 
     const shellTargetReviews = new Map<string, ShellTargetReview>();
     for (const call of input.capture.directCalls) {
-      if (call.hostExecutionRequest === undefined) continue;
       const review = shellTargetReview({
         call,
         ...(bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: bashPrograms[call.toolCallId] }),

@@ -211,7 +211,7 @@ async function reuseExisting(input: {
     arch: input.entry.arch as "x64" | "arm64",
     catalog: { schemaVersion: 1, runtimes: [input.entry] },
   });
-  const candidate = scan.candidates.find(item => item.catalogEntry?.archiveSha256 === input.entry.archiveSha256);
+  const candidate = scan.candidates.find(item => item.catalogEntry?.version === input.entry.version);
   if (!candidate) return undefined;
   try { return await validateInstalledRuntime(candidate); }
   catch { return undefined; }
@@ -237,7 +237,7 @@ async function installRuntimeEntryImpl(input: {
   const target = targetName(input.entry);
   const releaseInstallLock = acquireLock(installLockPath(runtimesRoot, target));
   let stageDirectory: string;
-  try { stageDirectory = ensureDirectory(pluginRoot, join(stagingRoot, input.entry.archiveSha256)); }
+  try { stageDirectory = ensureDirectory(pluginRoot, join(stagingRoot, target)); }
   catch (error) { releaseInstallLock(); throw error; }
   const extractionDirectory = join(stageDirectory, "extracted");
   let published = false;
@@ -264,7 +264,6 @@ async function installRuntimeEntryImpl(input: {
       platform: input.entry.platform,
       arch: input.entry.arch,
       version: input.entry.version,
-      archiveSha256: input.entry.archiveSha256,
     }), { flag: "wx", mode: 0o600 });
     const stagedCandidate: InstalledRuntimeCandidate = {
       version: manifest.version,
@@ -277,7 +276,6 @@ async function installRuntimeEntryImpl(input: {
       directory: extractionDirectory,
       storageRoot: pluginRoot,
       source: "managed",
-      archiveSha256: input.entry.archiveSha256,
       manifest,
       catalogEntry: input.entry,
     };
@@ -315,7 +313,7 @@ async function installRuntimeEntryImpl(input: {
           arch: input.entry.arch as "x64" | "arm64",
           catalog: { schemaVersion: 1, runtimes: [input.entry] },
         });
-        const candidate = scan.candidates.find(item => item.archiveSha256 === input.entry.archiveSha256);
+        const candidate = scan.candidates.find(item => item.catalogEntry?.version === input.entry.version);
         if (!candidate) throw new Error(scan.problems.find(problem => problem.directory === runtimeDirectory)?.reason ?? "promoted runtime could not be re-opened");
         result = await validateInstalledRuntime(candidate);
         input.signal?.throwIfAborted();

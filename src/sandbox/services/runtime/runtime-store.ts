@@ -1,8 +1,7 @@
-import { createReadStream, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isPathWithin } from "../../filesystem/path";
-import type { RuntimeCatalog, RuntimeFileEntry, RuntimeFileRole, RuntimeResourceEntry } from "./runtime-catalog";
+import type { RuntimeCatalog, RuntimeFileRole, RuntimeResourceEntry } from "./runtime-catalog";
 import { parseRuntimeManifest, type RuntimeManifest } from "./runtime-manifest";
 import { prepareWindowsRuntimeExecutable } from "./runtime-windows-integrity";
 import type { RuntimeCandidate } from "./runtime-selection";
@@ -18,7 +17,6 @@ export interface InstalledRuntimeCandidate extends RuntimeCandidate {
   readonly directory: string;
   readonly storageRoot: string;
   readonly source: "manual" | "managed";
-  readonly archiveSha256?: string;
   readonly manifest: RuntimeManifest;
   readonly catalogEntry?: RuntimeResourceEntry;
 }
@@ -79,7 +77,6 @@ function candidateFor(
   }
   let catalogEntry: RuntimeResourceEntry | undefined;
   let source: "manual" | "managed" = "manual";
-  let archiveSha256: string | undefined;
   const markerPath = join(runtimeDirectory, MANAGED_MARKER);
   if (pathExists(markerPath)) {
     const markerStat = lstatSync(markerPath);
@@ -89,24 +86,19 @@ function candidateFor(
     let marker: Record<string, unknown>;
     try { marker = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>; }
     catch { throw new Error("managed runtime marker is invalid"); }
-    const markerKeys = ["schemaVersion", "platform", "arch", "version", "archiveSha256"];
-    if (Object.keys(marker).some(key => !markerKeys.includes(key)) || markerKeys.some(key => !(key in marker)) ||
-        marker.schemaVersion !== 1 || marker.platform !== platform || marker.arch !== arch || marker.version !== manifest.version ||
-        typeof marker.archiveSha256 !== "string" || !/^[0-9a-f]{64}$/u.test(marker.archiveSha256)) {
+    const markerKeys = ["schemaVersion", "platform", "arch", "version"];
+    if (Object.keys(marker).some(key => !markerKeys.includes(key) && key !== "archiveSha256") || markerKeys.some(key => !(key in marker)) ||
+        marker.schemaVersion !== 1 || marker.platform !== platform || marker.arch !== arch || marker.version !== manifest.version) {
       throw new Error("managed runtime marker does not match its runtime directory");
     }
-    archiveSha256 = marker.archiveSha256;
     catalogEntry = catalog.runtimes.find(entry =>
-      entry.platform === platform && entry.arch === arch && entry.version === manifest.version &&
-      entry.archiveSha256 === marker.archiveSha256,
+      entry.platform === platform && entry.arch === arch && entry.version === manifest.version,
     );
     if (!catalogEntry) throw new Error("managed runtime is not present in the current trusted catalog");
     source = "managed";
   } else {
-    const runtimeManifestHash = createHash("sha256").update(readFileSync(manifestPath)).digest("hex");
     catalogEntry = catalog.runtimes.find(entry => {
       if (entry.platform !== platform || entry.arch !== arch || entry.version !== manifest.version ||
-          entry.files.find(file => file.role === "runtimeManifest")?.sha256 !== runtimeManifestHash ||
           entry.protocolVersion !== manifest.protocolVersion || entry.backendId !== manifest.backendId ||
           entry.minPluginVersion !== manifest.minPluginVersion ||
           entry.maxPluginVersionExclusive !== manifest.maxPluginVersionExclusive || !entry.stable ||
@@ -114,7 +106,7 @@ function candidateFor(
       const catalogFiles = new Map(entry.files.filter(file => file.role !== "runtimeManifest").map(file => [file.role, file]));
       return catalogFiles.size === manifest.files.length && manifest.files.every(file => {
         const expected = catalogFiles.get(file.role);
-        return expected?.path === file.path && expected.sha256 === file.sha256 && expected.executable === file.executable;
+        return expected?.path === file.path && expected.executable === file.executable;
       });
     });
   }
@@ -128,7 +120,7 @@ function candidateFor(
     const catalogFiles = new Map(catalogEntry.files.filter(file => file.role !== "runtimeManifest").map(file => [file.role, file]));
     if (catalogFiles.size !== manifest.files.length || manifest.files.some(file => {
       const expected = catalogFiles.get(file.role);
-      return !expected || expected.path !== file.path || expected.sha256 !== file.sha256 || expected.executable !== file.executable;
+      return !expected || expected.path !== file.path || expected.executable !== file.executable;
     })) throw new Error("runtime manifest file list differs from its trusted resource entry");
   }
   return {
@@ -143,7 +135,6 @@ function candidateFor(
     storageRoot: root,
     source,
     manifest,
-    ...(archiveSha256 === undefined ? {} : { archiveSha256 }),
     ...(catalogEntry === undefined ? {} : { catalogEntry }),
   };
 }
@@ -174,25 +165,14 @@ export function scanInstalledRuntimes(input: {
   return { candidates, problems };
 }
 
-async function sha256File(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-  return hash.digest("hex");
-}
-
-export function verifyMxcManifest(path: string, executableHash: string): void {
+export function verifyMxcManifest(path: string): void {
   let manifest: Record<string, unknown>;
   try { manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>; }
   catch { throw new Error("Windows MXC manifest is invalid"); }
   if (manifest.schemaVersion !== 1 || manifest.backend !== "windows-mxc" || manifest.version !== "1.0.0" ||
-      manifest.sdkRevision !== "b21120168d70befe12356411423266bfef168446" || manifest.sha256 !== executableHash) {
-    throw new Error("Windows MXC manifest does not match the runtime executable");
+      manifest.sdkRevision !== "b21120168d70befe12356411423266bfef168446") {
+    throw new Error("Windows MXC manifest is incompatible");
   }
-}
-
-function expectedFileEntries(candidate: InstalledRuntimeCandidate): readonly RuntimeFileEntry[] {
-  if (candidate.catalogEntry) return candidate.catalogEntry.files;
-  return candidate.manifest.files;
 }
 
 export async function validateInstalledRuntime(candidate: InstalledRuntimeCandidate): Promise<ResolvedRuntimeFiles> {
@@ -215,18 +195,15 @@ export async function validateInstalledRuntime(candidate: InstalledRuntimeCandid
     }
     const marker = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
     if (marker.schemaVersion !== 1 || marker.platform !== candidate.platform || marker.arch !== candidate.arch ||
-        marker.version !== candidate.version || marker.archiveSha256 !== candidate.archiveSha256) {
+        marker.version !== candidate.version) {
       throw new Error("managed runtime marker changed after version selection");
     }
   }
-  const expectedEntries = expectedFileEntries(candidate);
   const resolved: Partial<Record<RuntimeFileRole, string>> = { runtimeManifest: manifestPath };
-  const hashes = new Map<RuntimeFileRole, string>();
-  hashes.set("runtimeManifest", await sha256File(manifestPath));
   for (const entry of candidate.manifest.files) {
     const path = join(directory, entry.path);
     const metadata = lstatSync(path);
-    if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink > 1) {
+    if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink > 1 || metadata.size < 1) {
       throw new Error(`runtime file ${entry.path} must be a regular file`);
     }
     const actual = realpathSync(path);
@@ -234,19 +211,12 @@ export async function validateInstalledRuntime(candidate: InstalledRuntimeCandid
     if (entry.executable && candidate.platform === "linux" && (metadata.mode & 0o111) === 0) {
       throw new Error(`runtime file ${entry.path} is not executable`);
     }
-    const hash = await sha256File(actual);
-    if (hash !== entry.sha256) throw new Error(`runtime file ${entry.path} hash does not match runtime.json`);
     resolved[entry.role] = actual;
-    hashes.set(entry.role, hash);
-  }
-  for (const entry of expectedEntries) {
-    if (hashes.get(entry.role) !== entry.sha256) throw new Error(`runtime file ${entry.path} does not match its trusted resource entry`);
   }
   if (candidate.platform === "win32") {
-    const executableHash = hashes.get("windowsExecutable");
     const manifest = resolved.mxcManifest;
-    if (!executableHash || !manifest) throw new Error("Windows runtime files are incomplete");
-    verifyMxcManifest(manifest, executableHash);
+    if (!resolved.windowsExecutable || !manifest) throw new Error("Windows runtime files are incomplete");
+    verifyMxcManifest(manifest);
     prepareWindowsRuntimeExecutable(resolved.windowsExecutable!);
   }
   return {

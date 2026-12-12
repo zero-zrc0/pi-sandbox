@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,10 +13,6 @@ import { compileTestRequest, makeExecutionCall, runtimeEnvironment } from "./fix
 import { createTestDirectBackend } from "./fixtures/direct-backend";
 
 const temporaryDirectories: string[] = [];
-
-function digest(value: Buffer | string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
 
 function octal(header: Buffer, offset: number, length: number, value: number): void {
   header.write(`${value.toString(8).padStart(length - 1, "0")}\0`, offset, length, "ascii");
@@ -66,7 +61,7 @@ function fixture(extra: readonly { readonly name: string; readonly bytes: Buffer
     maxPluginVersionExclusive: "2.0.0",
     backendId: "linux-bwrap-landlock-seccomp",
     components: { bubblewrapVersion: "0.13.2", bubblewrapSourceCommit: "a".repeat(40) },
-    files: nativeFiles.map(file => ({ role: file.role, path: file.path, sha256: digest(file.bytes), executable: file.executable })),
+    files: nativeFiles.map(file => ({ role: file.role, path: file.path, executable: file.executable })),
   };
   const manifestBytes = Buffer.from(JSON.stringify(manifest));
   const archive = tar([
@@ -86,10 +81,10 @@ function fixture(extra: readonly { readonly name: string; readonly bytes: Buffer
     url: "https://github.com/sirzero/pi-sandbox/releases/download/v1.0.0/linux-x64.tar.gz",
     archiveFormat: "tar.gz",
     archiveSizeBytes: archive.byteLength,
-    archiveSha256: digest(archive),
+
     files: [
-      ...nativeFiles.map(file => ({ role: file.role, path: file.path, sha256: digest(file.bytes), executable: file.executable })),
-      { role: "runtimeManifest", path: "runtime.json", sha256: digest(manifestBytes), executable: false },
+      ...nativeFiles.map(file => ({ role: file.role, path: file.path, executable: file.executable })),
+      { role: "runtimeManifest", path: "runtime.json", executable: false },
     ],
   }] }).runtimes[0]!;
   const parent = mkdtempSync(join(tmpdir(), "runtime-archive-test-"));
@@ -102,13 +97,13 @@ function fixture(extra: readonly { readonly name: string; readonly bytes: Buffer
 
 function windowsFixture(version = "1.0.0", executableText = "windows-mxc") {
   const executable = Buffer.from(executableText);
-  const executableHash = digest(executable);
+
   const nativeManifest = Buffer.from(JSON.stringify({
     schemaVersion: 1,
     backend: "windows-mxc",
     version: "1.0.0",
     sdkRevision: "b21120168d70befe12356411423266bfef168446",
-    sha256: executableHash,
+
   }));
   const runtimeManifest = Buffer.from(JSON.stringify({
     schemaVersion: 1,
@@ -121,8 +116,8 @@ function windowsFixture(version = "1.0.0", executableText = "windows-mxc") {
     maxPluginVersionExclusive: "2.0.0",
     backendId: "windows-mxc",
     files: [
-      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: executableHash, executable: true },
-      { role: "mxcManifest", path: "mxc-runtime.json", sha256: digest(nativeManifest), executable: false },
+      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+      { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
     ],
   }));
   const archive = tar([
@@ -142,11 +137,11 @@ function windowsFixture(version = "1.0.0", executableText = "windows-mxc") {
     url: `https://github.com/sirzero/pi-sandbox/releases/download/v${version}/windows-x64.tar.gz`,
     archiveFormat: "tar.gz",
     archiveSizeBytes: archive.byteLength,
-    archiveSha256: digest(archive),
+
     files: [
-      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: executableHash, executable: true },
-      { role: "mxcManifest", path: "mxc-runtime.json", sha256: digest(nativeManifest), executable: false },
-      { role: "runtimeManifest", path: "runtime.json", sha256: digest(runtimeManifest), executable: false },
+      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+      { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
+      { role: "runtimeManifest", path: "runtime.json", executable: false },
     ],
   }] }).runtimes[0]!;
   const parent = mkdtempSync(join(tmpdir(), "runtime-install-test-"));
@@ -218,7 +213,7 @@ describe("runtime version leases", () => {
   });
 });
 describe("extractRuntimeArchive", () => {
-  it("extracts only hashed regular files from the fixed root layout", async () => {
+  it("extracts only regular files from the fixed root layout", async () => {
     const test = fixture();
     const manifest = await extractRuntimeArchive({ entry: test.entry, archivePath: test.archivePath, destination: test.destination });
 

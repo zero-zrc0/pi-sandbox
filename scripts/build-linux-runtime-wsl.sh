@@ -8,7 +8,6 @@ packages="$tool_root/packages"
 prefix="$tool_root/prefix"
 zig_version='0.17.1'
 zig_archive="zig-x86_64-linux-$zig_version.tar.xz"
-zig_sha256='3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a'
 output_root="$package_root/.cache/linux-runtime-builds"
 source_cache="$package_root/.cache/pi-sandbox-source-cache"
 
@@ -67,10 +66,10 @@ if [[ ! -f "$zig_tarball" ]]; then
   partial="$zig_tarball.part.$$"
   curl --fail --location --retry 2 --connect-timeout 10 --max-time 300 \
     "https://ziglang.org/download/$zig_version/$zig_archive" -o "$partial"
-  printf '%s  %s\n' "$zig_sha256" "$partial" | sha256sum --check --status
+  tar -tJf "$partial" >/dev/null
   mv -- "$partial" "$zig_tarball"
 fi
-printf '%s  %s\n' "$zig_sha256" "$zig_tarball" | sha256sum --check --status
+tar -tJf "$zig_tarball" >/dev/null
 zig_root="$(mktemp -d "${TMPDIR:-/tmp}/pi-sandbox-zig.XXXXXX")"
 tar -xJf "$zig_tarball" --strip-components=1 -C "$zig_root"
 

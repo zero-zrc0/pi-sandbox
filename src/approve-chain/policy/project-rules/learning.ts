@@ -22,16 +22,14 @@
 import type { LearningCandidate, LearningCandidateCollector, LearningField, StagedLearningData } from "./candidates";
 import type { LearningIntentBarrier } from "./barrier";
 import { verifyCreateEvidence, verifyRevokeEvidence } from "./evidence";
-import { buildExactMatch, exactMatchDigest } from "./match";
+import { buildExactMatch, sameExactMatch } from "./match";
 import { isSensitiveText, redactSensitiveReason } from "./sensitive";
 import type { ProjectRulesService } from "./service";
 import type { ProjectRulesChangeOutcome, ProjectRulesCommitGuard, ProjectRulesStore } from "./storage";
 import {
   PROJECT_RULES_LIMITS,
-  canonicalJson,
   isRuleId,
   ruleIdFor,
-  sha256Hex,
   type ActionScope,
   type AuthorizationEntry,
   type EvidenceProposal,
@@ -44,6 +42,7 @@ import {
   type ScopeAccess,
   type StoredProjectRule,
 } from "./types";
+import { isRuleExecutionContext } from "./execution-context";
 
 // ---------------------------------------------------------------------------
 // Structural ports for the parallel Phase 9 modules
@@ -80,7 +79,6 @@ export interface LearningOwners {
 
 export interface LearningMember {
   readonly requestId: string;
-  readonly actionDigest: string;
   readonly action: ExactAction;
   readonly verdict: LearningVerdict;
 }
@@ -342,16 +340,18 @@ function freezeJson(value: unknown): unknown {
 }
 
 function readToolIdentity(value: unknown): ReadResult<ExactActionMatch["tool"]> | ReadFailure {
-  const closed = readClosedObject(value, ["name", "origin", "definitionRevision"]);
+  const closed = readClosedObject(value, ["name", "origin"], ["definitionRevision"]);
   if (!closed.ok) return closed;
   const record = closed.value;
   const name = record.name;
   const origin = record.origin;
   const definitionRevision = record.definitionRevision;
-  if (!nonEmptyString(name) || !nonEmptyString(origin) || !nonEmptyString(definitionRevision)) {
+  if (!nonEmptyString(name) || !nonEmptyString(origin) ||
+      (definitionRevision !== undefined && !nonEmptyString(definitionRevision))) {
     return readFailure("invalid-tool");
   }
-  return { ok: true, value: Object.freeze({ name, origin, definitionRevision }) };
+  return { ok: true, value: Object.freeze({ name, origin,
+    ...(definitionRevision === undefined ? {} : { definitionRevision }) }) };
 }
 
 function readActionScope(value: unknown): ReadResult<ActionScope> | ReadFailure {
@@ -374,21 +374,21 @@ function readActionScope(value: unknown): ReadResult<ActionScope> | ReadFailure 
 function readAction(value: unknown): ReadResult<ExactAction> | ReadFailure {
   const closed = readClosedObject(
     value,
-    ["requestId", "tool", "definitionDigest", "arguments", "argumentsDigest", "cwd", "environmentDigest", "scopes"],
-    ["hardDeny"],
+    ["requestId", "tool", "definition", "arguments", "cwd", "execution", "scopes"],
+    ["hardDeny", "resolvedFileTarget"],
   );
   if (!closed.ok) return closed;
   const record = closed.value;
-  if (!nonEmptyString(record.requestId) || !nonEmptyString(record.definitionDigest) ||
-    !nonEmptyString(record.argumentsDigest) || !nonEmptyString(record.cwd) ||
-    !nonEmptyString(record.environmentDigest)) {
+  if (!nonEmptyString(record.requestId) || !nonEmptyString(record.cwd) || !isJsonObject(record.definition)) {
     return readFailure("invalid-action");
   }
+  if (!isJsonObject(record.execution) || !isRuleExecutionContext(record.execution)) return readFailure("invalid-action");
   const tool = readToolIdentity(record.tool);
   if (!tool.ok) return tool;
   if (!isJsonObject(record.arguments)) return readFailure("invalid-action");
   if (!Array.isArray(record.scopes)) return readFailure("invalid-action");
   if (record.hardDeny !== undefined && typeof record.hardDeny !== "boolean") return readFailure("invalid-action");
+  if (record.resolvedFileTarget !== undefined && !nonEmptyString(record.resolvedFileTarget)) return readFailure("invalid-action");
   const scopes: ActionScope[] = [];
   for (const raw of record.scopes) {
     const parsed = readActionScope(raw);
@@ -398,39 +398,33 @@ function readAction(value: unknown): ReadResult<ExactAction> | ReadFailure {
   const action: ExactAction = Object.freeze({
     requestId: record.requestId,
     tool: tool.value,
-    definitionDigest: record.definitionDigest,
+    definition: freezeJson(record.definition) as Readonly<Record<string, unknown>>,
     arguments: freezeJson(record.arguments),
-    argumentsDigest: record.argumentsDigest,
     cwd: record.cwd,
-    environmentDigest: record.environmentDigest,
+    ...(record.resolvedFileTarget === undefined ? {} : { resolvedFileTarget: record.resolvedFileTarget as string }),
+    execution: freezeJson(record.execution) as ExactAction["execution"],
     scopes: Object.freeze(scopes),
     ...(record.hardDeny === undefined ? {} : { hardDeny: record.hardDeny }),
   });
   return { ok: true, value: action };
 }
 
-export function actionDigestOf(action: ExactAction): string {
-  return sha256Hex(canonicalJson(action));
-}
-
 function readMember(value: unknown): ReadResult<LearningMember> | ReadFailure {
-  const closed = readClosedObject(value, ["requestId", "actionDigest", "action", "verdict"]);
+  const closed = readClosedObject(value, ["requestId", "action", "verdict"]);
   if (!closed.ok) return closed;
   const record = closed.value;
-  if (!nonEmptyString(record.requestId) || !nonEmptyString(record.actionDigest)) {
+  if (!nonEmptyString(record.requestId)) {
     return readFailure("invalid-member");
   }
   const action = readAction(record.action);
   if (!action.ok) return action;
   if (action.value.requestId !== record.requestId) return readFailure("request-id-mismatch");
-  if (record.actionDigest !== actionDigestOf(action.value)) return readFailure("action-digest-mismatch");
   const verdict = record.verdict;
   if (typeof verdict !== "string" || !VERDICTS.has(verdict as LearningVerdict)) return readFailure("invalid-verdict");
   return {
     ok: true,
     value: Object.freeze({
       requestId: record.requestId,
-      actionDigest: record.actionDigest,
       action: action.value,
       verdict: verdict as LearningVerdict,
     }),
@@ -451,11 +445,11 @@ function readOwners(value: unknown): ReadResult<LearningOwners> | ReadFailure {
 }
 
 function readIdentity(value: unknown): ReadResult<ProjectIdentity> | ReadFailure {
-  const closed = readClosedObject(value, ["rootPath", "displayName", "slug", "identityHash"]);
+  const closed = readClosedObject(value, ["rootPath", "displayName", "slug"]);
   if (!closed.ok) return closed;
   const record = closed.value;
   if (!nonEmptyString(record.rootPath) || !nonEmptyString(record.displayName) ||
-    !nonEmptyString(record.slug) || !nonEmptyString(record.identityHash)) {
+    !nonEmptyString(record.slug)) {
     return readFailure("invalid-identity");
   }
   return {
@@ -464,7 +458,6 @@ function readIdentity(value: unknown): ReadResult<ProjectIdentity> | ReadFailure
       rootPath: record.rootPath,
       displayName: record.displayName,
       slug: record.slug,
-      identityHash: record.identityHash,
     }),
   };
 }
@@ -802,7 +795,6 @@ function runTransaction(input: TransactionInput): TransactionOutput {
       {
         ruleId: targetId,
         effect: targetRule.effect,
-        matchDigest: exactMatchDigest(targetRule.match),
         revokedAt: input.timestamp,
         revision: nextRevision,
       },
@@ -900,31 +892,10 @@ function runTransaction(input: TransactionInput): TransactionOutput {
       }));
       continue;
     }
-    if (match.argumentsDigest !== sha256Hex(canonicalJson(match.arguments))) {
-      rejections.push(rejection("rule", "invalid-action", {
-        requestId: candidate.requestId,
-        field: "create",
-        index: candidate.index,
-      }));
-      continue;
-    }
-    const matchDigest = exactMatchDigest(match);
-    const ruleId = ruleIdFor({
-      effect: value.effect,
-      matchDigest,
-      sourceEntryId: value.sourceEntryId,
-      sessionId: admission.session,
-    });
-    if (tombstones.some((item) => item.ruleId === ruleId)) {
-      rejections.push(rejection("rule", "tombstoned", {
-        requestId: candidate.requestId,
-        field: "create",
-        index: candidate.index,
-        ruleId,
-      }));
-      continue;
-    }
-    const existing = rules.find((rule) => rule.id === ruleId);
+    const existing = rules.find((rule) => rule.effect === value.effect &&
+      rule.provenance.sourceEntryId === value.sourceEntryId && rule.provenance.sessionId === admission.session &&
+      sameExactMatch(rule.match, match));
+    const ruleId = existing?.id ?? ruleIdFor();
     if (existing !== undefined) {
       if (existing.status === "active") {
         rejections.push(rejection("duplicate", "duplicate-rule", {
@@ -951,7 +922,7 @@ function runTransaction(input: TransactionInput): TransactionOutput {
       continue;
     }
     if (rules.some((rule) => rule.status === "active" && rule.effect === value.effect &&
-      exactMatchDigest(rule.match) === matchDigest)) {
+      sameExactMatch(rule.match, match))) {
       rejections.push(rejection("duplicate", "duplicate-match", {
         requestId: candidate.requestId,
         field: "create",
@@ -962,7 +933,7 @@ function runTransaction(input: TransactionInput): TransactionOutput {
     }
     if (value.effect === "allow") {
       const activeDeny = rules.some((rule) => rule.status === "active" && rule.effect === "deny" &&
-        exactMatchDigest(rule.match) === matchDigest);
+        sameExactMatch(rule.match, match));
       if (activeDeny) {
         rejections.push(rejection("rule", "conflict-with-deny", {
           requestId: candidate.requestId,
@@ -975,7 +946,7 @@ function runTransaction(input: TransactionInput): TransactionOutput {
     } else {
       // A new deny supersedes every active allow with the same match.
       for (const target of rules.filter((rule) => rule.status === "active" && rule.effect === "allow" &&
-        exactMatchDigest(rule.match) === matchDigest)) {
+        sameExactMatch(rule.match, match))) {
         const revocation = { revokedAt: input.timestamp, actor, reason: SUPERSEDED_REASON };
         const targetId = target.id;
         rules = rules.map((rule) => rule.id === targetId
@@ -986,7 +957,6 @@ function runTransaction(input: TransactionInput): TransactionOutput {
           {
             ruleId: targetId,
             effect: target.effect,
-            matchDigest: exactMatchDigest(target.match),
             revokedAt: input.timestamp,
             revision: nextRevision,
           },
@@ -1081,8 +1051,7 @@ const REJECT_CATEGORIES: Readonly<Record<string, LearningFailureCategory>> = Obj
 });
 
 function sameIdentity(left: ProjectIdentity, right: ProjectIdentity): boolean {
-  return left.rootPath === right.rootPath && left.displayName === right.displayName &&
-    left.slug === right.slug && left.identityHash === right.identityHash;
+  return left.rootPath === right.rootPath;
 }
 
 function sameOwners(left: LearningOwners, right: LearningOwners): boolean {
@@ -1430,7 +1399,6 @@ export class ProjectRuleLearningService {
 
 export interface LearningReviewMember {
   readonly requestId: string;
-  readonly actionDigest: string;
   readonly action: ExactAction;
 }
 
@@ -1446,7 +1414,6 @@ export interface LearningReviewInput {
 /** One verdict as the real approver reports it; only host verdicts may learn. */
 export interface LearningApproverUnit {
   readonly requestId: string;
-  readonly actionDigest: string;
   readonly verdict: string;
   readonly source?: string;
   readonly modelRequestCount?: number;
@@ -1491,7 +1458,6 @@ export const LEARNING_TECHNICAL_DEFER_CATEGORIES: ReadonlySet<string> = Object.f
 
 interface NormalizedUnit {
   readonly requestId: string;
-  readonly actionDigest: string;
   readonly verdict: string;
   readonly source: string | undefined;
   readonly modelRequestCount: number | undefined;
@@ -1555,15 +1521,14 @@ function readReviewInput(input: unknown): ReadReviewInputSuccess | { readonly ok
   if (!Array.isArray(record.members) || record.members.length === 0) return { ok: false };
   const members: LearningReviewMember[] = [];
   for (const raw of record.members) {
-    const member = readClosedObject(raw, ["requestId", "actionDigest", "action"]);
+    const member = readClosedObject(raw, ["requestId", "action"]);
     if (!member.ok) return { ok: false };
     const value = member.value;
-    if (!nonEmptyString(value.requestId) || !nonEmptyString(value.actionDigest)) return { ok: false };
+    if (!nonEmptyString(value.requestId)) return { ok: false };
     const action = readAction(value.action);
     if (!action.ok) return { ok: false };
     members.push({
       requestId: value.requestId,
-      actionDigest: value.actionDigest,
       action: action.value,
     });
   }
@@ -1581,12 +1546,10 @@ function readReviewInput(input: unknown): ReadReviewInputSuccess | { readonly ok
 function readApproverUnit(value: unknown): LearningApproverUnit | undefined {
   if (!isPlainDataObject(value)) return undefined;
   const requestId = value.requestId;
-  const actionDigest = value.actionDigest;
   const verdict = value.verdict;
-  if (!nonEmptyString(requestId) || !nonEmptyString(actionDigest) || typeof verdict !== "string") return undefined;
+  if (!nonEmptyString(requestId) || typeof verdict !== "string") return undefined;
   return {
     requestId,
-    actionDigest,
     verdict,
     ...(nonEmptyString(value.source) ? { source: value.source } : {}),
     ...(typeof value.modelRequestCount === "number" ? { modelRequestCount: value.modelRequestCount } : {}),
@@ -1610,7 +1573,6 @@ function normalizeApproverResult(result: unknown, members: readonly LearningRevi
       if (unit === undefined) return undefined;
       units.push({
         requestId: unit.requestId,
-        actionDigest: unit.actionDigest,
         verdict: unit.verdict,
         source: unit.source ?? topSource,
         modelRequestCount: unit.modelRequestCount ?? topCount,
@@ -1623,7 +1585,6 @@ function normalizeApproverResult(result: unknown, members: readonly LearningRevi
     const only = members[0] as LearningReviewMember;
     return [{
       requestId: only.requestId,
-      actionDigest: only.actionDigest,
       verdict: result.verdict,
       source: topSource,
       modelRequestCount: topCount,
@@ -1667,7 +1628,7 @@ function planLearning(
   if (byRequestId.size !== units.length) return { ok: false };
   for (const member of review.members) {
     const unit = byRequestId.get(member.requestId);
-    if (unit === undefined || unit.actionDigest !== member.actionDigest) return { ok: false };
+    if (unit === undefined) return { ok: false };
   }
 
   const isBatch = review.members.length > 1 || review.admission.batchId !== undefined;
@@ -1691,7 +1652,6 @@ function planLearning(
     const unit = byRequestId.get(member.requestId) as NormalizedUnit;
     return {
       requestId: member.requestId,
-      actionDigest: member.actionDigest,
       action: member.action,
       verdict: unit.verdict as LearningVerdict,
     };
@@ -1780,24 +1740,19 @@ export interface DeferredLearningHandoffInput {
   readonly verdict: string;
   readonly mode: string;
   readonly learningEnabled: boolean;
-  /** The action identity the review was made for. */
-  readonly actionDigest: string;
-  /** The action identity at handoff time; a change drops the candidates. */
-  readonly expectedActionDigest: string;
   readonly units: readonly { readonly verdict: string }[];
   readonly candidateCount: number;
 }
 
 /**
  * Phase 10 predicate: candidates may only be handed to the deferred lifecycle
- * for a legal host allow under auto-review + learning, while the action identity
- * is unchanged and every unit of that action stayed allow.
+ * for a legal host allow under auto-review + learning, when every unit of that
+ * action stayed allow.
  */
 export function canHandOffDeferredLearning(input: DeferredLearningHandoffInput): boolean {
   if (input.verdict !== "allow") return false;
   if (input.mode !== "auto-review") return false;
   if (!input.learningEnabled) return false;
-  if (input.actionDigest !== input.expectedActionDigest) return false;
   if (!Number.isSafeInteger(input.candidateCount) || input.candidateCount <= 0) return false;
   if (input.units.length === 0) return false;
   return input.units.every((unit) => unit.verdict === "allow");

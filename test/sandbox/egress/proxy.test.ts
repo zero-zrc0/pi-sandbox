@@ -456,7 +456,10 @@ describe("EgressProxyServer", () => {
       });
       second.write(authFrame(single));
       second.write(`CONNECT 127.0.0.1:${httpPort} HTTP/1.1\r\n\r\n`);
-      const reply = await readUntil(second, () => false, 500);
+      const reply = await readUntil(second, () => false, 500).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ECONNRESET") throw error;
+        return Buffer.alloc(0);
+      });
       expect(reply.length).toBe(0);
       first.destroy();
       second.destroy();

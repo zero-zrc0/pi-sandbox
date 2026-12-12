@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { compileExecutionPlan, filterExecutionEnvironment, type PlanBaselineScope } from "#sandbox/execution/plan";
 import { builtinToolPath } from "#sandbox/tools/builtin-path";
 import { normalizeHostPath } from "#sandbox/filesystem/path";
-import { freezeJson, jsonDigest, type JsonObject } from "../../../src/json";
+import { freezeJson, type JsonObject } from "../../../src/json";
 import { ExecutionController } from "#sandbox/execution/controller";
 import type { DirectBackendDriver } from "#sandbox/backend/direct";
 import type {
@@ -107,7 +107,6 @@ export interface TestExecutionCall {
   readonly toolName: string;
   readonly cwd: string;
   readonly arguments: JsonObject;
-  readonly actionDigest: string;
 }
 
 export function makeExecutionCall(
@@ -125,7 +124,6 @@ export function makeExecutionCall(
     toolName,
     cwd: options.cwd,
     arguments: args,
-    actionDigest: jsonDigest({ sessionId, toolCallId, toolName, arguments: args }),
   };
 }
 
@@ -225,7 +223,6 @@ function compileTestExecution(options: CompileTestPlanOptions): SandboxExecution
     plan: compiled.plan,
     requestId: options.call.requestId,
     toolCallId: options.call.toolCallId,
-    actionDigest: options.call.actionDigest,
     sessionId: options.call.sessionId,
     toolName: options.call.toolName,
     mode: options.mode ?? "default",

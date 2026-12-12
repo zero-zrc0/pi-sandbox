@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   PROJECT_RULES_SCHEMA_VERSION,
-  canonicalJson,
-  ruleIdFor,
-  sha256Hex,
   type ActionScope,
   type AuthorizationEntry,
   type ExactAction,
@@ -15,7 +12,7 @@ import {
   type RuleToolIdentity,
   type StoredProjectRule,
 } from "#approve-chain/policy/project-rules/types";
-import { buildExactMatch, exactMatchDigest } from "#approve-chain/policy/project-rules/match";
+import { buildExactMatch } from "#approve-chain/policy/project-rules/match";
 import {
   ProjectRulesService,
   type ProjectRulesIntentBarrier,
@@ -34,7 +31,6 @@ import { LearningIntentBarrier, type LearningBarrierOutcome } from "#approve-cha
 import { createProjectRulePolicyTools } from "#approve-chain/policy/project-rules/policy-tools";
 import {
   ProjectRuleLearningService,
-  actionDigestOf,
   canHandOffDeferredLearning,
   validateLearningAdmission,
   wrapLearningApprover,
@@ -50,14 +46,14 @@ const identity: ProjectIdentity = {
   rootPath: "/work/project",
   displayName: "project",
   slug: "project",
-  identityHash: "0123456789abcdef",
+
 };
 
 const otherIdentity: ProjectIdentity = {
   rootPath: "/work/other",
   displayName: "other",
   slug: "other",
-  identityHash: "fedcba9876543210",
+
 };
 
 const owners = { owner: "user-1", viewOwner: "user-1", revisionOwner: "user-1" } as const;
@@ -78,11 +74,11 @@ function action(overrides: Partial<ExactAction> = {}): ExactAction {
   const base: ExactAction = {
     requestId: "req-1",
     tool,
-    definitionDigest: "def-1",
+    definition: { revision: "def-1" },
     arguments: args,
-    argumentsDigest: sha256Hex(canonicalJson(args)),
+
     cwd: "/work/project",
-    environmentDigest: "env-1",
+    execution: { platform: "linux", sandbox: { enabled: true, backend: "env-1", configuration: {} } },
     scopes: [scope("s1", "bash", "file.txt", "read")],
   };
   return { ...base, ...overrides };
@@ -93,11 +89,11 @@ function secondAction(): ExactAction {
   return {
     requestId: "req-2",
     tool,
-    definitionDigest: "def-1",
+    definition: { revision: "def-1" },
     arguments: args,
-    argumentsDigest: sha256Hex(canonicalJson(args)),
+
     cwd: "/work/project",
-    environmentDigest: "env-1",
+    execution: { platform: "linux", sandbox: { enabled: true, backend: "env-1", configuration: {} } },
     scopes: [scope("s2", "bash", "other.txt", "read")],
   };
 }
@@ -114,15 +110,6 @@ function matchFor(target: ExactAction): ExactActionMatch {
   const match = buildExactMatch(target);
   if (match === undefined) throw new Error("fixture action is not learnable");
   return match;
-}
-
-function createRuleId(
-  effect: RuleEffect,
-  target: ExactAction = action(),
-  sourceEntryId = "entry-1",
-  sessionId = SESSION,
-): string {
-  return ruleIdFor({ effect, matchDigest: exactMatchDigest(matchFor(target)), sourceEntryId, sessionId });
 }
 
 function storedRule(id: string, effect: RuleEffect = "allow", overrides: Partial<StoredProjectRule> = {}): StoredProjectRule {
@@ -155,7 +142,7 @@ function tombstoneFor(rule: StoredProjectRule, revision = 1): RuleTombstone {
   return {
     ruleId: rule.id,
     effect: rule.effect,
-    matchDigest: exactMatchDigest(rule.match),
+
     revokedAt: RULE_TIMESTAMP,
     revision,
   };
@@ -175,11 +162,11 @@ function syntheticRule(index: number): StoredProjectRule {
     contractVersion: 1,
     type: "exact_action",
     tool,
-    definitionDigest: "def-1",
+    definition: { revision: "def-1" },
     arguments: args,
-    argumentsDigest: sha256Hex(canonicalJson(args)),
+
     cwd: "/work/project",
-    environmentDigest: "env-1",
+    execution: { platform: "linux", sandbox: { enabled: true, backend: "env-1", configuration: {} } },
     requiredScopes: [scope(`s-${index}`, "bash", `f${index}.txt`, "read")],
   };
   return {
@@ -251,12 +238,12 @@ function makeMember(overrides: {
   readonly requestId?: string;
   readonly action?: ExactAction;
   readonly verdict?: "allow" | "deny" | "defer";
-  readonly actionDigest?: string;
+
 } = {}): Record<string, unknown> {
   const target = overrides.action ?? action();
   return {
     requestId: overrides.requestId ?? target.requestId,
-    actionDigest: overrides.actionDigest ?? actionDigestOf(target),
+
     action: target,
     verdict: overrides.verdict ?? "allow",
   };
@@ -354,7 +341,7 @@ class FakeStore implements ProjectRulesStore {
       };
     }
     if (this.file === undefined) return { kind: "missing", path: STORE_PATH, revision: 0 };
-    return { kind: "available", path: STORE_PATH, contentHash: `hash-${this.file.revision}`, file: this.file };
+    return { kind: "available", path: STORE_PATH, file: this.file };
   }
 
   async commit(
@@ -398,10 +385,6 @@ class FakeStore implements ProjectRulesStore {
     };
   }
 
-  clearCache(): void {}
-  cacheSize(): number {
-    return this.file === undefined ? 0 : 1;
-  }
 }
 
 async function inspectGuard(guard: ProjectRulesCommitGuard): Promise<boolean> {
@@ -571,21 +554,6 @@ function admissionFor(harness: Harness, overrides: Record<string, unknown> = {})
 }
 
 // ---------------------------------------------------------------------------
-// actionDigestOf
-// ---------------------------------------------------------------------------
-
-describe("actionDigestOf", () => {
-  it("is the canonical JSON SHA-256 of the whole action", () => {
-    const target = action();
-    expect(actionDigestOf(target)).toBe(sha256Hex(canonicalJson(target)));
-  });
-
-  it("differs when the action identity differs", () => {
-    expect(actionDigestOf(action())).not.toBe(actionDigestOf(action({ requestId: "req-9" })));
-  });
-});
-
-// ---------------------------------------------------------------------------
 // validateLearningAdmission (§3)
 // ---------------------------------------------------------------------------
 
@@ -634,7 +602,7 @@ describe("validateLearningAdmission", () => {
 
   it("rejects a malformed project identity", () => {
     expect(validateLearningAdmission(makeAdmission({ identity: { rootPath: "/x" } })).ok).toBe(false);
-    expect(validateLearningAdmission(makeAdmission({ identity: { ...identity, identityHash: "" } })).ok).toBe(false);
+    expect(validateLearningAdmission(makeAdmission({ identity: { ...identity, rootPath: "" } })).ok).toBe(false);
   });
 
   it("rejects incomplete or empty owner relations", () => {
@@ -667,6 +635,11 @@ describe("validateLearningAdmission", () => {
     expect(validateLearningAdmission(makeAdmission({ dependenciesVerified: undefined })).ok).toBe(false);
   });
 
+  it("accepts an action without an invented tool revision", () => {
+    const target = action({ tool: { name: "bash", origin: "builtin" } });
+    expect(validateLearningAdmission(makeAdmission({ members: [makeMember({ action: target })] })).ok).toBe(true);
+  });
+
   it("requires a non-empty member list with unique request ids", () => {
     expect(validateLearningAdmission(makeAdmission({ members: [] })).ok).toBe(false);
     const duplicated = [makeMember(), makeMember()];
@@ -681,8 +654,7 @@ describe("validateLearningAdmission", () => {
     expect(validateLearningAdmission(makeAdmission({ members })).ok).toBe(false);
   });
 
-  it("rejects an inconsistent action digest or action request id", () => {
-    expect(validateLearningAdmission(makeAdmission({ members: [makeMember({ actionDigest: "deadbeef" })] })).ok).toBe(false);
+  it("rejects an inconsistent action request id", () => {
     const shifted = action();
     const member = { ...makeMember(), action: { ...shifted, requestId: "req-other" } };
     expect(validateLearningAdmission(makeAdmission({ members: [member] })).ok).toBe(false);
@@ -888,12 +860,12 @@ describe("ProjectRuleLearningService.commit transaction", () => {
     expect(result.currentIntentValid).toBe(true);
     expect(result.needsReconciliation).toBe(false);
     expect(result.ownCommitRecorded).toBe(true);
-    expect(result.durableRuleIds).toEqual([createRuleId("allow")]);
+    expect(result.durableRuleIds).toEqual([expect.stringMatching(/^rule-[0-9a-f]{24}$/)]);
 
     const file = harness.store.file;
     expect(file?.revision).toBe(1);
     const rule = file?.rules[0];
-    expect(rule?.id).toBe(createRuleId("allow"));
+    expect(rule?.id).toBe(result.durableRuleIds[0]);
     expect(rule?.effect).toBe("allow");
     expect(rule?.status).toBe("active");
     expect(rule?.match).toEqual(matchFor(action()));
@@ -908,7 +880,7 @@ describe("ProjectRuleLearningService.commit transaction", () => {
   });
 
   it("applies revokes before creates in one transaction", async () => {
-    const existing = storedRule("rule-000000000000000000000001", "allow");
+    const existing = storedRule("rule-000000000000000000000001", "allow", { provenance: { ...storedRule("rule-000000000000000000000001").provenance, sessionId: "prior-session" } });
     const harness = createHarness({ file: projectFile(1, [existing]) });
     harness.collector.attemptId = "attempt-1";
     stageRevoke(harness.collector, "req-1", revokeCandidate(existing.id), 0);
@@ -919,12 +891,12 @@ describe("ProjectRuleLearningService.commit transaction", () => {
     expect(result.kind).toBe("committed");
     if (result.kind !== "committed") throw new Error("unreachable");
     expect(result.revokedRuleIds).toEqual([existing.id]);
-    expect(result.durableRuleIds).toEqual([createRuleId("allow")]);
+    expect(result.durableRuleIds).toEqual([expect.stringMatching(/^rule-[0-9a-f]{24}$/)]);
 
     const file = harness.store.file;
     expect(file?.revision).toBe(2);
     expect(file?.rules.find((rule) => rule.id === existing.id)?.status).toBe("revoked");
-    expect(file?.rules.find((rule) => rule.id === createRuleId("allow"))?.status).toBe("active");
+    expect(file?.rules.find((rule) => rule.id === result.durableRuleIds[0])?.status).toBe("active");
     expect(file?.tombstones.map((item) => item.ruleId)).toEqual([existing.id]);
   });
 
@@ -935,7 +907,7 @@ describe("ProjectRuleLearningService.commit transaction", () => {
     const result = await harness.learning.commit(makeAdmission({ authorization: [allowEntry, denyEntry] }));
     expect(result.kind).toBe("committed");
     if (result.kind !== "committed") throw new Error("unreachable");
-    expect(result.durableRuleIds).toEqual([createRuleId("deny", action(), "entry-deny")]);
+    expect(result.durableRuleIds).toEqual([expect.stringMatching(/^rule-[0-9a-f]{24}$/)]);
     expect(result.rejections.some((item) => item.stage === "rule" && item.reason === "conflict-with-deny")).toBe(true);
 
     const file = harness.store.file;
@@ -953,7 +925,7 @@ describe("ProjectRuleLearningService.commit transaction", () => {
     expect(result.kind).toBe("committed");
     if (result.kind !== "committed") throw new Error("unreachable");
     expect(result.revokedRuleIds).toContain(existing.id);
-    expect(result.durableRuleIds).toEqual([createRuleId("deny", action(), "entry-deny")]);
+    expect(result.durableRuleIds).toEqual([expect.stringMatching(/^rule-[0-9a-f]{24}$/)]);
 
     const file = harness.store.file;
     const superseded = file?.rules.find((rule) => rule.id === existing.id);
@@ -961,11 +933,11 @@ describe("ProjectRuleLearningService.commit transaction", () => {
     expect(superseded?.revocation?.reason).toBe("superseded-by-deny");
     expect(file?.tombstones.map((item) => item.ruleId)).toEqual([existing.id]);
     expect(file?.tombstones[0]?.revision).toBe(2);
-    expect(file?.rules.find((rule) => rule.id === createRuleId("deny", action(), "entry-deny"))?.effect).toBe("deny");
+    expect(file?.rules.find((rule) => rule.id === result.durableRuleIds[0])?.effect).toBe("deny");
   });
 
   it("treats an active identical rule as an idempotent duplicate", async () => {
-    const duplicateId = createRuleId("allow");
+    const duplicateId = "rule-000000000000000000000011";
     const harness = createHarness({ file: projectFile(1, [storedRule(duplicateId, "allow")]) });
     stageCreate(harness.collector, "req-1", createCandidate());
     const result = await harness.learning.commit(admissionFor(harness));
@@ -978,7 +950,7 @@ describe("ProjectRuleLearningService.commit transaction", () => {
   });
 
   it("treats an active rule with the same match and effect as an idempotent duplicate", async () => {
-    const harness = createHarness({ file: projectFile(1, [storedRule("rule-000000000000000000000003", "allow")]) });
+    const harness = createHarness({ file: projectFile(1, [storedRule("rule-000000000000000000000003", "allow", { provenance: { ...storedRule("rule-000000000000000000000003").provenance, sessionId: "prior-session" } })]) });
     stageCreate(harness.collector, "req-1", createCandidate());
     const result = await harness.learning.commit(admissionFor(harness));
     expect(result.kind).toBe("no-change");
@@ -988,7 +960,7 @@ describe("ProjectRuleLearningService.commit transaction", () => {
   });
 
   it("never revives a tombstoned rule id", async () => {
-    const deadId = createRuleId("allow");
+    const deadId = "rule-000000000000000000000012";
     const dead = revokedRule(deadId, "allow");
     const harness = createHarness({ file: projectFile(1, [dead], [tombstoneFor(dead)]) });
     stageCreate(harness.collector, "req-1", createCandidate());
@@ -999,7 +971,7 @@ describe("ProjectRuleLearningService.commit transaction", () => {
   });
 
   it("refuses a rule id already marked needs_review", async () => {
-    const reviewId = createRuleId("allow");
+    const reviewId = "rule-000000000000000000000013";
     const harness = createHarness({ file: projectFile(1, [storedRule(reviewId, "allow", { status: "needs_review" })]) });
     stageCreate(harness.collector, "req-1", createCandidate());
     const result = await harness.learning.commit(admissionFor(harness));
@@ -1235,7 +1207,7 @@ describe("ProjectRuleLearningService.commit transaction", () => {
     const result = await harness.learning.commit(makeAdmission());
     expect(result.kind).toBe("committed");
     if (result.kind !== "committed") throw new Error("unreachable");
-    expect(result.durableRuleIds).toEqual([createRuleId("allow")]);
+    expect(result.durableRuleIds).toEqual([expect.stringMatching(/^rule-[0-9a-f]{24}$/)]);
     expect(result.rejections.length).toBeGreaterThan(0);
   });
 
@@ -1278,7 +1250,7 @@ function admissionFacts(overrides: Record<string, unknown> = {}): Record<string,
 
 function reviewInput(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    members: [{ requestId: "req-1", actionDigest: actionDigestOf(action()), action: action() }],
+    members: [{ requestId: "req-1", action: action() }],
     admission: admissionFacts(),
     ...overrides,
   };
@@ -1288,7 +1260,7 @@ function approverResult(overrides: Record<string, unknown> = {}): Record<string,
   return {
     source: "approver",
     modelRequestCount: 1,
-    members: [{ requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "allow" }],
+    members: [{ requestId: "req-1", verdict: "allow" }],
     ...overrides,
   };
 }
@@ -1334,7 +1306,7 @@ describe("wrapLearningApprover", () => {
       learningEnabled: () => true,
     });
 
-    const result = await wrapped(reviewInput({ members: [{ requestId: "req-other", actionDigest: "bad", action: action() }] }));
+    const result = await wrapped(reviewInput({ members: [{ requestId: "req-other", action: action() }] }));
 
     expect(called).toBe(1);
     expect(harness.store.commitCalls).toBe(0);
@@ -1373,12 +1345,12 @@ describe("wrapLearningApprover", () => {
 
   it("learns a batch only when at least one member is learnable and none is a technical defer", async () => {
     const harness = createHarness();
-    const unitTwo = { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), verdict: "allow" };
+    const unitTwo = { requestId: "req-2", verdict: "allow" };
     stageCreate(harness.collector, "req-1", createCandidate());
     stageCreate(harness.collector, "req-2", secondCreateCandidate());
     const wrapped = wrapLearningApprover({
       inner: async () => approverResult({
-        members: [{ requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "allow" }, unitTwo],
+        members: [{ requestId: "req-1", verdict: "allow" }, unitTwo],
       }),
       learning: harness.learning,
       collector: harness.collector,
@@ -1388,8 +1360,8 @@ describe("wrapLearningApprover", () => {
 
     const result = await wrapped(reviewInput({
       members: [
-        { requestId: "req-1", actionDigest: actionDigestOf(action()), action: action() },
-        { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), action: secondAction() },
+        { requestId: "req-1", action: action() },
+        { requestId: "req-2", action: secondAction() },
       ],
       admission: admissionFacts({
         batchId: "batch-1",
@@ -1408,8 +1380,8 @@ describe("wrapLearningApprover", () => {
     const wrapped = wrapLearningApprover({
       inner: async () => approverResult({
         members: [
-          { requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "allow" },
-          { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), verdict: "allow" },
+          { requestId: "req-1", verdict: "allow" },
+          { requestId: "req-2", verdict: "allow" },
         ],
       }),
       learning: harness.learning,
@@ -1420,8 +1392,8 @@ describe("wrapLearningApprover", () => {
 
     await wrapped(reviewInput({
       members: [
-        { requestId: "req-1", actionDigest: actionDigestOf(action()), action: action() },
-        { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), action: secondAction() },
+        { requestId: "req-1", action: action() },
+        { requestId: "req-2", action: secondAction() },
       ],
       admission: admissionFacts({ authorization: [allowEntry, otherEntry] }),
     }));
@@ -1434,8 +1406,8 @@ describe("wrapLearningApprover", () => {
     const wrapped = wrapLearningApprover({
       inner: async () => approverResult({
         members: [
-          { requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "allow" },
-          { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), verdict: "defer", deferCategory: "transport" },
+          { requestId: "req-1", verdict: "allow" },
+          { requestId: "req-2", verdict: "defer", deferCategory: "transport" },
         ],
       }),
       learning: harness.learning,
@@ -1446,8 +1418,8 @@ describe("wrapLearningApprover", () => {
 
     await wrapped(reviewInput({
       members: [
-        { requestId: "req-1", actionDigest: actionDigestOf(action()), action: action() },
-        { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), action: secondAction() },
+        { requestId: "req-1", action: action() },
+        { requestId: "req-2", action: secondAction() },
       ],
       admission: admissionFacts({ batchId: "batch-1", authorization: [allowEntry, otherEntry] }),
     }));
@@ -1460,8 +1432,8 @@ describe("wrapLearningApprover", () => {
     const wrapped = wrapLearningApprover({
       inner: async () => approverResult({
         members: [
-          { requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "allow" },
-          { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), verdict: "ask" },
+          { requestId: "req-1", verdict: "allow" },
+          { requestId: "req-2", verdict: "ask" },
         ],
       }),
       learning: harness.learning,
@@ -1472,8 +1444,8 @@ describe("wrapLearningApprover", () => {
 
     const result = await wrapped(reviewInput({
       members: [
-        { requestId: "req-1", actionDigest: actionDigestOf(action()), action: action() },
-        { requestId: "req-2", actionDigest: actionDigestOf(secondAction()), action: secondAction() },
+        { requestId: "req-1", action: action() },
+        { requestId: "req-2", action: secondAction() },
       ],
       admission: admissionFacts({ batchId: "batch-1", authorization: [allowEntry, otherEntry] }),
     }));
@@ -1487,7 +1459,7 @@ describe("wrapLearningApprover", () => {
     stageRevoke(harness.collector, "req-1", revokeCandidate("rule-000000000000000000000008"));
     const wrapped = wrapLearningApprover({
       inner: async () => approverResult({
-        members: [{ requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "defer" }],
+        members: [{ requestId: "req-1", verdict: "defer" }],
       }),
       learning: harness.learning,
       collector: harness.collector,
@@ -1510,7 +1482,7 @@ describe("wrapLearningApprover", () => {
     const harness = createHarness();
     const wrapped = wrapLearningApprover({
       inner: async () => approverResult({
-        members: [{ requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "defer" }],
+        members: [{ requestId: "req-1", verdict: "defer" }],
       }),
       learning: harness.learning,
       collector: harness.collector,
@@ -1548,7 +1520,7 @@ describe("wrapLearningApprover", () => {
     };
     const wrapped = wrapLearningApprover({
       inner: async () => approverResult({
-        members: [{ requestId: "req-1", actionDigest: actionDigestOf(action()), verdict: "deny" }],
+        members: [{ requestId: "req-1", verdict: "deny" }],
       }),
       learning: harness.learning,
       collector: harness.collector,
@@ -1610,13 +1582,12 @@ describe("canHandOffDeferredLearning", () => {
     verdict: "allow",
     mode: "auto-review",
     learningEnabled: true,
-    actionDigest: "digest-1",
-    expectedActionDigest: "digest-1",
+
     units: [{ verdict: "allow" }],
     candidateCount: 2,
   } as const;
 
-  it("accepts a legal allow with auto-review, learning enabled and unchanged identity", () => {
+  it("accepts a legal allow with auto-review, learning enabled", () => {
     expect(canHandOffDeferredLearning(base)).toBe(true);
   });
 
@@ -1626,10 +1597,9 @@ describe("canHandOffDeferredLearning", () => {
     expect(canHandOffDeferredLearning({ ...base, verdict: "ask" })).toBe(false);
   });
 
-  it("rejects changed mode, disabled learning, changed action identity or empty candidates", () => {
+  it("rejects changed mode, disabled learning or empty candidates", () => {
     expect(canHandOffDeferredLearning({ ...base, mode: "manual" })).toBe(false);
     expect(canHandOffDeferredLearning({ ...base, learningEnabled: false })).toBe(false);
-    expect(canHandOffDeferredLearning({ ...base, expectedActionDigest: "digest-2" })).toBe(false);
     expect(canHandOffDeferredLearning({ ...base, candidateCount: 0 })).toBe(false);
   });
 
@@ -1675,7 +1645,7 @@ describe("learning integration with the real candidate collector and intent barr
     const result = await learning.commit(makeAdmission({ intentRevision: 1 }), attemptId);
 
     expect(result.kind).toBe("committed");
-    expect(store.file?.rules.map((rule) => rule.id)).toEqual([createRuleId("allow")]);
+    expect(store.file?.rules.map((rule) => rule.id)).toEqual([expect.stringMatching(/^rule-[0-9a-f]{24}$/)]);
     learning.dispose();
     barrier.dispose();
   });

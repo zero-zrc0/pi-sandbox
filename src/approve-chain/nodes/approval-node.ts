@@ -3,7 +3,6 @@ import type { ApplyScope } from "../contracts/apply";
 import type { NodeHost, StepContext } from "../step/run-step-chain";
 import type { ApprovalNodeContext } from "../../sdk";
 import { callDenied, STATES } from "../contracts/shared";
-import { jsonDigest } from "../../json";
 import { BUILTIN_POLICY_NODE, BUILTIN_SESSION_MEMORY_NODE, isBuiltinModelNode } from "./ids";
 
 export const APPROVAL_NODE_BRAND = Symbol.for("@sirzero/pi-sandbox/approval-node/v1");
@@ -28,9 +27,7 @@ export abstract class ApprovalNode {
     const targets = context.targetCallIds === undefined ? undefined : new Set(context.targetCallIds);
     const activeCalls = context.state.calls.filter((call) => !callDenied(call) && (targets === undefined || targets.has(call.toolCallId)));
     const scopedState = activeCalls.length === context.state.calls.length ? context.state : (() => {
-      const { digest: _digest, ...facts } = context.state;
-      const scopedFacts = { ...facts, calls: Object.freeze(activeCalls) };
-      const state = Object.freeze({ ...scopedFacts, digest: jsonDigest(scopedFacts) });
+      const state = Object.freeze({ ...context.state, calls: Object.freeze(activeCalls) });
       STATES.add(state);
       return state;
     })();

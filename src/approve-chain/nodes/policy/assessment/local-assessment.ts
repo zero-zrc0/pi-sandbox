@@ -43,7 +43,6 @@ export interface ShellCallFacts {
   readonly language: "bash" | "unknown";
   readonly toolName: string;
   readonly registrationRevision: string;
-  readonly actionDigest: string;
 }
 
 export interface LocalAssessmentInput {
@@ -96,7 +95,6 @@ export function assessLocalCall(
       language: input.shell.language,
       toolName: input.shell.toolName,
       registrationRevision: input.shell.registrationRevision,
-      actionDigest: input.shell.actionDigest,
       additionalChecks: input.checks
         .filter(({ check }) => check !== input.shell?.commandCheck)
         .map(({ check }) => check),

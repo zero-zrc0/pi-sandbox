@@ -14,12 +14,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import posixPath from "node:path/posix";
 import win32Path from "node:path/win32";
-import {
-  IDENTITY_HASH_HEX,
-  canonicalJson,
-  sha256Hex,
-  type ProjectIdentity,
-} from "./types";
+import type { ProjectIdentity } from "./types";
 
 /** Platform path language; the injected value wins over the host process. */
 export type IdentityPlatform = "posix" | "win32";
@@ -216,17 +211,12 @@ export function resolveProjectIdentity(
   const baseName = flavor.basename(rootPath);
   const displayName = baseName.length > 0 ? baseName : rootPath;
   const slug = slugifyProjectName(displayName);
-  // The hash covers the complete normalized identity minus the hash itself.
-  const identityHash = sha256Hex(
-    canonicalJson({ rootPath, displayName, slug }),
-  ).slice(0, IDENTITY_HASH_HEX);
-
-  return { rootPath, displayName, slug, identityHash };
+  return { rootPath, displayName, slug };
 }
 
 /**
  * Slug used only for locating the project directory; it is never an
- * authorization credential (the identity hash disambiguates).
+ * authorization credential (the normalized root disambiguates).
  */
 export function slugifyProjectName(name: string): string {
   const slug = name
@@ -271,10 +261,10 @@ export function resolvePiRoot(inputs: PiRootInputs): string {
 }
 
 /**
- * Storage location of one project's rules.
+ * Shared storage location for all projects' rules.
  *
- * Layout: `<piRoot>/<slug>--<identityHash>/`, with the rules JSON file and its
- * same-stem lock file. The path language follows the identity's root spelling.
+ * The rules JSON and its lock are directly under the Pi root. The path
+ * language follows the identity's root spelling.
  */
 export function projectRulesLocation(
   identity: ProjectIdentity,
@@ -283,10 +273,7 @@ export function projectRulesLocation(
   const platform = platformForPath(identity.rootPath.length > 0 ? identity.rootPath : piRoot);
   const flavor = flavorFor(platform);
   const normalizedPiRoot = normalizeSpelling(piRoot, platform);
-  const directory = flavor.join(
-    normalizedPiRoot,
-    `${identity.slug}--${identity.identityHash}`,
-  );
+  const directory = normalizedPiRoot;
   return {
     directory,
     filePath: flavor.join(directory, PROJECT_RULES_FILE_NAME),

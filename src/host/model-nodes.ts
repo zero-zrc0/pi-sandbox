@@ -39,7 +39,6 @@ import type {
   DecisionNodeEvent,
 } from "#approve-chain/nodes/classifier-approver/types";
 import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
-import { reviewDigest } from "#approve-chain/context/types";
 import {
   BUILTIN_CLASSIFIER_APPROVER_NODE,
   BUILTIN_LLM_APPROVER_NODE,
@@ -69,6 +68,22 @@ export interface ModelRegistryPort {
     provider: string,
     modelId: string,
   ): ClassifierModel<ClassifierApi> | undefined;
+}
+
+/** Capture the configured model records for one publication generation. */
+export function captureModelRegistry(
+  registry: ModelRegistryPort,
+  model: { readonly provider: string; readonly modelId: string } | undefined,
+  classifier: { readonly provider: string; readonly modelId: string } | undefined,
+): ModelRegistryPort {
+  const selected = model === undefined ? undefined : registry.find(model.provider, model.modelId);
+  const selectedClassifier = classifier === undefined ? undefined : registry.findClassifier(classifier.provider, classifier.modelId);
+  const frozenModel = selected === undefined ? undefined : structuredClone(selected);
+  const frozenClassifier = selectedClassifier === undefined ? undefined : structuredClone(selectedClassifier);
+  return {
+    find: (provider, modelId) => model?.provider === provider && model.modelId === modelId ? frozenModel : undefined,
+    findClassifier: (provider, modelId) => classifier?.provider === provider && classifier.modelId === modelId ? frozenClassifier : undefined,
+  };
 }
 
 /** Project-rule snapshot seam; resolves at evaluation time, never at assembly. */
@@ -251,16 +266,6 @@ function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies
         contextWindowTokens: model.contextWindow,
         maxOutputTokens: modelMaxTokens,
         outputTokens: Math.min(modelMaxTokens, MAX_RESERVED_OUTPUT_TOKENS),
-        endpointRevision: reviewDigest({ api: model.api, baseUrl: model.baseUrl }),
-        authSubjectRevision: reviewDigest({
-          provider: pair.provider,
-          modelId: pair.modelId,
-        }),
-        protocolRevision: reviewDigest({ api: model.api }),
-        projectionRevision: reviewDigest({
-          contextWindow: model.contextWindow,
-          maxTokens: model.maxTokens,
-        }),
         rubric: input.rubric ?? REVIEW_PROMPT,
         guidance: input.guidance ?? [],
         framingMarginTokens: 0,

@@ -6,7 +6,6 @@ import {
   type McpTransport, type JsonRpcMessage, type AuthProvider, type McpTransportSendOptions,
 } from "@earendil-works/pi-mcp";
 import { getShellConfig, type McpServerEntry, type McpTransportFactory } from "@earendil-works/pi-coding-agent";
-import { jsonDigest } from "../../../json";
 
 function expandHome(value: string): string {
   return value === "~" ? homedir() : value.startsWith("~/") ? resolve(homedir(), value.slice(2)) : value;
@@ -136,6 +135,9 @@ function resolveConfigReference(value: string): string {
 export interface ManagedMcpOptions {
   readonly revision: () => string;
   readonly onRequest?: () => void;
+  /** Whether the current host call owns a pinned older connection. */
+  readonly allowRetired?: (revision: string) => boolean;
+  readonly boundRevision?: () => string | undefined;
   readonly runConfigCommand?: (command: string, signal: AbortSignal) => Promise<string>;
 }
 
@@ -194,11 +196,19 @@ class DeferredMcpTransport extends StdioTransport {
   }
 }
 
-/** Owns host MCP transports and revokes them when their configuration changes. */
+/** Owns host MCP transports and drains sent requests before retiring a connection. */
 export class ManagedMcpTransports {
   private revision: string | undefined;
   private generation = 0;
-  private readonly live = new Map<McpTransport, { retire(): void }>();
+  private readonly live = new Map<McpTransport, {
+    readonly revision: string;
+    readonly retiring: boolean;
+    closeIfDrained(): void;
+    retire(force: boolean): Promise<void>;
+  }>();
+  private readonly retained = new Map<string, number>();
+  private readonly retiredRevisions = new Set<string>();
+  private readonly drainWaiters = new Set<() => void>();
   private closing: Promise<void> = Promise.resolve();
   private blocked: unknown;
 
@@ -207,17 +217,64 @@ export class ManagedMcpTransports {
   synchronize(): Promise<void> {
     const revision = this.options.revision();
     if (this.revision === revision) return this.closing;
+    if (this.revision !== undefined) this.retiredRevisions.add(this.revision);
     this.revision = revision;
-    return this.close();
+    ++this.generation;
+    const retiring = [...this.live.values()].map(state => state.retire(false));
+    this.closing = Promise.all(retiring).then(() => undefined);
+    void this.closing.catch(() => undefined);
+    this.notifyDrainWaiters();
+    return this.closing;
+  }
+
+  private notifyDrainWaiters(): void {
+    for (const revision of this.retiredRevisions) {
+      if (!this.retained.has(revision) && ![...this.live.values()].some(state => state.revision === revision)) {
+        this.retiredRevisions.delete(revision);
+      }
+    }
+    for (const wake of this.drainWaiters) wake();
+    this.drainWaiters.clear();
+  }
+
+  /** Keep the connections visible at batch capture until the call finishes. */
+  retainRevision(revision: string): () => void {
+    this.retained.set(revision, (this.retained.get(revision) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = (this.retained.get(revision) ?? 1) - 1;
+      if (remaining === 0) this.retained.delete(revision);
+      else this.retained.set(revision, remaining);
+      for (const state of this.live.values()) if (state.revision === revision) state.closeIfDrained();
+      this.notifyDrainWaiters();
+    };
+  }
+
+  /** Wait for older connections to finish, without delaying their callers. */
+  async waitForRetired(excludeRevision?: string): Promise<void> {
+    const waiting = new Set(this.retiredRevisions);
+    for (const state of this.live.values()) if (state.retiring) waiting.add(state.revision);
+    if (excludeRevision !== undefined) waiting.delete(excludeRevision);
+    for (;;) {
+      for (const revision of waiting) {
+        if (!this.retained.has(revision) && ![...this.live.values()].some(state => state.revision === revision)) {
+          waiting.delete(revision);
+          this.retiredRevisions.delete(revision);
+        }
+      }
+      if (waiting.size === 0) return;
+      await new Promise<void>(resolve => { this.drainWaiters.add(resolve); });
+    }
   }
 
   close(): Promise<void> {
     ++this.generation;
     const transports = [...this.live];
-    for (const [, state] of transports) state.retire();
     this.closing = this.closing.then(async () => {
       if (this.blocked) throw this.blocked;
-      const results = await Promise.allSettled(transports.map(([transport]) => transport.close()));
+      const results = await Promise.allSettled(transports.map(([, state]) => state.retire(true)));
       const failed = results.find(result => result.status === "rejected");
       if (failed?.status === "rejected") { this.blocked = failed.reason; throw failed.reason; }
       for (const [transport] of transports) this.live.delete(transport);
@@ -228,12 +285,15 @@ export class ManagedMcpTransports {
 
   readonly createTransport: McpTransportFactory = (entry, cwd, authProvider) => {
     const captured = structuredClone(entry);
-    const revision = this.options.revision();
+    const revision = this.options.boundRevision?.() ?? this.options.revision();
     const generation = this.generation;
-    const identity = jsonDigest(captured);
     let retired = false;
+    let retiring = this.retiredRevisions.has(revision);
+    const pending = new Set<string | number>();
+    let closing: Promise<void> | undefined;
     const current = () => {
-      if (retired || generation !== this.generation || revision !== this.options.revision() || identity !== jsonDigest(entry)) {
+      const pinned = (this.retained.get(revision) ?? 0) > 0 && this.options.allowRetired?.(revision) === true;
+      if (retired || ((retiring || generation !== this.generation || revision !== this.options.revision()) && !pinned)) {
         throw new Error("plan-invalidated: MCP connection authorization has been revoked");
       }
     };
@@ -283,6 +343,21 @@ export class ManagedMcpTransports {
           return build(values);
         })
       : build(resolveValuesImmediately());
+    const closeInner = (): Promise<void> => {
+      if (closing !== undefined) return closing;
+      retired = true;
+      closing = inner.close().finally(() => { this.live.delete(transport); this.notifyDrainWaiters(); });
+      return closing;
+    };
+    const closeIfDrained = (): void => {
+      if (retiring && !this.retained.has(revision) && pending.size === 0) void closeInner().catch(() => undefined);
+    };
+    inner.onMessage(message => {
+      if (!("method" in message) && "id" in message && message.id !== null && pending.delete(message.id)) {
+        // Let the existing client receive its response before closing the transport.
+        queueMicrotask(closeIfDrained);
+      }
+    });
     const managed: McpTransport = {
       start: async () => {
         await this.closing;
@@ -291,18 +366,32 @@ export class ManagedMcpTransports {
         try { current(); } catch (error) { await inner.close(); throw error; }
       },
       send: async (message: JsonRpcMessage, options?: McpTransportSendOptions) => {
+        if (retiring && !retired && "method" in message && message.method === "notifications/cancelled") {
+          const requestId = (message.params as { requestId?: unknown } | undefined)?.requestId;
+          if ((typeof requestId === "string" || typeof requestId === "number") && pending.has(requestId)) {
+            try { await inner.send(message, options); }
+            finally { pending.delete(requestId); closeIfDrained(); }
+            return;
+          }
+        }
         current();
-        if ("method" in message && ["tools/call", "resources/read", "resources/list", "resources/templates/list"].includes(message.method)) this.options.onRequest?.();
+        const tracked = "method" in message && "id" in message && message.id !== null &&
+          ["tools/call", "resources/read", "resources/list", "resources/templates/list"].includes(message.method);
+        if (tracked) {
+          pending.add(message.id as string | number);
+          this.options.onRequest?.();
+        }
         try { await inner.send(message, options); }
         catch (error) {
+          if (tracked) { pending.delete(message.id as string | number); closeIfDrained(); }
           if ("method" in message && message.method === "tools/call" && !(error instanceof McpAuthRequiredError)) {
             throw new Error(`MCP tool outcome unknown; request was not replayed: ${error instanceof Error ? error.message : String(error)}`);
           }
           throw error;
         }
       },
-      close: async () => { retired = true; await inner.close(); this.live.delete(transport); },
-      onMessage: listener => inner.onMessage(message => { if (!retired && generation === this.generation) listener(message); }),
+      close: closeInner,
+      onMessage: listener => inner.onMessage(message => { if (!retired) listener(message); }),
       onError: listener => inner.onError(listener),
       onClose: listener => inner.onClose(listener),
       setProtocolVersion: version => inner.setProtocolVersion?.(version),
@@ -314,8 +403,16 @@ export class ManagedMcpTransports {
         return typeof value === "function" ? value.bind(target) : value;
       },
     }) : managed;
-    this.live.set(transport, { retire: () => { retired = true; } });
-    inner.onClose(() => { retired = true; this.live.delete(transport); });
+    this.live.set(transport, {
+      revision,
+      get retiring() { return retiring; },
+      closeIfDrained,
+      retire: async force => {
+        retiring = true;
+        if (force || (!this.retained.has(revision) && pending.size === 0)) await closeInner();
+      },
+    });
+    inner.onClose(() => { retired = true; this.live.delete(transport); this.notifyDrainWaiters(); });
     return transport;
   };
 }

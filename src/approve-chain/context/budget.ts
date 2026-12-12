@@ -3,9 +3,8 @@
  *
  * The estimates here are conservative local capacity checks; they never claim
  * to equal provider usage. The decision budget derives the hard cap and the
- * packing target, the provider check proves a request fits a context window,
- * and the selection keeps a history that cannot fit by dropping whole
- * droppable groups newest-first instead of truncating arbitrary entries.
+ * packing target, the provider check estimates a request against a context window,
+ * and the selection fills the available window with recent history groups.
  */
 import type { ApprovalEvidence } from "./types";
 import { REVIEW_BUDGET_LIMITS } from "./types";
@@ -79,26 +78,43 @@ export function estimateJsonStringContentTokenQuarters(text: string): number {
   return estimateTextTokenQuarters(encoded.slice(1, -1));
 }
 
-/** Measure the complete rendered JSON of a request value (§9). */
+/** Reserve capacity for image processing without counting base64 as text tokens. */
+export const IMAGE_BUDGET_TOKENS = 2_048;
+
+function renderBudgetRequest(value: unknown): { readonly text: string; readonly images: number } {
+  let images = 0;
+  const text = JSON.stringify(value, (_key, item: unknown) => {
+    if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+      const record = item as Record<string, unknown>;
+      if (record.type === "image" && typeof record.data === "string" && typeof record.mimeType === "string") {
+        images += 1;
+        return { ...record, data: "" };
+      }
+    }
+    return item;
+  });
+  if (typeof text !== "string") throw new Error("request-not-serializable");
+  return { text, images };
+}
+
+/** Estimate text and image capacity for a request value (§9). */
 export function measureRequestTokens(value: unknown): number {
   return Math.ceil(measureRequestTokenQuarters(value) / 4);
 }
 
-/** Measure a complete rendered JSON request before the final round-up. */
+/** Estimate request capacity in quarter tokens before the final round-up. */
 export function measureRequestTokenQuarters(value: unknown): number {
-  let rendered: string | undefined;
   try {
-    rendered = JSON.stringify(value);
+    const rendered = renderBudgetRequest(value);
+    return estimateTextTokenQuarters(rendered.text) + rendered.images * IMAGE_BUDGET_TOKENS * 4;
   } catch {
     throw new Error("request-not-serializable");
   }
-  if (typeof rendered !== "string") throw new Error("request-not-serializable");
-  return estimateTextTokenQuarters(rendered);
 }
 
 /** Everything a provider budget check needs about one request (§9). */
 export interface ProviderBudgetInput {
-  /** The complete request context; measured as its rendered JSON. */
+  /** The complete request context; image payloads receive a separate reserve. */
   readonly context: unknown;
   /** Output tokens the reviewer wants to reserve. */
   readonly outputTokens: number;
@@ -128,7 +144,7 @@ function isPositiveFinite(value: number): boolean {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
-/** Prove one request fits `input + output + framingMargin <= window` (§9). */
+/** Check estimated `input + output + framingMargin <= window` (§9). */
 export function checkProviderBudget(input: ProviderBudgetInput): ProviderBudgetResult {
   if (!isPositiveFinite(input.contextWindowTokens)) {
     return { ok: false, reason: "invalid-context-window" };
@@ -145,17 +161,16 @@ export function checkProviderBudget(input: ProviderBudgetInput): ProviderBudgetR
   }
   const estimate = estimator ?? estimateTextTokens;
   const actualOutputTokens = Math.min(input.outputTokens, input.maxOutputTokens);
-  let rendered: string | undefined;
+  let rendered: ReturnType<typeof renderBudgetRequest>;
   try {
-    rendered = JSON.stringify(input.context);
+    rendered = renderBudgetRequest(input.context);
   } catch {
     return { ok: false, reason: "context-not-serializable" };
   }
-  if (typeof rendered !== "string") return { ok: false, reason: "context-not-serializable" };
   const marginInput = input.framingMarginTokens;
   const margin =
     typeof marginInput === "number" && Number.isFinite(marginInput) && marginInput >= 0 ? marginInput : 0;
-  const inputTokens = estimate(rendered);
+  const inputTokens = estimate(rendered.text) + rendered.images * IMAGE_BUDGET_TOKENS;
   if (inputTokens + actualOutputTokens + margin > input.contextWindowTokens) {
     return { ok: false, reason: "context-window-exceeded" };
   }
@@ -286,6 +301,21 @@ function selectableGroups(evidence: readonly ApprovalEvidence[]): {
     }
     openGroup = undefined;
   }
+  // Non-user history is optional. Keep any remaining call/result entries for
+  // the same call together, even when the host recorded them out of order.
+  const toolGroups = new Map<string, number[]>();
+  for (const [index, item] of evidence.entries()) {
+    if (droppable.has(index) || item.source === "user") continue;
+    droppable.add(index);
+    if (item.toolCallId !== undefined && (item.toolPart === "call" || item.toolPart === "result")) {
+      const group = toolGroups.get(item.toolCallId) ?? [];
+      if (group.length === 0) { toolGroups.set(item.toolCallId, group); groups.push(group); }
+      group.push(index);
+    } else {
+      groups.push([index]);
+    }
+  }
+  groups.sort((left, right) => left[left.length - 1]! - right[right.length - 1]!);
   return { droppable, groups };
 }
 

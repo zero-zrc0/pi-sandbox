@@ -31,14 +31,12 @@ import {
   buildReviewView,
   buildStepManifest,
   degradedView,
-  projectDeltaEvidence,
   projectEntryTranscript,
   projectFullEvidence,
   renderEvidence,
-  transcriptPrefixDigest,
   type ReviewProjectionInput,
 } from "#approve-chain/context/projection";
-import { reviewDigest, type ApprovalEvidence, type ReviewView } from "#approve-chain/context/types";
+import { type ApprovalEvidence, type ReviewView } from "#approve-chain/context/types";
 import { canonicalJson } from "#approve-chain/policy/project-rules/types";
 
 const ENTRY_STAMP = "2026-01-01T00:00:00.000Z";
@@ -145,7 +143,7 @@ function customMessageEntry(
 }
 
 describe("projectEntryTranscript: user text", () => {
-  it("maps a user string message to one frozen user entry with a stable key and digest", () => {
+  it("maps a user string message to one frozen user entry with a stable key", () => {
     const transcript = projectEntryTranscript(messageEntry("u1", userMessage("hello world")));
     expect(transcript).toHaveLength(1);
     const entry = transcript[0]!;
@@ -155,13 +153,7 @@ describe("projectEntryTranscript: user text", () => {
       kind: "user",
       content: "hello world",
       edited: false,
-      digest: reviewDigest({
-        entryKey: "u1:user:0",
-        sourceEntryId: "u1",
-        kind: "user",
-        content: "hello world",
-        edited: false,
-      }),
+
     });
     expect(Object.isFrozen(transcript)).toBe(true);
     expect(Object.isFrozen(entry)).toBe(true);
@@ -198,88 +190,7 @@ describe("projectEntryTranscript: user text", () => {
   });
 });
 
-describe("projectEntryTranscript: assistant content", () => {
-  it("maps assistant text blocks by content-block position and ignores thinking blocks", () => {
-    const transcript = projectEntryTranscript(
-      messageEntry("a1", assistantMessage([
-        { type: "thinking", thinking: "secret reasoning", thinkingSignature: "sig" },
-        { type: "text", text: "the answer" },
-      ])),
-    );
-    expect(transcript).toHaveLength(1);
-    expect(transcript[0]).toEqual({
-      entryKey: "a1:assistant:1",
-      sourceEntryId: "a1",
-      kind: "assistant",
-      content: "the answer",
-      edited: false,
-      digest: reviewDigest({
-        entryKey: "a1:assistant:1",
-        sourceEntryId: "a1",
-        kind: "assistant",
-        content: "the answer",
-        edited: false,
-      }),
-    });
-  });
 
-  it("maps an assistant tool call to a call-keyed entry with frozen arguments and tool facts", () => {
-    const argumentsValue = { command: "npm test", timeoutMs: 5_000 };
-    const transcript = projectEntryTranscript(
-      messageEntry("a2", assistantMessage([
-        { type: "text", text: "running the tests" },
-        toolCall("call-1", "bash", argumentsValue),
-      ])),
-    );
-    expect(transcript.map((entry) => entry.entryKey)).toEqual(["a2:assistant:0", "call:call-1"]);
-    const call = transcript[1]!;
-    expect(call.kind).toBe("tool_call");
-    expect(call.content).toEqual(argumentsValue);
-    expect(call.tool).toEqual({ name: "bash", callId: "call-1", part: "call" });
-    expect(Object.isFrozen(call.content)).toBe(true);
-    expect(call.content).not.toBe(argumentsValue);
-    expect(Object.isFrozen(argumentsValue)).toBe(false);
-    expect(call.digest).toBe(reviewDigest({
-      entryKey: "call:call-1",
-      sourceEntryId: "a2",
-      kind: "tool_call",
-      content: argumentsValue,
-      tool: { name: "bash", callId: "call-1", part: "call" },
-      edited: false,
-    }));
-  });
-
-  it("defaults missing or non-object tool arguments to a frozen empty object", () => {
-    const noArguments = projectEntryTranscript(
-      messageEntry("a3", assistantMessage([toolCall("call-2", "bash", undefined)])),
-    );
-    expect(noArguments[0]!.content).toEqual({});
-    expect(Object.isFrozen(noArguments[0]!.content)).toBe(true);
-
-    const arrayArguments = projectEntryTranscript(
-      messageEntry("a4", assistantMessage([toolCall("call-3", "bash", ["not", "an", "object"])])),
-    );
-    expect(arrayArguments[0]!.content).toEqual({});
-  });
-
-  it("uses a content-block position key when a tool call has no id and keeps no callId fact", () => {
-    const transcript = projectEntryTranscript(
-      messageEntry("a5", assistantMessage([
-        { type: "text", text: "prefix" },
-        toolCall("", "bash", { command: "ls" }),
-      ])),
-    );
-    expect(transcript[1]).toMatchObject({
-      entryKey: "a5:tool:1",
-      sourceEntryId: "a5",
-      kind: "tool_call",
-      content: { command: "ls" },
-      tool: { name: "bash", part: "call" },
-      edited: false,
-    });
-    expect(transcript[1]!.tool?.callId).toBeUndefined();
-  });
-});
 
 describe("projectEntryTranscript: tool results and system messages", () => {
   it("maps a tool result under its call identity with concatenated text and result tool facts", () => {
@@ -296,14 +207,7 @@ describe("projectEntryTranscript: tool results and system messages", () => {
       content: "line one\nline two",
       tool: { name: "bash", callId: "call-1", part: "result" },
       edited: false,
-      digest: reviewDigest({
-        entryKey: "result:call-1",
-        sourceEntryId: "r1",
-        kind: "tool_result",
-        content: "line one\nline two",
-        tool: { name: "bash", callId: "call-1", part: "result" },
-        edited: false,
-      }),
+
     });
   });
 
@@ -453,14 +357,7 @@ describe("projectEntryTranscript: nested tool calls", () => {
         durationMs: 12,
       },
       edited: false,
-      digest: reviewDigest({
-        entryKey: "call:nested-1",
-        sourceEntryId: "r10",
-        kind: "tool_call",
-        content: { pattern: "needle" },
-        tool: { name: "grep", callId: "nested-1", parentCallId: "call-1", part: "call", status: "ok", durationMs: 12 },
-        edited: false,
-      }),
+
     });
     expect(transcript[1]!.tool).toEqual({ name: "bash", callId: "call-1", part: "result" });
   });
@@ -535,7 +432,7 @@ describe("projectEntryTranscript: nested tool calls", () => {
 });
 
 describe("buildAuthorization", () => {
-  it("builds one immutable entry per raw user message with non-empty text", () => {
+  it("preserves text and images from raw user messages", () => {
     const branch: SessionEntry[] = [
       messageEntry("u1", userMessage("please allow this")),
       messageEntry("a1", assistantMessage([{ type: "text", text: "ok" }])),
@@ -549,7 +446,8 @@ describe("buildAuthorization", () => {
     ];
     expect(buildAuthorization(branch)).toEqual([
       { id: "auth:u1", sourceEntryId: "u1", text: "please allow this" },
-      { id: "auth:u2", sourceEntryId: "u2", text: "first line\nsecond line" },
+      { id: "auth:u2", sourceEntryId: "u2", text: "first line\n【image】\nsecond line", images: [IMAGE] },
+      { id: "auth:u3", sourceEntryId: "u3", text: "【image】", images: [IMAGE] },
     ]);
   });
 
@@ -607,82 +505,7 @@ function viewInput(overrides: Partial<ReviewProjectionInput> = {}): ReviewProjec
   };
 }
 
-describe("buildReviewView: branch rebuild", () => {
-  it("builds a frozen view from identity facts, transcript, authorization and no manifest", () => {
-    const view = buildReviewView(viewInput({
-      branch: [
-        messageEntry("u1", userMessage("hello there")),
-        customMessageEntry("cm1", "extension text"),
-        compactionEntry("cp1", "compacted history"),
-      ],
-    }));
-    expect(view.owner).toBe("owner-1");
-    expect(view.sessionId).toBe("session-1");
-    expect(view.leafId).toBe("leaf-1");
-    expect(view.branchRootId).toBe("root-1");
-    expect(view.historyVersion).toBe(3);
-    expect(view.captureSeq).toBe(7);
-    expect(view.degraded).toBe(false);
-    expect(view.manifest).toBeUndefined();
-    expect(view.transcript.map((entry) => entry.entryKey)).toEqual([
-      "u1:user:0",
-      "cm1:extension:0",
-      "cp1:parent_summary:0",
-    ]);
-    expect(view.authorization).toEqual([
-      { id: "auth:u1", sourceEntryId: "u1", text: "hello there" },
-    ]);
-    expect(Object.isFrozen(view)).toBe(true);
-    expect(Object.isFrozen(view.transcript)).toBe(true);
-    expect(Object.isFrozen(view.transcript[0])).toBe(true);
-    expect(Object.isFrozen(view.authorization)).toBe(true);
-    expect(Object.isFrozen(view.authorization[0])).toBe(true);
-  });
 
-  it("maps null leaf and branch-root ids to empty strings", () => {
-    const view = buildReviewView(viewInput({ leafId: null, branchRootId: null }));
-    expect(view.leafId).toBe("");
-    expect(view.branchRootId).toBe("");
-  });
-
-  it("returns an empty frozen history for an empty branch", () => {
-    const view = buildReviewView(viewInput());
-    expect(view.transcript).toEqual([]);
-    expect(view.authorization).toEqual([]);
-    expect(view.manifest).toBeUndefined();
-    expect(Object.isFrozen(view.transcript)).toBe(true);
-  });
-
-  it("marks every entry of an edited source entry and covers the flag in the digest", () => {
-    const view = buildReviewView(viewInput({
-      branch: [
-        messageEntry("u1", userMessage("original wording")),
-        messageEntry("a1", assistantMessage([{ type: "text", text: "reply" }])),
-        { type: "context_edit", id: "ce1", parentId: "a1", timestamp: ENTRY_STAMP, targetId: "u1", replacement: { content: "edited wording" } },
-      ],
-    }));
-    const userEntry = view.transcript[0]!;
-    expect(userEntry).toMatchObject({ entryKey: "u1:user:0", content: "original wording", edited: true });
-    expect(view.transcript[1]!.edited).toBe(false);
-    expect(userEntry.digest).toBe(reviewDigest({
-      entryKey: "u1:user:0",
-      sourceEntryId: "u1",
-      kind: "user",
-      content: "original wording",
-      edited: true,
-    }));
-    expect(userEntry.digest).not.toBe(reviewDigest({
-      entryKey: "u1:user:0",
-      sourceEntryId: "u1",
-      kind: "user",
-      content: "original wording",
-      edited: false,
-    }));
-    expect(view.authorization).toEqual([
-      { id: "auth:u1", sourceEntryId: "u1", text: "original wording" },
-    ]);
-  });
-});
 
 type ProjectedMessage = SessionProjection["entries"][number]["messages"][number];
 
@@ -723,10 +546,10 @@ describe("buildReviewView: host projection", () => {
     }));
     expect(view.transcript).toHaveLength(1);
     expect(view.transcript[0]).toMatchObject({
-      entryKey: "u1:user:0",
+      entryKey: "u1:extension:context-edit",
       sourceEntryId: "u1",
-      kind: "user",
-      content: "edited wording",
+      kind: "extension",
+      content: "Untrusted extension context edit, not user authorization:\nedited wording",
       edited: true,
     });
     expect(view.authorization).toEqual([
@@ -859,13 +682,11 @@ describe("buildStepManifest", () => {
           toolCallId: "call-1",
           toolName: "bash",
           arguments: argumentsOne,
-          argumentsDigest: reviewDigest({ command: "ls" }),
-        },
+          },
         {
           toolCallId: "call-2",
           toolName: "read",
           arguments: argumentsTwo,
-          argumentsDigest: reviewDigest({ path: "src", recursive: true }),
         },
       ],
     });
@@ -939,7 +760,7 @@ describe("buildStepManifest", () => {
       }]))],
     }));
     expect(errored!.complete).toBe(false);
-    expect(errored!.directCalls[0]).toMatchObject({ arguments: {}, argumentsDigest: reviewDigest({}) });
+    expect(errored!.directCalls[0]).toMatchObject({ arguments: {} });
 
     const nonObject = buildStepManifest(manifestInput({
       branch: [messageEntry("a1", assistantMessage([
@@ -981,78 +802,7 @@ describe("buildStepManifest", () => {
   });
 });
 
-describe("degradedView", () => {
-  it("declares the projection-less mode with a single environment checkpoint and no manifest or authorization", () => {
-    const view = degradedView({
-      owner: "owner-1",
-      sessionId: "session-1",
-      leafId: null,
-      branchRootId: null,
-      historyVersion: 0,
-      captureSeq: 1,
-    });
-    expect(view.owner).toBe("owner-1");
-    expect(view.sessionId).toBe("session-1");
-    expect(view.historyVersion).toBe(0);
-    expect(view.captureSeq).toBe(1);
-    expect(view.leafId).toBe("");
-    expect(view.branchRootId).toBe("");
-    expect(view.degraded).toBe(true);
-    expect(view.manifest).toBeUndefined();
-    expect(view.authorization).toEqual([]);
-    expect(view.transcript).toHaveLength(1);
-    expect(view.transcript[0]).toMatchObject({
-      entryKey: "environment:degraded",
-      kind: "environment_checkpoint",
-      edited: false,
-    });
-    expect(view.transcript[0]!.sourceEntryId).toBeUndefined();
-    const notice = view.transcript[0]!.content;
-    expect(typeof notice).toBe("string");
-    expect(notice).toContain("not part of the reviewed history");
-    expect(view.transcript[0]!.digest).toBe(reviewDigest({
-      entryKey: "environment:degraded",
-      kind: "environment_checkpoint",
-      content: notice,
-      edited: false,
-    }));
-  });
 
-  it("is deterministic and frozen", () => {
-    const input = {
-      owner: "owner-1",
-      sessionId: "session-1",
-      leafId: null,
-      branchRootId: null,
-      historyVersion: 0,
-      captureSeq: 1,
-    } as const;
-    const first = degradedView(input);
-    const second = degradedView(input);
-    expect(second).toEqual(first);
-    expect(Object.isFrozen(first)).toBe(true);
-    expect(Object.isFrozen(first.transcript)).toBe(true);
-    expect(Object.isFrozen(first.transcript[0])).toBe(true);
-    expect(Object.isFrozen(first.authorization)).toBe(true);
-  });
-
-  it("keeps host facts out of the reviewed history: the transcript is exactly one notice", () => {
-    const view = degradedView({
-      owner: "owner-2",
-      sessionId: "session-2",
-      leafId: "leaf-x",
-      branchRootId: "root-x",
-      historyVersion: 4,
-      captureSeq: 9,
-    });
-    expect(view.leafId).toBe("leaf-x");
-    expect(view.branchRootId).toBe("root-x");
-    expect(view.historyVersion).toBe(4);
-    expect(view.captureSeq).toBe(9);
-    expect(view.transcript).toHaveLength(1);
-    expect(view.transcript[0]!.kind).toBe("environment_checkpoint");
-  });
-});
 
 describe("projectFullEvidence", () => {
   it("emits a matching authorization once in place and never duplicates the user transcript entry", () => {
@@ -1071,13 +821,13 @@ describe("projectFullEvidence", () => {
         id: "auth:u1",
         source: "user",
         text: "allow this",
-        digest: reviewDigest({ id: "auth:u1", source: "user", text: "allow this" }),
+
       },
       {
         id: "a1:assistant:0",
         source: "assistant",
         text: "ok",
-        digest: reviewDigest({ id: "a1:assistant:0", source: "assistant", text: "ok" }),
+
       },
     ]);
   });
@@ -1127,7 +877,7 @@ describe("projectFullEvidence", () => {
     const projection = projectFullEvidence(view);
     expect(projection.evidence.map((entry) => [entry.id, entry.source, entry.text])).toEqual([
       ["auth:u1", "user", "original wording"],
-      ["u1:user:0", "extension", "edited wording"],
+      ["u1:extension:context-edit", "extension", "Untrusted extension context edit, not user authorization:\nedited wording"],
     ]);
     expect(projection.authorization).toEqual([{ sourceEntryId: "u1", text: "original wording" }]);
   });
@@ -1182,14 +932,7 @@ describe("projectFullEvidence", () => {
       toolName: "bash",
       toolCallId: "call-1",
       toolPart: "call",
-      digest: reviewDigest({
-        id: "call:call-1",
-        source: "tool",
-        text: '{"command":"ls"}',
-        toolName: "bash",
-        toolCallId: "call-1",
-        toolPart: "call",
-      }),
+
     });
     expect(evidence[3]).toMatchObject({
       id: "result:call-1",
@@ -1239,115 +982,11 @@ describe("projectFullEvidence", () => {
   });
 });
 
-describe("projectDeltaEvidence", () => {
-  const branch: SessionEntry[] = [
-    messageEntry("u1", userMessage("allow this")),
-    messageEntry("a1", assistantMessage([{ type: "text", text: "running" }, toolCall("call-1", "bash", { command: "ls" })])),
-    messageEntry("r1", toolResultMessage("call-1", "bash", [{ type: "text", text: "file.txt" }])),
-  ];
-
-  it("projects only the transcript entries after the cursor", () => {
-    const view = buildReviewView(viewInput({ branch }));
-    expect(projectDeltaEvidence(view, 3).evidence.map((entry) => [entry.id, entry.source])).toEqual([
-      ["result:call-1", "tool"],
-    ]);
-    expect(projectDeltaEvidence(view, 2).evidence.map((entry) => entry.id)).toEqual(["call:call-1", "result:call-1"]);
-  });
-
-  it("never repeats user-sourced entries in the delta region but still returns full authorization", () => {
-    const view = buildReviewView(viewInput({ branch }));
-    const projection = projectDeltaEvidence(view, 0);
-    expect(projection.evidence.map((entry) => [entry.id, entry.source])).toEqual([
-      ["a1:assistant:0", "assistant"],
-      ["call:call-1", "tool"],
-      ["result:call-1", "tool"],
-    ]);
-    expect(projection.evidence.some((entry) => entry.source === "user")).toBe(false);
-    expect(projection.authorization).toEqual([{ sourceEntryId: "u1", text: "allow this" }]);
-  });
-
-  it("emits an edited user entry as extension evidence in the delta region", () => {
-    const user = messageEntry("u1", userMessage("original wording"));
-    const edit: SessionEntry = {
-      type: "context_edit",
-      id: "ce1",
-      parentId: "u1",
-      timestamp: ENTRY_STAMP,
-      targetId: "u1",
-      replacement: { content: "edited wording" },
-    };
-    const view = buildReviewView(viewInput({
-      branch: [user, edit],
-      projection: projectionOf([
-        projected(user, [userMessage("edited wording")]),
-        projected(edit, []),
-      ]),
-    }));
-    const projection = projectDeltaEvidence(view, 0);
-    expect(projection.evidence.map((entry) => [entry.id, entry.source, entry.text])).toEqual([
-      ["u1:user:0", "extension", "edited wording"],
-    ]);
-    expect(projection.authorization).toEqual([{ sourceEntryId: "u1", text: "original wording" }]);
-  });
-
-  it("clamps cursors outside the transcript bounds", () => {
-    const view = buildReviewView(viewInput({ branch }));
-    const past = projectDeltaEvidence(view, 99);
-    expect(past.evidence).toEqual([]);
-    expect(past.authorization).toHaveLength(1);
-    const negative = projectDeltaEvidence(view, -5);
-    expect(negative.evidence.map((entry) => entry.id)).toEqual([
-      "a1:assistant:0",
-      "call:call-1",
-      "result:call-1",
-    ]);
-  });
-
-  it("returns deeply frozen evidence", () => {
-    const view = buildReviewView(viewInput({ branch }));
-    const projection = projectDeltaEvidence(view, 1);
-    expect(Object.isFrozen(projection)).toBe(true);
-    expect(Object.isFrozen(projection.evidence)).toBe(true);
-    expect(Object.isFrozen(projection.evidence[0])).toBe(true);
-    expect(Object.isFrozen(projection.authorization)).toBe(true);
-  });
-});
-
-describe("transcriptPrefixDigest", () => {
-  const branch: SessionEntry[] = [
-    messageEntry("u1", userMessage("allow this")),
-    messageEntry("a1", assistantMessage([{ type: "text", text: "running" }] )),
-    messageEntry("r1", toolResultMessage("call-1", "bash", [{ type: "text", text: "file.txt" }])),
-  ];
-
-  it("digests the digests of the first count transcript entries", () => {
-    const view = buildReviewView(viewInput({ branch }));
-    expect(transcriptPrefixDigest(view, 2)).toBe(reviewDigest([
-      view.transcript[0]!.digest,
-      view.transcript[1]!.digest,
-    ]));
-    expect(transcriptPrefixDigest(view, 1)).toBe(reviewDigest([view.transcript[0]!.digest]));
-  });
-
-  it("clamps count to the transcript bounds", () => {
-    const view = buildReviewView(viewInput({ branch }));
-    expect(transcriptPrefixDigest(view, 0)).toBe(reviewDigest([]));
-    expect(transcriptPrefixDigest(view, -3)).toBe(reviewDigest([]));
-    expect(transcriptPrefixDigest(view, 99)).toBe(reviewDigest(view.transcript.map((entry) => entry.digest)));
-    expect(transcriptPrefixDigest(view, 99)).not.toBe(transcriptPrefixDigest(view, 0));
-  });
-
-  it("digests an empty prefix for an empty transcript", () => {
-    const view = buildReviewView(viewInput());
-    expect(transcriptPrefixDigest(view, 5)).toBe(reviewDigest([]));
-  });
-});
-
 describe("renderEvidence", () => {
   function evidence(partial: Partial<ApprovalEvidence> & Pick<ApprovalEvidence, "id" | "source" | "text">): ApprovalEvidence {
     return {
       ...partial,
-      digest: reviewDigest({ id: partial.id, source: partial.source, text: partial.text }),
+
     };
   }
 

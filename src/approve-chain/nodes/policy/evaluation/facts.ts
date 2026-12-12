@@ -64,7 +64,7 @@ export interface SensitiveRef {
   readonly surface: SensitiveSurface;
 }
 
-/** One unit's frozen facts; `unitId` binds to the prepared unit and its digest. */
+/** One unit's frozen facts, identified by its `unitId`. */
 export interface ChainUnitFacts {
   readonly unitId: string;
   readonly toolName: string;

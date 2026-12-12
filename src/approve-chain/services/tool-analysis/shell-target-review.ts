@@ -3,6 +3,7 @@ import type { CallState } from "#approve-chain/contracts";
 import type { ShellTargetReview } from "#approve-chain/context/types";
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
+import { resolve } from "node:path";
 
 function actualTarget(path: string): string | undefined {
   if (!path || /[*?\[\]{}]/u.test(path)) return undefined;
@@ -51,7 +52,9 @@ function reviewBash(view: BashProgramFactsView | undefined, command: string): Sh
       const matchValues = record.path?.matchValues?.();
       const rawEffect = record.effect?.effect;
       const effect = rawEffect === "read" || rawEffect === "write" ? rawEffect : "unknown";
-      const pathIsCertain = Array.isArray(matchValues) && matchValues.length === 1 && matchValues[0] === requestedPath;
+      const actual = typeof requestedPath === "string" ? actualTarget(requestedPath) : undefined;
+      const pathIsCertain = actual !== undefined && Array.isArray(matchValues) && matchValues.length > 0 &&
+        matchValues.every(value => typeof value === "string" && actualTarget(resolve(view.workingDirectory, value)) === actual);
       if (!pathIsCertain) unknown = true;
       if (!addTarget(targets, requestedPath, effect, pathIsCertain)) unknown = true;
     } catch {
@@ -63,10 +66,10 @@ function reviewBash(view: BashProgramFactsView | undefined, command: string): Sh
 
 function reviewPowerShell(
   view: PowerShellProgramFactsView | undefined,
-  call: Pick<CallState, "toolCallId" | "toolName" | "arguments" | "digest">,
+  call: Pick<CallState, "toolCallId" | "toolName" | "arguments">,
 ): ShellTargetReview {
   const targets = new Map<string, ShellTargetReview["targets"][number]>();
-  if (view === undefined || view.callDigest !== call.digest || view.commandText !== call.arguments.command) {
+  if (view === undefined || view.toolCallId !== call.toolCallId || view.commandText !== call.arguments.command) {
     return Object.freeze({ targets: Object.freeze([]), unknown: true });
   }
   let unknown = view.analysis.completeness !== "complete";
@@ -87,7 +90,7 @@ function reviewPowerShell(
 }
 
 export function shellTargetReview(input: {
-  readonly call: Pick<CallState, "toolCallId" | "toolName" | "arguments" | "digest">;
+  readonly call: Pick<CallState, "toolCallId" | "toolName" | "arguments">;
   readonly bashView?: BashProgramFactsView;
   readonly powershellView?: PowerShellProgramFactsView;
 }): ShellTargetReview | undefined {

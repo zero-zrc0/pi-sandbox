@@ -8,7 +8,6 @@ import { ApprovalNode, type ApprovalNodeLoadPlan } from "../../../src/sdk";
 const nodeConfig: EffectiveNodeConfiguration = {
   nodes: [],
   warnings: [],
-  digest: "config-digest",
 };
 
 function plan(): ApprovalNodeLoadPlan {
@@ -23,7 +22,6 @@ function plan(): ApprovalNodeLoadPlan {
   return {
     effectiveNodes: [node],
     nodeConfig,
-    configDigest: "config-digest",
     globalConfigDir: join(tmpdir(), "pi-sandbox-global"),
     projectConfigDir: join(tmpdir(), "pi-sandbox-project"),
     projectTrusted: false,

@@ -4,14 +4,13 @@ import type { Reason } from "../contracts/decision-reasons";
  * Reviewer context domain vocabulary.
  *
  * This module owns the frozen facts every reviewer-context consumer shares:
- * the session view, its revisions, projected evidence, the Full/Delta context
+ * the session view, its revisions, projected evidence, the context
  * selection and the deferred-learning lifecycle ports. Artifact-level behavior
  * lives in the sibling modules; this file only fixes shapes and limits so the
  * host integration layer can join the session memory, the context store and
  * the approval nodes without re-deriving any of them.
  */
 import type { LearningCommitResult } from "#approve-chain/policy/project-rules/learning";
-import { canonicalJson, sha256Hex } from "#approve-chain/policy/project-rules/types";
 
 // ---------------------------------------------------------------------------
 // Resource limits (§1, §8, §9, §10)
@@ -28,19 +27,8 @@ export const REVIEW_MEMORY_LIMITS = Object.freeze({
   maxAuthorizationEntries: 2_048,
   /** Bytes of frozen views plus step manifests for one owner. */
   maxViewBytes: 16 * 1024 * 1024,
-  /** Distinct call IDs tracked with their results as one record. */
-  maxToolEvents: 8_192,
   /** Entries walked from the old leaf to the new leaf before a full rebuild. */
   maxIncrementalEntries: 4_096,
-});
-
-/** Full/Delta context store limits; constructor overrides never exceed the hard caps. */
-export const REVIEW_CONTEXT_LIMITS = Object.freeze({
-  defaultOwners: 32,
-  defaultConsumersPerOwner: 8,
-  defaultRetentionMs: 30 * 60_000,
-  maxOwners: 64,
-  maxConsumersPerOwner: 32,
 });
 
 /** Deferred learning lifecycle limits (§10). */
@@ -120,8 +108,7 @@ export interface ReviewToolFacts {
 
 /**
  * One model-visible contribution in the reviewed history. `content` is either
- * plain text or a frozen JSON object; `digest` covers the identity, source,
- * content and tool facts of the entry.
+ * plain text or a frozen JSON object.
  */
 export interface ReviewTranscriptEntry {
   readonly entryKey: string;
@@ -130,7 +117,6 @@ export interface ReviewTranscriptEntry {
   readonly content: string | Readonly<Record<string, unknown>>;
   readonly tool?: ReviewToolFacts;
   readonly edited: boolean;
-  readonly digest: string;
 }
 
 /** Immutable, user-sourced text; never rewritten by a projection or a budget. */
@@ -138,6 +124,7 @@ export interface ReviewAuthorizationEntry {
   readonly id: string;
   readonly sourceEntryId: string;
   readonly text: string;
+  readonly images?: readonly { readonly type: "image"; readonly data: string; readonly mimeType: string }[];
 }
 
 /** One direct call of the latest step manifest. */
@@ -145,7 +132,6 @@ export interface ReviewManifestCall {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly arguments: Readonly<Record<string, unknown>>;
-  readonly argumentsDigest: string;
   readonly parentToolCallId?: string;
 }
 
@@ -216,13 +202,13 @@ export interface ApprovalEvidence {
   readonly toolName?: string;
   readonly toolCallId?: string;
   readonly toolPart?: "call" | "result";
-  readonly digest: string;
 }
 
 /** Authorization as a reviewer request renders it: original id plus verbatim text. */
 export interface AuthorizationEvidence {
   readonly sourceEntryId: string;
   readonly text: string;
+  readonly images?: readonly { readonly type: "image"; readonly data: string; readonly mimeType: string }[];
 }
 
 // ---------------------------------------------------------------------------
@@ -268,7 +254,6 @@ export interface ChainCallMaterial {
   readonly parentToolCallId?: string;
   readonly toolName: string;
   readonly arguments: Readonly<Record<string, unknown>>;
-  readonly argumentsDigest: string;
   readonly hostExecutionRequest?: ToolElevationRequest;
   readonly shellTargetReview?: ShellTargetReview;
   readonly decision: ChainCallDecision | "unknown";
@@ -276,7 +261,6 @@ export interface ChainCallMaterial {
   readonly reason?: string | Reason;
   readonly history: readonly ChainCallHistoryRecord[];
   readonly review?: ChainCallReview;
-  readonly digest: string;
   readonly units: readonly ChainCallUnit[];
 }
 
@@ -290,29 +274,17 @@ export interface ShellTargetReview {
 }
 
 // ---------------------------------------------------------------------------
-// Full/Delta selection and store (§8)
+// Context selection (§8)
 // ---------------------------------------------------------------------------
 
-/**
- * One context read handed to a reviewer. `readCount` is the number of
- * transcript entries the selection covers; `prefixDigest` digests the consumed
- * transcript prefix so a later Delta can prove the history was not rewritten.
- */
+/** One full projection of the captured session for a reviewer. */
 export interface ContextSelection {
   readonly owner: string;
-  readonly consumer: string;
-  readonly view: ReviewView;
-  readonly revisions: ReviewRevisions;
-  readonly mode: "full" | "delta";
-  readonly generation: number;
   readonly historyVersion: number;
   readonly captureSeq: number;
-  readonly readCount: number;
-  readonly prefixDigest: string;
+  readonly mode: "full";
   readonly authorization: readonly AuthorizationEvidence[];
   readonly evidence: readonly ApprovalEvidence[];
-  /** False for a readable-but-old snapshot; such a selection must not commit. */
-  readonly installable: boolean;
 }
 
 export type ContextBeginFailure =
@@ -329,55 +301,15 @@ export type ReviewerContextBeginResult =
   | { readonly ok: true; readonly selection: ContextSelection }
   | { readonly ok: false; readonly reason: ContextBeginFailure };
 
-export type ContextCommitFailure =
-  | "disposed"
-  | "cancelled"
-  | "deadline"
-  | "stale"
-  | "not-installable"
-  | "invalid-selection"
-  | "unknown-consumer";
-
-export type ReviewerContextCommitResult =
-  | { readonly ok: true; readonly generation: number }
-  | { readonly ok: false; readonly reason: ContextCommitFailure };
-
-export interface ReviewerContextStop {
-  readonly signal?: AbortSignal;
-  readonly deadline?: number | null;
-}
-
-/** One consumer cursor as exposed by the read-only store state. */
-export interface ReviewerContextConsumerState {
-  readonly owner: string;
-  readonly consumer: string;
-  readonly generation: number;
-  readonly cursor: number;
-  readonly prefixDigest: string | null;
-  readonly historyVersion: number;
-  readonly captureSeq: number;
-  readonly revisionDigest: string;
-  readonly forceFull: boolean;
-  readonly lastUsedAt: number;
-}
-
-/**
- * The Full/Delta context store used by the reviewer nodes. `begin` never
- * advances a cursor; only an `installable` selection from the current snapshot
- * can commit.
- */
+/** Projects each captured session independently, without consumer progress. */
 export interface ReviewerContextStore {
   readonly disposed: boolean;
   begin(input: {
     readonly facts: ReviewerSessionFacts;
     readonly consumer: string;
-    readonly forceFull?: boolean;
     readonly signal?: AbortSignal;
     readonly deadline?: number | null;
   }): ReviewerContextBeginResult;
-  commit(selection: ContextSelection, stop?: ReviewerContextStop): ReviewerContextCommitResult;
-  invalidate(input?: { readonly owner?: string; readonly consumer?: string }): void;
-  state(): readonly ReviewerContextConsumerState[];
   dispose(): void;
 }
 
@@ -391,8 +323,6 @@ export interface LearningCallFacts {
   readonly toolName: string;
   readonly parentToolCallId?: string;
   readonly arguments: Readonly<Record<string, unknown>>;
-  readonly argumentsDigest: string;
-  readonly digest: string;
   readonly units: readonly ChainCallUnit[];
 }
 
@@ -415,7 +345,7 @@ export interface LearningFinalCall extends LearningCallFacts {
 
 /**
  * Final host decision for one step. Pending candidates are committed only when
- * the call itself finally ended allow; its units are analysis metadata.
+ * the call finally has the same verdict; its units are analysis metadata.
  */
 export interface LearningFinalizeInput {
   readonly stepKey: string;
@@ -440,7 +370,9 @@ export interface DeferredLearningCommitInput {
   readonly view: ReviewView;
   readonly revisions: ReviewRevisions;
   readonly mode: ReviewerMode;
-  readonly verdict: "allow";
+  readonly verdict: "allow" | "deny";
+  readonly signal?: AbortSignal;
+  readonly deadline?: number | null;
 }
 
 /** Injected durable-commit seam; the host owns admission construction. */
@@ -454,13 +386,4 @@ export interface ReviewerLearningLifecycle {
   stage(attemptId: string, toolCallId: string, learning: unknown): number;
   accept(input: LearningAcceptInput): void;
   discardAttempt(attemptId: string): void;
-}
-
-// ---------------------------------------------------------------------------
-// Digest helpers
-// ---------------------------------------------------------------------------
-
-/** Canonical-JSON digest used by every reviewer-context identity. */
-export function reviewDigest(value: unknown): string {
-  return sha256Hex(canonicalJson(value));
 }

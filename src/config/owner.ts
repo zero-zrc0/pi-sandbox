@@ -15,7 +15,8 @@
  * reader, platform and temporary file names. No function in this module reads
  * this module reads the ambient working directory, environment or platform.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -89,7 +90,7 @@ export interface ApprovalChainConfigSnapshot {
   readonly canWrite: boolean;
   readonly revision: number;
   readonly issues: readonly ConfigMessage[];
-  /** Effective node order, warnings and digest. */
+  /** Effective node order and warnings. */
   readonly nodeConfig: EffectiveNodeConfiguration;
   /** Sandbox tool modules, with their declaring scope retained for resolution. */
   readonly sandboxTools: readonly ScopedSandboxToolDeclaration[];
@@ -208,35 +209,6 @@ function deepFreeze<T>(value: T): T {
     Object.freeze(value);
   }
   return value;
-}
-
-/**
- * Serialize a JSON value with object keys sorted, so a digest depends on the
- * content and not on declaration order. `undefined` members are skipped exactly
- * like `JSON.stringify` skips them.
- */
-function stableSerialize(value: unknown): string {
-  if (value === null) return "null";
-  if (typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "number") return JSON.stringify(value);
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (Array.isArray(value)) {
-    return `[${value.map((entry) => stableSerialize(entry === undefined ? null : entry)).join(",")}]`;
-  }
-  if (typeof value === "object") {
-    const object = value as Record<string, unknown>;
-    const entries = Object.keys(object)
-      .filter((key) => object[key] !== undefined)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableSerialize(object[key])}`);
-    return `{${entries.join(",")}}`;
-  }
-  return "null";
-}
-
-/** sha256 of the stable JSON form. */
-function stableDigest(value: unknown): string {
-  return createHash("sha256").update(stableSerialize(value)).digest("hex");
 }
 
 function errorDetail(error: unknown): string {
@@ -404,8 +376,8 @@ export function createApprovalChainConfigOwner(
   const projectTrusted = options.projectTrusted;
   const shellPathVariables = options.shellPathVariables;
 
-  /** Per-key `{ digest, revision }` counters (session or cwd+trust). */
-  const revisions = new Map<string, { readonly digest: string; readonly revision: number }>();
+  /** Per-key configuration snapshots and revision counters (session or cwd+trust). */
+  const revisions = new Map<string, { readonly facts: unknown; readonly revision: number }>();
   /** In-memory session mode overrides; never persisted and never published. */
   const sessionModes = new Map<string, PermissionModeName>();
   const sessionSnapshots = new Map<string, ApprovalChainConfigSnapshot>();
@@ -664,27 +636,27 @@ export function createApprovalChainConfigOwner(
   }
 
   function buildSnapshot(inputs: SnapshotInputs, commitRevision = true): ApprovalChainConfigSnapshot {
-    const digest = stableDigest({
+    const facts = {
       config: inputs.config,
       globalConfig: inputs.globalConfig,
       projectConfig: inputs.projectConfig ?? null,
       source: inputs.source,
       modeSource: inputs.modeSource,
       canWrite: inputs.canWrite,
-      nodeConfigDigest: inputs.nodeConfig.digest,
+      nodeConfig: inputs.nodeConfig,
       sandboxTools: inputs.sandboxTools,
       projectTrusted,
       projectConfigInvalid: inputs.projectConfigInvalid,
-    });
+    };
     const key = isValidSessionId(inputs.sessionId)
       ? `session:${inputs.sessionId}`
       : `${cwd}\u0000${projectTrusted}`;
     const previous = revisions.get(key);
     let revision: number;
     if (previous === undefined) revision = 1;
-    else if (previous.digest === digest) revision = previous.revision;
+    else if (isDeepStrictEqual(previous.facts, facts)) revision = previous.revision;
     else revision = previous.revision + 1;
-    if (commitRevision) revisions.set(key, { digest, revision });
+    if (commitRevision) revisions.set(key, { facts: structuredClone(facts), revision });
 
     const snapshot: ApprovalChainConfigSnapshot = {
       config: deepFreeze(inputs.config),
@@ -722,7 +694,7 @@ export function createApprovalChainConfigOwner(
         modeSource: "default",
         canWrite: false,
         issues: messages,
-        nodeConfig: nodeConfig.ok ? nodeConfig.configuration : { nodes: [], warnings: [], digest: stableDigest({}) },
+        nodeConfig: nodeConfig.ok ? nodeConfig.configuration : { nodes: [], warnings: [] },
         sandboxTools: [],
       }, commitRevision);
     }
@@ -893,7 +865,7 @@ export function createApprovalChainConfigOwner(
     if (projectEffects !== undefined) projectContributed = true;
     const commandEffects = foldCommandEffects(globalConfig.commandEffects, projectEffects);
     if (projectLoad.kind === "valid" && projectLoad.config?.policy?.shell !== undefined &&
-        stableDigest(shellPolicyMerge.policy ?? null) !== stableDigest(globalConfig.policy?.shell ?? null)) {
+        !isDeepStrictEqual(shellPolicyMerge.policy ?? null, globalConfig.policy?.shell ?? null)) {
       projectContributed = true;
     }
 
@@ -969,26 +941,26 @@ export function createApprovalChainConfigOwner(
     };
   }
 
-  function snapshotDigest(snapshot: ApprovalChainConfigSnapshot): string {
-    return stableDigest({
+  function snapshotFacts(snapshot: ApprovalChainConfigSnapshot): unknown {
+    return {
       config: snapshot.config,
       globalConfig: snapshot.globalConfig,
       projectConfig: snapshot.projectConfig ?? null,
       source: snapshot.source,
       modeSource: snapshot.modeSource,
       canWrite: snapshot.canWrite,
-      nodeConfigDigest: snapshot.nodeConfig.digest,
+      nodeConfig: snapshot.nodeConfig,
       sandboxTools: snapshot.sandboxTools,
       projectTrusted,
       projectConfigInvalid: snapshot.projectConfigInvalid,
-    });
+    };
   }
 
   function rememberSnapshot(snapshot: ApprovalChainConfigSnapshot): void {
     const key = isValidSessionId(snapshot.sessionId)
       ? `session:${snapshot.sessionId}`
       : `${cwd}\u0000${projectTrusted}`;
-    revisions.set(key, { digest: snapshotDigest(snapshot), revision: snapshot.revision });
+    revisions.set(key, { facts: structuredClone(snapshotFacts(snapshot)), revision: snapshot.revision });
   }
 
   function ensureActiveBase(): ApprovalChainConfigSnapshot {

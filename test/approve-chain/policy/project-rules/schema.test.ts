@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   PROJECT_RULES_LIMITS,
   PROJECT_RULES_SCHEMA_VERSION,
-  canonicalJson,
-  sha256Hex,
   type ProjectIdentity,
   type ProjectRulesFile,
   type StoredProjectRule,
@@ -14,11 +12,11 @@ const identity: ProjectIdentity = {
   rootPath: "/work/project",
   displayName: "project",
   slug: "project",
-  identityHash: "0123456789abcdef",
+
 };
 
 const argumentsValue = { command: "cat file.txt" };
-const argumentsDigest = sha256Hex(canonicalJson(argumentsValue));
+
 
 function rule(overrides: Partial<StoredProjectRule> = {}): StoredProjectRule {
   return {
@@ -29,11 +27,11 @@ function rule(overrides: Partial<StoredProjectRule> = {}): StoredProjectRule {
       contractVersion: 1,
       type: "exact_action",
       tool: { name: "bash", origin: "builtin", definitionRevision: "7" },
-      definitionDigest: "definition-digest",
+      definition: { revision: "definition-version" },
       arguments: argumentsValue,
-      argumentsDigest,
+
       cwd: "/work/project",
-      environmentDigest: "environment-digest",
+      execution: { platform: "linux", sandbox: { enabled: true, backend: "environment-version", configuration: {} } },
       requiredScopes: [{ surface: "bash", target: "cat file.txt", access: "other" }],
     },
     provenance: {
@@ -73,6 +71,19 @@ function expectProblem(value: unknown, kind: string): void {
 }
 
 describe("project rules file validation", () => {
+  it("accepts a tool without a host-provided content revision", () => {
+    const target = rule();
+    const match = { ...target.match, tool: { name: "bash", origin: "builtin" } };
+    expect(validateProjectRulesFile(file({ rules: [{ ...target, match }] }), identity).ok).toBe(true);
+    expectProblem(file({ rules: [{ ...target, match: { ...match, tool: { ...match.tool, definitionRevision: "" } } }] }), "schema-invalid");
+  });
+  it("accepts public parameter names while rejecting stored environment variables", () => {
+    const target = rule();
+    const definition = { parameters: { type: "object", properties: { password: { type: "string" } } } };
+    expect(validateProjectRulesFile(file({ rules: [{ ...target, match: { ...target.match, definition } }] }), identity).ok).toBe(true);
+    const execution = { ...target.match.execution, sandbox: { ...target.match.execution.sandbox, environment: { PATH: "/bin" } } };
+    expectProblem(file({ rules: [{ ...target, match: { ...target.match, execution } }] }), "schema-invalid");
+  });
   it("accepts a valid file and returns a deeply frozen model", () => {
     const result = validateProjectRulesFile(file(), identity);
     expect(result.ok).toBe(true);
@@ -139,7 +150,6 @@ describe("project rules file validation", () => {
   });
 
   it("rejects an identity that does not belong to the current project", () => {
-    expectProblem(file({ identity: { ...identity, identityHash: "ffffffffffffffff" } }), "identity-mismatch");
     expectProblem(file({ identity: { ...identity, rootPath: "/work/other" } }), "identity-mismatch");
   });
 
@@ -153,7 +163,7 @@ describe("project rules file validation", () => {
     const tombstone = {
       ruleId: revoked.id,
       effect: revoked.effect,
-      matchDigest: "match-digest",
+
       revokedAt: "2026-01-02T00:00:00.000Z",
       revision: 4,
     };
@@ -166,7 +176,7 @@ describe("project rules file validation", () => {
     const tombstone = {
       ruleId: rule().id,
       effect: "allow" as const,
-      matchDigest: "match-digest",
+
       revokedAt: "2026-01-02T00:00:00.000Z",
       revision: 4,
     };
@@ -186,7 +196,7 @@ describe("project rules file validation", () => {
     const tombstones = Array.from({ length: PROJECT_RULES_LIMITS.maxTombstones + 1 }, (_, index) => ({
       ruleId: `rule-${index.toString(16).padStart(24, "0")}`,
       effect: "allow" as const,
-      matchDigest: "match-digest",
+
       revokedAt: "2026-01-02T00:00:00.000Z",
       revision: index + 1,
     }));
@@ -197,7 +207,7 @@ describe("project rules file validation", () => {
     expectProblem(file({ rules: [rule({ provenance: { ...rule().provenance, quote: "q".repeat(PROJECT_RULES_LIMITS.maxQuoteChars + 1) } })] }), "limit-exceeded");
     const bigArguments = { command: "x".repeat(PROJECT_RULES_LIMITS.maxRuleArgumentBytes) };
     const bigRule = rule({
-      match: { ...rule().match, arguments: bigArguments, argumentsDigest: sha256Hex(canonicalJson(bigArguments)) },
+      match: { ...rule().match, arguments: bigArguments },
     });
     expectProblem(file({ rules: [bigRule] }), "limit-exceeded");
     const padded = Array.from({ length: 300 }, (_, index) => rule({
@@ -205,7 +215,7 @@ describe("project rules file validation", () => {
       match: {
         ...rule().match,
         arguments: { command: "y".repeat(4000) },
-        argumentsDigest: sha256Hex(canonicalJson({ command: "y".repeat(4000) })),
+
       },
     }));
     const result = validateProjectRulesFile(file({ rules: padded }), identity);
@@ -216,7 +226,7 @@ describe("project rules file validation", () => {
   it("rejects sensitive content in arguments, provenance and revocation reasons", () => {
     const sensitiveArguments = { authorization: "Bearer abcdefghijklmnop" };
     const sensitiveRule = rule({
-      match: { ...rule().match, arguments: sensitiveArguments, argumentsDigest: sha256Hex(canonicalJson(sensitiveArguments)) },
+      match: { ...rule().match, arguments: sensitiveArguments },
     });
     expectProblem(file({ rules: [sensitiveRule] }), "sensitive-content");
     expectProblem(file({ rules: [rule({ provenance: { ...rule().provenance, quote: "use token ghp_abcdefghijklmnopqrstuvwxyz012345" } })] }), "sensitive-content");
@@ -236,7 +246,7 @@ describe("project rules file validation", () => {
     const tombstone = {
       ruleId: revoked.id,
       effect: "allow" as const,
-      matchDigest: "match-digest",
+
       revokedAt: "2026-01-02T00:00:00.000Z",
       revision: 4,
     };

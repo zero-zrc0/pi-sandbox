@@ -33,12 +33,10 @@ fi
 readonly bwrap_version='0.13.1'
 readonly bwrap_source_commit='362936aea0d5c6e70f7af75d2d44b5a914cb4ba2'
 readonly bwrap_archive='bubblewrap-0.13.1.tar.xz'
-readonly bwrap_archive_sha256='0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d'
 readonly libcap_version='2.75'
 readonly libcap_archive='libcap2_2.75.orig.tar.xz'
-readonly libcap_archive_sha256='de4e7e064c9ba451d5234dd46e897d7c71c96a9ebf9a0c445bc04f4742d83632'
 
-for command in meson ninja pkg-config make readelf tar xz curl sha256sum python3; do
+for command in meson ninja pkg-config make readelf tar xz curl python3; do
   command -v "$command" >/dev/null || { printf 'required build command is missing: %s\n' "$command" >&2; exit 1; }
 done
 cc="${CC:-musl-gcc}"
@@ -46,25 +44,23 @@ command -v "$cc" >/dev/null || { printf 'musl compiler is missing: %s\n' "$cc" >
 
 source_cache="${PI_SANDBOX_SOURCE_CACHE:-${TMPDIR:-/tmp}/pi-sandbox-runtime-source}"
 mkdir -p -- "$source_cache"
-fetch_verified() {
-  local url="$1" expected="$2" file="$3" partial="${3}.part.$$"
+fetch_source() {
+  local url="$1" file="$2" partial="${2}.part.$$"
   if [[ ! -f "$file" ]]; then
     curl --fail --location --retry 2 --connect-timeout 10 --max-time 120 "$url" -o "$partial"
-    printf '%s  %s\n' "$expected" "$partial" | sha256sum --check --status
+    tar -tJf "$partial" >/dev/null
     mv -- "$partial" "$file"
   fi
-  printf '%s  %s\n' "$expected" "$file" | sha256sum --check --status || {
-    printf 'cached source archive failed SHA-256 verification: %s\n' "$file" >&2
+  tar -tJf "$file" >/dev/null || {
+    printf 'cached source archive is invalid: %s\n' "$file" >&2
     return 1
   }
 }
 
 bwrap_tarball="$source_cache/$bwrap_archive"
 libcap_tarball="$source_cache/$libcap_archive"
-fetch_verified "https://github.com/containers/bubblewrap/releases/download/v${bwrap_version}/${bwrap_archive}" \
-  "$bwrap_archive_sha256" "$bwrap_tarball"
-fetch_verified "https://deb.debian.org/debian/pool/main/libc/libcap2/${libcap_archive}" \
-  "$libcap_archive_sha256" "$libcap_tarball"
+fetch_source "https://github.com/containers/bubblewrap/releases/download/v${bwrap_version}/${bwrap_archive}" "$bwrap_tarball"
+fetch_source "https://deb.debian.org/debian/pool/main/libc/libcap2/${libcap_archive}" "$libcap_tarball"
 
 build_root="$(mktemp -d "${TMPDIR:-/tmp}/pi-sandbox-linux-runtime.XXXXXX")"
 trap 'rm -rf -- "$build_root"' EXIT
@@ -199,7 +195,6 @@ fi
 install -m 0644 "$build_root/$archive_name" "$output_dir/$archive_name"
 install -m 0644 "$runtime_dir/runtime.json" "$output_dir/pi-sandbox-linux-$target_arch.runtime.json"
 printf '%s\n' "$archive_size" > "$output_dir/$archive_name.size"
-(cd -- "$output_dir" && sha256sum "$archive_name" > "$archive_name.sha256")
 printf 'Built Linux %s static musl runtime %s with bubblewrap %s (%s)\n' \
   "$target_arch" "$runtime_version" "$bwrap_version" "$bwrap_source_commit"
 printf 'Archive: %s/%s (%s bytes)\n' "$output_dir" "$archive_name" "$archive_size"

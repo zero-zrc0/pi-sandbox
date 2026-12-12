@@ -33,16 +33,15 @@ describe("captureToolInvocation", () => {
     expect(capture.tool.identity).toEqual({ name: "bash", origin: "builtin:bash", revision: "7" });
     expect(capture.arguments).toEqual({ command: "ls", depth: 2 });
     expect(capture.cwd).toBe("C:/work/project");
-    expect(capture.argumentsDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(Object.isFrozen(capture)).toBe(true);
     expect(Object.isFrozen(capture.tool)).toBe(true);
     expect(Object.isFrozen(capture.arguments)).toBe(true);
   });
 
-  it("returns the same digest for equivalent argument objects in a different key order", () => {
+  it("retains equivalent arguments in a different key order", () => {
     const first = captured(captureToolInvocation({ tool: rawTool, input: { command: "ls", depth: 2 } }, "C:/work"));
     const second = captured(captureToolInvocation({ tool: rawTool, input: { depth: 2, command: "ls" } }, "C:/work"));
-    expect(second.argumentsDigest).toBe(first.argumentsDigest);
+    expect(second.arguments).toEqual(first.arguments);
   });
 
   it("resolves exactly one definition by tool name from the registered tools", () => {
@@ -146,7 +145,6 @@ function capability(overrides: Record<string, unknown> = {}): Record<string, unk
     available: true,
     enforcesAllLimits: true,
     boundary: "windows-mxc",
-    actionDigest: "action-digest-1",
     executionBinding: {
       status: "bound",
       owner: "pi-sandbox:controlled-execution",
@@ -160,14 +158,13 @@ function capability(overrides: Record<string, unknown> = {}): Record<string, unk
 
 describe("validateShellSandboxCapability", () => {
   it("returns a validated capability and identity for a matching proof", () => {
-    const validated = validateShellSandboxCapability(capability(), "action-digest-1", "bash", "rev-7");
+    const validated = validateShellSandboxCapability(capability(), "bash", "rev-7");
 
     expect(validated).toEqual({
       available: true,
       enforcesAllLimits: true,
       boundary: "windows-mxc",
-      actionDigest: "action-digest-1",
-      executionBinding: {
+        executionBinding: {
         status: "bound",
         owner: "pi-sandbox:controlled-execution",
         toolName: "bash",
@@ -179,51 +176,49 @@ describe("validateShellSandboxCapability", () => {
   });
 
   it("returns undefined for an absent or non-object capability", () => {
-    expect(validateShellSandboxCapability(undefined, "d", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(null, "d", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability("sandbox", "d", "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(undefined, "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(null, "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability("sandbox", "bash", "rev-7")).toBeUndefined();
   });
 
-  it("rejects a proof for a different action digest, tool name or registration revision", () => {
-    expect(validateShellSandboxCapability(capability(), "other-digest", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability(), "action-digest-1", "powershell", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability(), "action-digest-1", "bash", "rev-8")).toBeUndefined();
+  it("rejects a proof for a different tool name or registration revision", () => {
+    expect(validateShellSandboxCapability(capability(), "powershell", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(capability(), "bash", "rev-8")).toBeUndefined();
   });
 
   it("rejects missing or malformed required fields", () => {
-    expect(validateShellSandboxCapability(capability({ available: "yes" }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability({ enforcesAllLimits: undefined }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability({ boundary: undefined }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability({ actionDigest: undefined }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability({ executionBinding: undefined }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability({ boundary: "  " }), "action-digest-1", "bash", "rev-7")).toBeDefined();
+    expect(validateShellSandboxCapability(capability({ available: "yes" }), "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(capability({ enforcesAllLimits: undefined }), "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(capability({ boundary: undefined }), "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(capability({ executionBinding: undefined }), "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(capability({ boundary: "  " }), "bash", "rev-7")).toBeDefined();
   });
 
   it("rejects an execution identity that is not bound or is incomplete", () => {
     expect(validateShellSandboxCapability(capability({
       executionBinding: { status: "unbound", owner: "o", toolName: "bash", bindingId: "b", revision: "rev-7" },
-    }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
+    }), "bash", "rev-7")).toBeUndefined();
     expect(validateShellSandboxCapability(capability({
       executionBinding: { status: "bound", toolName: "bash", bindingId: "b", revision: "rev-7" },
-    }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
+    }), "bash", "rev-7")).toBeUndefined();
     expect(validateShellSandboxCapability(capability({
       executionBinding: { status: "bound", owner: "o", toolName: "bash", revision: "rev-7" },
-    }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
+    }), "bash", "rev-7")).toBeUndefined();
     expect(validateShellSandboxCapability(capability({
       executionBinding: { status: "bound", owner: "o", toolName: "bash", bindingId: "b", revision: 7 },
-    }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
+    }), "bash", "rev-7")).toBeUndefined();
   });
 
   it("rejects unknown fields on the capability or its identity", () => {
-    expect(validateShellSandboxCapability(capability({ extra: true }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(capability({ extra: true }), "bash", "rev-7")).toBeUndefined();
     expect(validateShellSandboxCapability(capability({
       executionBinding: { status: "bound", owner: "o", toolName: "bash", bindingId: "b", revision: "rev-7", extra: true },
-    }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
+    }), "bash", "rev-7")).toBeUndefined();
   });
 
   it("rejects a non-string reason and passes a string reason through", () => {
-    expect(validateShellSandboxCapability(capability({ reason: 7 }), "action-digest-1", "bash", "rev-7")).toBeUndefined();
-    expect(validateShellSandboxCapability(capability({ reason: "probe failed" }), "action-digest-1", "bash", "rev-7")?.reason)
+    expect(validateShellSandboxCapability(capability({ reason: 7 }), "bash", "rev-7")).toBeUndefined();
+    expect(validateShellSandboxCapability(capability({ reason: "probe failed" }), "bash", "rev-7")?.reason)
       .toBe("probe failed");
   });
 
@@ -233,7 +228,7 @@ describe("validateShellSandboxCapability", () => {
       enforcesAllLimits: false,
       boundary: "none",
       executionBinding: { owner: "o", toolName: "bash", bindingId: "b", revision: "rev-7" },
-    }), "action-digest-1", "bash", "rev-7");
+    }), "bash", "rev-7");
 
     expect(validation?.available).toBe(false);
     expect(validation?.enforcesAllLimits).toBe(false);

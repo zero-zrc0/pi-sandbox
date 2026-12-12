@@ -2,7 +2,6 @@ import { createGunzip } from "node:zlib";
 import { createReadStream, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { createHash } from "node:crypto";
 import { parseRuntimeManifest, type RuntimeManifest } from "./runtime-manifest";
 import type { RuntimeResourceEntry } from "./runtime-catalog";
 import { verifyMxcManifest } from "./runtime-store";
@@ -38,13 +37,12 @@ class TarReader {
     return result;
   }
 
-  async copyTo(handle: FileHandle, size: number, hash: ReturnType<typeof createHash>): Promise<void> {
+  async copyTo(handle: FileHandle, size: number): Promise<void> {
     let remaining = size;
     while (remaining > 0) {
       await this.fill(1);
       if (this.pending.length === 0) throw new Error("runtime archive file content is truncated");
       const chunk = this.pending.subarray(0, Math.min(remaining, this.pending.length));
-      hash.update(chunk);
       let written = 0;
       while (written < chunk.length) {
         const result = await handle.write(chunk, written, chunk.length - written);
@@ -122,15 +120,14 @@ function verifyManifest(entry: RuntimeResourceEntry, manifestPath: string): Runt
   if (manifest.files.length !== catalogFiles.size) throw new Error("runtime manifest file list is incomplete");
   for (const file of manifest.files) {
     const expected = catalogFiles.get(file.role);
-    if (!expected || expected.path !== file.path || expected.sha256 !== file.sha256 || expected.executable !== file.executable) {
+    if (!expected || expected.path !== file.path || expected.executable !== file.executable) {
       throw new Error(`runtime manifest entry for ${file.path} differs from the trusted resource entry`);
     }
   }
   if (entry.platform === "win32") {
-    const executableHash = catalogFiles.get("windowsExecutable")?.sha256;
     const mxcManifest = catalogFiles.get("mxcManifest");
-    if (!executableHash || !mxcManifest) throw new Error("Windows runtime resource is incomplete");
-    verifyMxcManifest(join(dirname(manifestPath), mxcManifest.path), executableHash);
+    if (!catalogFiles.has("windowsExecutable") || !mxcManifest) throw new Error("Windows runtime resource is incomplete");
+    verifyMxcManifest(join(dirname(manifestPath), mxcManifest.path));
   }
   return manifest;
 }
@@ -165,14 +162,12 @@ export async function extractRuntimeArchive(input: {
     if (item.size < 1 || totalBytes > MAX_UNPACKED_BYTES) throw new Error("runtime archive exceeds its unpacked size limit");
     const outputPath = join(input.destination, expectedFile.path);
     const handle = await open(outputPath, "wx", expectedFile.executable ? 0o755 : 0o644);
-    const hash = createHash("sha256");
     try {
-      await reader.copyTo(handle, item.size, hash);
+      await reader.copyTo(handle, item.size);
       await handle.sync();
     } finally {
       await handle.close();
     }
-    if (hash.digest("hex") !== expectedFile.sha256) throw new Error(`runtime archive file ${item.name} has an invalid SHA-256`);
     extracted.add(item.name);
     const padding = (TAR_BLOCK_BYTES - item.size % TAR_BLOCK_BYTES) % TAR_BLOCK_BYTES;
     if (padding > 0) await reader.discard(padding);

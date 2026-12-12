@@ -29,7 +29,7 @@ export interface PolicyHandlersInput {
   readonly modeOverrides: ReadonlyMap<string, UnitOpinion>;
   readonly assessment: ReadonlyMap<string, UnitOpinion>;
   readonly options: PolicyNodeOptions;
-  /** C2: bound to this call's receipt; absent when the host cannot confine. */
+  /** C2: absent when the host cannot confine. */
   readonly sandboxHandler?: Handler;
 }
 

@@ -116,8 +116,7 @@ function shannonEntropy(value: string): number {
 }
 
 /**
- * Long opaque values (base64/hex-like) are rejected. Hex digests stay below the
- * entropy threshold so stored SHA-256 digests are not mistaken for secrets.
+ * Long opaque values (base64/hex-like) are rejected when sufficiently random.
  */
 function looksHighEntropy(text: string): boolean {
   if (text.length < 32) return false;

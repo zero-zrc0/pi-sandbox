@@ -1,4 +1,4 @@
-import { freezeJson, jsonDigest, type JsonObject, type JsonValue } from "../../json";
+import { freezeJson, type JsonObject, type JsonValue } from "../../json";
 import {
   BUILTIN_FRONT_NODES,
   BUILTIN_FRONT_PREFIX_NODES,
@@ -63,7 +63,6 @@ export interface NodeConfigWarning {
 export interface EffectiveNodeConfiguration {
   readonly nodes: readonly EffectiveNode[];
   readonly warnings: readonly NodeConfigWarning[];
-  readonly digest: string;
 }
 
 export type DescribeNodesFailure =
@@ -283,10 +282,7 @@ function composeEffectiveNodes(
   ];
   const nodes = ordered.map((node) => freezeTree(node));
   const facts = { nodes, warnings: freezeTree(warnings) };
-  const configuration = freezeTree({
-    ...facts,
-    digest: jsonDigest(facts),
-  });
+  const configuration = freezeTree(facts);
   return { ok: true, configuration };
 }
 

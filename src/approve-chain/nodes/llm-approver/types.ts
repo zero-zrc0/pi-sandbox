@@ -35,7 +35,6 @@ export interface LlmGuidance {
   readonly path: string;
   readonly content: string;
   readonly trusted: boolean;
-  readonly digest: string;
 }
 
 export interface LlmProjectRule {
@@ -58,10 +57,6 @@ export interface LlmReviewerProfile {
   readonly contextWindowTokens: number;
   readonly maxOutputTokens: number;
   readonly outputTokens: number;
-  readonly endpointRevision: string;
-  readonly authSubjectRevision: string;
-  readonly protocolRevision: string;
-  readonly projectionRevision: string;
   readonly rubric: string;
   readonly guidance: readonly LlmGuidance[];
   readonly framingMarginTokens: number;
@@ -74,11 +69,8 @@ export interface LlmProfileRequest {
 }
 
 export interface LlmNodeBounds {
-  readonly maxReviewers?: number;
   readonly maxQueueLength?: number;
   readonly queueWaitMs?: number;
-  readonly maxConversationRounds?: number;
-  readonly retentionMs?: number;
   /** Physical model completions allowed unsettled across the process. */
   readonly maxUnsettledCompletions?: number;
 }
@@ -115,7 +107,6 @@ export interface LlmApproverNodeDependencies {
     readonly revisions: ReviewRevisions;
     readonly calls: readonly {
       readonly toolCallId: string;
-      readonly actionDigest: string;
       readonly call: CallState;
     }[];
   }) => boolean;

@@ -3,20 +3,17 @@
  *
  * The memory is the only reader of the host session for the reviewer: it turns
  * one append-only host session into a sequence of frozen {@link ReviewView}
- * snapshots, synchronizes them incrementally from the previous leaf, and folds
- * live tool events into the view without ever rewriting evidence the host has
- * already persisted.
+ * snapshots and synchronizes them incrementally from the previous leaf.
+ * History comes from the host session, while pending calls come from the chain.
  *
  * Everything external is injected: the host reader
- * ({@link ReviewerHostSession}) and the clock. The memory never touches disk and
- * never mutates a published view. It only collects: a live event that cannot be
- * attributed is dropped, and a capture that cannot synchronize fails that
+ * ({@link ReviewerHostSession}). The memory never touches disk and
+ * never mutates a published view. A capture that cannot synchronize fails that
  * capture explicitly (`invalid-owner`, `sync-failed`, `projection-unavailable`,
  * `rebuild-failed`, `fatal`, `uninitialized`, `disposed`) while the next capture
  * retries. No failure is a permanent verdict.
  */
 import type { SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
-import { canonicalJson } from "#approve-chain/policy/project-rules/types";
 import {
   buildAuthorization,
   buildReviewView,
@@ -26,11 +23,9 @@ import {
 } from "./projection";
 import {
   REVIEW_MEMORY_LIMITS,
-  reviewDigest,
   type ReviewAuthorizationEntry,
   type ReviewSessionRevisions,
   type ReviewStepManifest,
-  type ReviewToolFacts,
   type ReviewTranscriptEntry,
   type ReviewView,
 } from "./types";
@@ -58,25 +53,6 @@ export interface ReviewerHostSession {
 // ---------------------------------------------------------------------------
 // Public vocabulary
 // ---------------------------------------------------------------------------
-
-/** One live tool event handed to the memory between captures (§5). */
-export type ReviewToolEvent =
-  | {
-      readonly kind: "call";
-      readonly sessionId: string;
-      readonly toolCallId: string;
-      readonly parentToolCallId?: string;
-      readonly toolName: string;
-      readonly input: unknown;
-    }
-  | {
-      readonly kind: "result";
-      readonly sessionId: string;
-      readonly toolCallId: string;
-      readonly toolName: string;
-      readonly text: string;
-      readonly isError: boolean;
-    };
 
 /**
  * Stable reasons one capture may fail. A failure describes that capture only:
@@ -106,7 +82,6 @@ interface ReviewerMemoryState {
   readonly view: ReviewView | undefined;
   readonly historyVersion: number;
   readonly captureSeq: number;
-  readonly pendingEvents: number;
 }
 
 /** The seam every reviewer-context consumer resolves a view through. */
@@ -120,7 +95,6 @@ export interface ReviewerSessionMemory {
   noteUserInput(text: string): void;
   noteNavigation(): void;
   requestHistoryRebuild(): void;
-  recordToolEvent(event: ReviewToolEvent): void;
   dispose(): void;
 }
 
@@ -133,8 +107,6 @@ interface ReviewerSessionMemoryOptions {
 // ---------------------------------------------------------------------------
 // Narrowing, freezing and capacity helpers
 // ---------------------------------------------------------------------------
-
-type JsonObject = Readonly<Record<string, unknown>>;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -152,51 +124,6 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** True only for values that survive a JSON round trip without loss. */
-function isJsonValue(value: unknown, depth = 0): boolean {
-  if (depth > 64) return false;
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every((item: unknown) => isJsonValue(item, depth + 1));
-  if (isPlainObject(value)) {
-    return Object.values(value).every((item) => item !== undefined && isJsonValue(item, depth + 1));
-  }
-  return false;
-}
-
-/** Deep-copy and freeze one JSON object; anything else yields `undefined`. */
-function frozenJsonObject(value: unknown): JsonObject | undefined {
-  if (!isPlainObject(value) || !isJsonValue(value)) return undefined;
-  const copy = (input: unknown): unknown => {
-    if (Array.isArray(input)) return input.map(copy);
-    if (isPlainObject(input)) {
-      const result: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(input)) result[key] = copy(item);
-      return result;
-    }
-    return input;
-  };
-  return deepFreeze(copy(value)) as JsonObject;
-}
-
-/** Canonical identity of an arbitrary event input; `undefined` when unrepresentable. */
-function canonicalIdentity(value: unknown): string | undefined {
-  try {
-    return canonicalJson(value);
-  } catch {
-    return undefined;
-  }
-}
-
-/** UTF-8 size of a frozen view exactly as a consumer receives it. */
-function viewBytes(view: ReviewView): number {
-  try {
-    return Buffer.byteLength(JSON.stringify(view), "utf8");
-  } catch {
-    return Number.MAX_SAFE_INTEGER;
-  }
-}
-
 /** A capacity override wins only as a non-negative finite number. */
 function limitOption(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
@@ -207,7 +134,6 @@ interface ReviewMemoryLimits {
   readonly maxTranscriptEntries: number;
   readonly maxAuthorizationEntries: number;
   readonly maxViewBytes: number;
-  readonly maxToolEvents: number;
   readonly maxIncrementalEntries: number;
 }
 
@@ -225,7 +151,6 @@ function mergedLimits(
       REVIEW_MEMORY_LIMITS.maxAuthorizationEntries,
     ),
     maxViewBytes: limitOption(input.maxViewBytes, REVIEW_MEMORY_LIMITS.maxViewBytes),
-    maxToolEvents: limitOption(input.maxToolEvents, REVIEW_MEMORY_LIMITS.maxToolEvents),
     maxIncrementalEntries: limitOption(
       input.maxIncrementalEntries,
       REVIEW_MEMORY_LIMITS.maxIncrementalEntries,
@@ -320,38 +245,9 @@ function authorizationEqual(
 ): boolean {
   return left.length === right.length && left.every((entry, index) => {
     const other = right[index];
-    return other !== undefined && entry.id === other.id && entry.text === other.text;
+    return other !== undefined && entry.id === other.id && entry.text === other.text &&
+      JSON.stringify(entry.images ?? []) === JSON.stringify(other.images ?? []);
   });
-}
-
-// ---------------------------------------------------------------------------
-// Live tool-event records (§5)
-// ---------------------------------------------------------------------------
-
-interface CallEventRecord {
-  readonly key: string;
-  readonly sessionId: string;
-  readonly direct: boolean;
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly parentToolCallId: string | undefined;
-  readonly inputJson: string;
-  readonly input: JsonObject | undefined;
-  readonly sequence: number;
-  readonly recordedAt: number;
-  placeholder: ReviewTranscriptEntry | undefined;
-}
-
-interface ResultEventRecord {
-  readonly key: string;
-  readonly sessionId: string;
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly text: string;
-  readonly isError: boolean;
-  readonly sequence: number;
-  readonly recordedAt: number;
-  placeholder: ReviewTranscriptEntry | undefined;
 }
 
 /** The immutable facts one publish needs. */
@@ -385,116 +281,14 @@ function publishFactsOf(view: ReviewView): PublishFacts {
 }
 
 // ---------------------------------------------------------------------------
-// Live-event placeholders (§5)
-// ---------------------------------------------------------------------------
-
-type EventRecord = CallEventRecord | ResultEventRecord;
-
-function isCallRecord(record: EventRecord): record is CallEventRecord {
-  return "direct" in record;
-}
-
-/** Deterministic live-event order: the injected clock first, record order second. */
-function compareEventRecords(left: EventRecord, right: EventRecord): number {
-  if (left.recordedAt !== right.recordedAt) return left.recordedAt - right.recordedAt;
-  return left.sequence - right.sequence;
-}
-
-function transcriptUnits(entries: readonly ReviewTranscriptEntry[]): readonly (readonly number[])[] {
-  const pairs = new Map<string, { calls: number[]; results: number[] }>();
-  entries.forEach((entry, index) => {
-    const id = entry.tool?.callId;
-    if (id === undefined || (entry.kind !== "tool_call" && entry.kind !== "tool_result")) return;
-    let pair = pairs.get(id);
-    if (pair === undefined) { pair = { calls: [], results: [] }; pairs.set(id, pair); }
-    (entry.kind === "tool_call" ? pair.calls : pair.results).push(index);
-  });
-  const partners = new Map<number, number>();
-  for (const pair of pairs.values()) {
-    for (let index = 0; index < Math.min(pair.calls.length, pair.results.length); index += 1) {
-      const call = pair.calls[index]!;
-      const result = pair.results[index]!;
-      partners.set(call, result);
-      partners.set(result, call);
-    }
-  }
-  const units: number[][] = [];
-  entries.forEach((_entry, index) => {
-    const partner = partners.get(index);
-    if (partner !== undefined && partner < index) return;
-    units.push(partner === undefined ? [index] : [index, partner]);
-  });
-  return units;
-}
-
-/**
- * Live placeholder for one registered nested call. It carries the same logical
- * entryKey (`call:<id>`) as the projection entry the host will persist later, so
- * the persisted entry replaces the placeholder without duplication.
- */
-function makeCallPlaceholder(record: CallEventRecord): ReviewTranscriptEntry {
-  const tool: ReviewToolFacts = {
-    name: record.toolName,
-    callId: record.toolCallId,
-    parentCallId: record.parentToolCallId,
-    part: "call",
-  };
-  const content = record.input ?? deepFreeze({ omitted: true });
-  return deepFreeze({
-    entryKey: record.key,
-    kind: "tool_call",
-    content,
-    tool,
-    edited: false,
-    digest: reviewDigest({
-      entryKey: record.key,
-      kind: "tool_call",
-      content,
-      tool,
-      edited: false,
-    }),
-  }) satisfies ReviewTranscriptEntry;
-}
-
-/**
- * Live placeholder for one tool result the host has not persisted yet. It uses
- * `result:<id>`, the same logical key as the projected result entry (§5).
- */
-function makeResultPlaceholder(record: ResultEventRecord): ReviewTranscriptEntry {
-  const tool: ReviewToolFacts = {
-    name: record.toolName,
-    callId: record.toolCallId,
-    part: "result",
-    ...(record.isError ? { isError: true } : {}),
-  };
-  return deepFreeze({
-    entryKey: record.key,
-    kind: "tool_result",
-    content: record.text,
-    tool,
-    edited: false,
-    digest: reviewDigest({
-      entryKey: record.key,
-      kind: "tool_result",
-      content: record.text,
-      tool,
-      edited: false,
-    }),
-  }) satisfies ReviewTranscriptEntry;
-}
-
-// ---------------------------------------------------------------------------
 // The memory
 // ---------------------------------------------------------------------------
 
 class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
   #host: ReviewerHostSession | undefined;
-  readonly #nowHook: () => number;
   readonly #limits: ReviewMemoryLimits;
 
   #viewState: ReviewView | undefined;
-  #placeholderEntries: readonly ReviewTranscriptEntry[] = Object.freeze([]);
-  #placeholderKeys: ReadonlySet<string> = new Set<string>();
   /** Failure of the most recent capture; never a permanent verdict. */
   #lastFailure: ReviewMemoryFailure | undefined;
   #disposedState = false;
@@ -506,17 +300,8 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
   #userNoticePending = false;
   #navigationNoticePending = false;
 
-  readonly #calls = new Map<string, CallEventRecord>();
-  readonly #results = new Map<string, ResultEventRecord>();
-  readonly #trackedToolEvents = new Set<string>();
-  readonly #archivedEvents = new Map<string, { readonly call: CallEventRecord; readonly result: ResultEventRecord; readonly bytes: number }>();
-  #archivedBytes = 0;
-  #pending = new Set<string>();
-  #eventSequence = 0;
-
   constructor(options: ReviewerSessionMemoryOptions) {
     this.#host = options.host;
-    this.#nowHook = typeof options.now === "function" ? options.now : () => Date.now();
     this.#limits = mergedLimits(options.limits);
   }
 
@@ -541,7 +326,6 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
       view: this.#viewState,
       historyVersion: this.#viewState?.historyVersion ?? 0,
       captureSeq: this.#viewState?.captureSeq ?? 0,
-      pendingEvents: this.#pending.size,
     });
   }
 
@@ -624,12 +408,7 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
       return this.#failed("sync-failed");
     }
 
-    // §4.1: events collected before the first snapshot fold into this baseline.
-    const reconciled = this.#reconcileEvents(facts.transcript, facts.manifest, facts.degraded, sessionId);
-    const published = this.#publish({
-      ...facts,
-      transcript: [...facts.transcript, ...reconciled.placeholders],
-    }, reconciled.placeholders);
+    const published = this.#publish(facts);
     this.#lastFailure = undefined;
     return { ok: true, view: published, revisions: this.#revisions() };
   }
@@ -668,7 +447,7 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
     if (!nonEmptyString(sessionId)) return this.#failed("sync-failed");
     if (sessionId !== current.sessionId) return this.#failed("fatal");
 
-    if (!current.degraded && !this.#pendingRebuild && this.#pending.size === 0 && (leafId ?? "") === current.leafId) {
+    if (!current.degraded && !this.#pendingRebuild && (leafId ?? "") === current.leafId) {
       this.#lastFailure = undefined;
       this.#applyObservations(0, false);
       return { ok: true, view: current, revisions: this.#revisions() };
@@ -730,33 +509,12 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
       }
     }
 
-    // §5: collected tool events are folded in on every capture, including a
-    // capture that would otherwise reuse the current view unchanged.
-    const base = candidate ?? {
-      owner: current.owner,
-      sessionId: current.sessionId,
-      leafId: current.leafId,
-      branchRootId: current.branchRootId,
-      historyVersion: current.historyVersion,
-      captureSeq: current.captureSeq + 1,
-      manifest: current.manifest,
-      transcript: this.#stripPlaceholders(current.transcript),
-      authorization: current.authorization,
-      degraded: current.degraded,
-    };
-    const reconciled = this.#reconcileEvents(base.transcript, base.manifest, base.degraded, current.sessionId);
-
-    if (candidate === undefined && this.#placeholdersEqual(reconciled.placeholders)) {
-      this.#pendingRebuild = false;
+    if (candidate === undefined) {
       this.#lastFailure = undefined;
       this.#applyObservations(0, false);
       return { ok: true, view: current, revisions: this.#revisions() };
     }
-
-    const published = this.#publish({
-      ...base,
-      transcript: [...base.transcript, ...reconciled.placeholders],
-    }, reconciled.placeholders);
+    const published = this.#publish(candidate);
     this.#lastFailure = undefined;
     this.#applyObservations(observedUsers, observedNavigation);
     return { ok: true, view: published, revisions: this.#revisions() };
@@ -814,7 +572,7 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
   ): { readonly facts: PublishFacts; readonly observedUsers: number } | {
     readonly failure: ReviewMemoryFailure;
   } {
-    const transcript = this.#stripPlaceholders(current.transcript);
+    const transcript = [...current.transcript];
     const authorization: ReviewAuthorizationEntry[] = [...current.authorization];
     let observedUsers = 0;
     try {
@@ -906,120 +664,14 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
     }
   }
 
-  /**
-   * Fold collected live events into the persisted history (§5).
-   *
-   * Collection has no verdicts: an event that cannot be attributed to the
-   * current session or to a known call is dropped instead of failing the memory.
-   * A persisted/projected entry stays authoritative and replaces a placeholder
-   * with the same logical key without duplication. In projection-less degraded
-   * mode events never enter the reviewed history.
-   */
-  #reconcileEvents(
-    baseTranscript: readonly ReviewTranscriptEntry[],
-    manifest: ReviewStepManifest | undefined,
-    degraded: boolean,
-    sessionId: string,
-  ): { readonly placeholders: readonly ReviewTranscriptEntry[] } {
-    this.#pending.clear();
-    this.#dropForeignSession(sessionId);
-    if (degraded) return { placeholders: [] };
-
-    const baseKeys = new Set<string>();
-    const baseCalls = new Map<string, string>();
-    for (const entry of baseTranscript) {
-      baseKeys.add(entry.entryKey);
-      const callId = entry.tool?.callId;
-      if (entry.kind === "tool_call" && callId !== undefined) baseCalls.set(callId, entry.tool?.name ?? "");
-    }
-    for (const [id, call] of this.#calls) {
-      if (baseKeys.has(call.key) && baseKeys.has(`result:${id}`)) {
-        this.#calls.delete(id);
-        this.#results.delete(id);
-        this.#trackedToolEvents.delete(id);
-        this.#pending.delete(id);
-      }
-    }
-    for (const [id, record] of this.#archivedEvents) {
-      if (baseKeys.has(record.call.key) && baseKeys.has(record.result.key)) this.#deleteArchivedEvent(id);
-    }
-    const manifestCalls = new Map<string, string>();
-    for (const call of manifest?.directCalls ?? []) manifestCalls.set(call.toolCallId, call.toolName);
-
-    const records: EventRecord[] = [
-      ...[...this.#archivedEvents.values()].flatMap(({ call, result }) => [call, result]),
-      ...this.#calls.values(), ...this.#results.values(),
-    ];
-    records.sort(compareEventRecords);
-    const placeholders: ReviewTranscriptEntry[] = [];
-    for (const record of records) {
-      // §5: an authoritative persisted/projected entry is never replaced by an
-      // earlier event, and it replaces an event placeholder without duplication.
-      if (baseKeys.has(record.key)) continue;
-      if (isCallRecord(record)) {
-        if (record.direct) continue;
-        record.placeholder ??= makeCallPlaceholder(record);
-        placeholders.push(record.placeholder);
-        continue;
-      }
-      // A result is attributable only when its call is known under the same name.
-      const knownName = this.#calls.get(record.toolCallId)?.toolName
-        ?? this.#archivedEvents.get(record.toolCallId)?.call.toolName
-        ?? manifestCalls.get(record.toolCallId)
-        ?? baseCalls.get(record.toolCallId);
-      if (knownName !== record.toolName) continue;
-      record.placeholder ??= makeResultPlaceholder(record);
-      placeholders.push(record.placeholder);
-    }
-    return { placeholders };
-  }
-
-  /** Drop events that belong to another session; they never become evidence. */
-  #dropForeignSession(sessionId: string): void {
-    for (const [id, record] of this.#calls) {
-      if (record.sessionId !== sessionId) this.#calls.delete(id);
-    }
-    for (const [id, record] of this.#results) {
-      if (record.sessionId !== sessionId) this.#results.delete(id);
-    }
-    for (const id of this.#trackedToolEvents) {
-      if (!this.#calls.has(id) && !this.#results.has(id)) this.#trackedToolEvents.delete(id);
-    }
-    for (const [id, record] of this.#archivedEvents) {
-      if (record.call.sessionId !== sessionId) this.#deleteArchivedEvent(id);
-    }
-  }
-
-  #placeholdersEqual(next: readonly ReviewTranscriptEntry[]): boolean {
-    if (next.length !== this.#placeholderEntries.length) return false;
-    return next.every((entry, index) => entry === this.#placeholderEntries[index]);
-  }
-
-  #stripPlaceholders(
-    transcript: readonly ReviewTranscriptEntry[],
-  ): ReviewTranscriptEntry[] {
-    if (this.#placeholderKeys.size === 0) return [...transcript];
-    return transcript.filter((entry) => !this.#placeholderKeys.has(entry.entryKey));
-  }
-
   // -------------------------------------------------------------------------
   // Publication and capacity (§1)
   // -------------------------------------------------------------------------
 
-  /**
-   * Publish one frozen view (§4.2). The resource limits truncate the oldest
-   * evidence instead of failing: a limit is a budget, never a verdict.
-   */
-  #publish(
-    facts: PublishFacts,
-    placeholderEntries: readonly ReviewTranscriptEntry[],
-  ): ReviewView {
-    let transcript = [...facts.transcript];
-    let authorization = [...facts.authorization];
-    if (authorization.length > this.#limits.maxAuthorizationEntries) {
-      authorization = authorization.slice(authorization.length - this.#limits.maxAuthorizationEntries);
-    }
-    const build = (): ReviewView => deepFreeze({
+  /** Publish the session history; each reviewer applies its own window budget. */
+  #publish(facts: PublishFacts): ReviewView {
+    const transcript = [...facts.transcript];
+    const view: ReviewView = deepFreeze({
       owner: facts.owner,
       sessionId: facts.sessionId,
       historyVersion: facts.historyVersion,
@@ -1027,44 +679,12 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
       leafId: facts.leafId,
       branchRootId: facts.branchRootId,
       ...(facts.manifest === undefined ? {} : { manifest: facts.manifest }),
-      transcript: [...transcript],
-      authorization: [...authorization],
+      transcript,
+      authorization: [...facts.authorization],
       degraded: facts.degraded,
-    }) satisfies ReviewView;
+    });
 
-    const units = transcriptUnits(transcript);
-    const entryBytes = transcript.map(entry => Buffer.byteLength(JSON.stringify(entry), "utf8"));
-    const fullTranscript = transcript;
-    transcript = [];
-    const emptyView = build();
-    let entriesLeft = fullTranscript.length;
-    let bytes = viewBytes(emptyView) + entryBytes.reduce((sum, value) => sum + value, 0) + Math.max(0, entriesLeft - 1);
-    let unitsLeft = units.length;
-    const removed = new Set<number>();
-    for (const unit of units) {
-      if (unitsLeft <= this.#limits.maxTranscriptEntries && bytes <= this.#limits.maxViewBytes) break;
-      for (const index of unit) {
-        removed.add(index);
-        bytes -= entryBytes[index]!;
-        if (entriesLeft > 1) bytes -= 1;
-        entriesLeft -= 1;
-      }
-      unitsLeft -= 1;
-    }
-    transcript = fullTranscript.filter((_entry, index) => !removed.has(index));
-    const view = build();
-
-    const retainedKeys = new Set(transcript.map((entry) => entry.entryKey));
-    for (const [id, record] of this.#archivedEvents) {
-      if (!record.call.direct && !retainedKeys.has(record.call.key) && !retainedKeys.has(record.result.key)) {
-        this.#deleteArchivedEvent(id);
-      }
-    }
-    const retainedPlaceholders = placeholderEntries.filter((entry) => retainedKeys.has(entry.entryKey));
     this.#viewState = view;
-    this.#placeholderEntries = Object.freeze([...retainedPlaceholders]);
-    this.#placeholderKeys = new Set(retainedPlaceholders.map((entry) => entry.entryKey));
-    this.#pending.clear();
     this.#pendingRebuild = false;
     return view;
   }
@@ -1108,150 +728,6 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
   }
 
   // -------------------------------------------------------------------------
-  // Tool events (§5)
-  // -------------------------------------------------------------------------
-
-  /**
-   * Collect one live tool event (§5). Collection is append-only and has no
-   * verdicts: an event that cannot be attributed is dropped, and the memory
-   * stays usable for the next call.
-   */
-  recordToolEvent(event: ReviewToolEvent): void {
-    if (this.#disposedState) return;
-    const source: Record<string, unknown> = event as unknown as Record<string, unknown>;
-    if (!isPlainObject(source)) return;
-    const kind = source.kind;
-    const sessionId = source.sessionId;
-    const toolCallId = source.toolCallId;
-    const toolName = source.toolName;
-    if (
-      (kind !== "call" && kind !== "result") ||
-      !nonEmptyString(sessionId) ||
-      !nonEmptyString(toolCallId) ||
-      !nonEmptyString(toolName)
-    ) {
-      return;
-    }
-    const view = this.#viewState;
-    // §4.1: an event from another session belongs to nothing we serve.
-    if (view !== undefined && sessionId !== view.sessionId) return;
-    if (this.#archivedEvents.has(toolCallId)) return;
-
-    const recordedAt = this.#readNow();
-    const sequence = ++this.#eventSequence;
-    if (kind === "call") {
-      const parentValue = source.parentToolCallId;
-      if (parentValue !== undefined && !nonEmptyString(parentValue)) return;
-      const parentToolCallId = parentValue === undefined ? undefined : parentValue;
-      const inputJson = canonicalIdentity(source.input);
-      if (inputJson === undefined) return;
-      const existing = this.#calls.get(toolCallId);
-      if (existing !== undefined) {
-        // Identical re-delivery is idempotent; a conflicting one is dropped.
-        if (
-          existing.toolName === toolName &&
-          existing.parentToolCallId === parentToolCallId &&
-          existing.inputJson === inputJson
-        ) {
-          this.#pending.add(toolCallId);
-        }
-        return;
-      }
-      if (!this.#makeRoomForToolEvent(toolCallId)) return;
-      const record: CallEventRecord = {
-        key: `call:${toolCallId}`,
-        sessionId,
-        direct: parentToolCallId === undefined,
-        toolCallId,
-        toolName,
-        parentToolCallId,
-        inputJson,
-        input: parentToolCallId === undefined ? undefined : frozenJsonObject(source.input),
-        sequence,
-        recordedAt,
-        placeholder: undefined,
-      };
-      this.#calls.set(toolCallId, record);
-      this.#trackedToolEvents.add(toolCallId);
-      this.#pending.add(toolCallId);
-      return;
-    }
-
-    const text = source.text;
-    const isError = source.isError;
-    if (typeof text !== "string" || typeof isError !== "boolean") return;
-    const existing = this.#results.get(toolCallId);
-    if (existing !== undefined) {
-      if (existing.toolName === toolName && existing.text === text && existing.isError === isError) {
-        this.#pending.add(toolCallId);
-      }
-      return;
-    }
-    if (!this.#makeRoomForToolEvent(toolCallId)) return;
-    const result: ResultEventRecord = {
-      key: `result:${toolCallId}`,
-      sessionId,
-      toolCallId,
-      toolName,
-      text,
-      isError,
-      sequence,
-      recordedAt,
-      placeholder: undefined,
-    };
-    this.#results.set(toolCallId, result);
-    this.#trackedToolEvents.add(toolCallId);
-    this.#pending.add(toolCallId);
-  }
-
-  #makeRoomForToolEvent(toolCallId: string): boolean {
-    if (this.#calls.has(toolCallId) || this.#results.has(toolCallId)) return true;
-    while (this.#trackedToolEvents.size >= this.#limits.maxToolEvents) {
-      let oldest: CallEventRecord | undefined;
-      for (const [id, call] of this.#calls) {
-        if (!this.#results.has(id)) continue;
-        if (oldest === undefined || call.sequence < oldest.sequence) oldest = call;
-      }
-      if (oldest === undefined) return false;
-      const result = this.#results.get(oldest.toolCallId)!;
-      if (oldest.sessionId === result.sessionId && oldest.toolName === result.toolName) {
-        this.#archiveEvent(oldest, result);
-      }
-      this.#calls.delete(oldest.toolCallId);
-      this.#results.delete(oldest.toolCallId);
-      this.#pending.delete(oldest.toolCallId);
-      this.#trackedToolEvents.delete(oldest.toolCallId);
-    }
-    return true;
-  }
-
-  #archiveEvent(call: CallEventRecord, result: ResultEventRecord): void {
-    call.placeholder ??= makeCallPlaceholder(call);
-    result.placeholder ??= makeResultPlaceholder(result);
-    const bytes = Buffer.byteLength(JSON.stringify(result.placeholder), "utf8") +
-      (call.direct ? 0 : Buffer.byteLength(JSON.stringify(call.placeholder), "utf8") + 1);
-    this.#archivedEvents.set(call.toolCallId, { call, result, bytes });
-    this.#archivedBytes += bytes;
-    while (this.#archivedEvents.size > this.#limits.maxTranscriptEntries || this.#archivedBytes > this.#limits.maxViewBytes) {
-      let oldestId: string | undefined;
-      let oldestSequence = Infinity;
-      for (const [id, archived] of this.#archivedEvents) {
-        const sequence = Math.min(archived.call.sequence, archived.result.sequence);
-        if (sequence < oldestSequence) { oldestId = id; oldestSequence = sequence; }
-      }
-      if (oldestId === undefined) break;
-      this.#deleteArchivedEvent(oldestId);
-    }
-  }
-
-  #deleteArchivedEvent(id: string): void {
-    const record = this.#archivedEvents.get(id);
-    if (record === undefined) return;
-    this.#archivedBytes -= record.bytes;
-    this.#archivedEvents.delete(id);
-  }
-
-  // -------------------------------------------------------------------------
   // Disposal (§5)
   // -------------------------------------------------------------------------
 
@@ -1260,8 +736,6 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
     this.#disposedState = true;
     this.#host = undefined;
     this.#viewState = undefined;
-    this.#placeholderEntries = Object.freeze([]);
-    this.#placeholderKeys = new Set<string>();
     this.#lastFailure = undefined;
     this.#pendingRebuild = false;
     this.#ownerRevision = 0;
@@ -1269,13 +743,6 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
     this.#authorizationRevision = 0;
     this.#userNoticePending = false;
     this.#navigationNoticePending = false;
-    this.#calls.clear();
-    this.#results.clear();
-    this.#trackedToolEvents.clear();
-    this.#archivedEvents.clear();
-    this.#archivedBytes = 0;
-    this.#pending.clear();
-    this.#eventSequence = 0;
   }
 
   // -------------------------------------------------------------------------
@@ -1286,15 +753,6 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
     const host = this.#host;
     if (host === undefined) throw new Error("disposed");
     return host;
-  }
-
-  #readNow(): number {
-    try {
-      const value = this.#nowHook();
-      return typeof value === "number" && Number.isFinite(value) ? value : 0;
-    } catch {
-      return 0;
-    }
   }
 
   /** Fail this capture only; the next capture starts from the same state. */

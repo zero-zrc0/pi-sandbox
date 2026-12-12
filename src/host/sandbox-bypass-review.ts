@@ -1,6 +1,6 @@
 import type { ExtensionToolContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { ShellTargetReview } from "#approve-chain/context/types";
-import { jsonDigest } from "../json";
+import { canonicalJson } from "#approve-chain/policy/project-rules/types";
 import { sentenceFor, type Reason } from "#approve-chain/contracts/decision-reasons";
 import type { ToolElevation } from "../approve-chain";
 import type { CallReviewOptions, ReviewAnswer } from "./call-review";
@@ -54,17 +54,22 @@ export function createSandboxBypassReviewer(dependencies: {
       dependencies.auditDeny(ctx, event, { reason, reasonCode: "APPROVAL_CHANNEL_UNAVAILABLE" });
       return { block: true, reason };
     }
+    if (session.handledToolCallIds.has(input.toolCallId)) {
+      const reason = sentenceFor("HOST_CHECK_FAILED");
+      dependencies.auditDeny(ctx, event, { reason, reasonCode: "HOST_CHECK_FAILED" });
+      return { block: true, reason };
+    }
+    session.handledToolCallIds.add(input.toolCallId);
     try {
       const answer = await dependencies.resolveApproval(session, ctx, event, {
         hostExecutionRequest: {
           reason: input.reason,
           elevation: input.elevation,
           ...(input.toolDescription === undefined ? {} : { toolDescription: input.toolDescription }),
-          ...(jsonDigest(input.originalArguments ?? input.arguments) === jsonDigest(input.arguments)
+          ...(canonicalJson(input.originalArguments ?? input.arguments) === canonicalJson(input.arguments)
             ? {}
             : { originalArguments: (input.originalArguments ?? input.arguments) as Record<string, unknown> }),
         },
-        recordCallInMemory: false,
         ...(input.selectedFileTarget === undefined ? {} : {
           selectedFileTargets: { [input.toolCallId]: input.selectedFileTarget },
         }),

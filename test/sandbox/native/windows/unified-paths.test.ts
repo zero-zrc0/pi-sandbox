@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
@@ -45,7 +44,7 @@ describe.skipIf(process.platform !== "win32" || !existsSync(executable))("Window
           { path: work, access: "write", granularity: "directory" },
           { path: readonly, access: "deny-write", granularity: "directory" },
           restriction(secretDir, "directory"), restriction(secretFile, "file"),
-        ], network: { kind: "none" }, metadataRead: "none", digest: "0".repeat(64) },
+        ], network: { kind: "none" }, metadataRead: "none" },
         operation: { kind: "shell" }, cwd: work,
         environment: { SystemRoot: process.env.SystemRoot, SystemDrive: process.env.SystemDrive, LOCALAPPDATA: process.env.LOCALAPPDATA },
         deadlineAt: Date.now() + 30_000,
@@ -86,12 +85,11 @@ describe.skipIf(process.platform !== "win32" || !existsSync(executable))("Window
       copyFileSync(oldExecutable, nativePath);
       prepareWindowsRuntimeExecutable(nativePath);
       copyFileSync(join(fileURLToPath(new URL("../../../../src/sandbox/backend/windows/mxc/", import.meta.url)), "mxc-runtime.json"), manifestPath);
-      const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
       const manifest = { schemaVersion: 1, version: "1.0.0", stable: true, platform: "win32", arch: process.arch,
         protocolVersion: 3, minPluginVersion: "1.0.0", maxPluginVersionExclusive: "2.0.0", backendId: "windows-mxc",
         files: [
-          { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true, sha256: hash(nativePath) },
-          { role: "mxcManifest", path: "mxc-runtime.json", executable: false, sha256: hash(manifestPath) },
+          { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+          { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
         ] };
       writeFileSync(join(directory, "runtime.json"), JSON.stringify(manifest));
       const runtime = { directory, storageRoot: root, source: "manual", manifest,

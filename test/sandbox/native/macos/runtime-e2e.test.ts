@@ -106,10 +106,13 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
   it("writes a $TMPDIR path into the session workspace temporary directory", async () => {
     const event = { type: "tool_call" as const, toolName: "write", toolCallId: "macos-e2e-temp-write",
       input: { path: "$TMPDIR/notes.txt", content: "sandboxed temporary" } };
-    const review = async () => undefined;
+    const review = vi.fn(async () => undefined);
 
     expect(await execution.guard(event, ctx, review)).toBeUndefined();
-    expect(event.input.path).not.toBe("$TMPDIR/notes.txt");
+    expect(event.input.path).toBe("$TMPDIR/notes.txt");
+    expect(review).toHaveBeenCalledWith(expect.objectContaining({
+      resolvedPath: join(execution.sessionWorkspace(ctx), "tmp", "notes.txt"),
+    }));
 
     const result = await definitions.get("write")!.execute(
       event.toolCallId, event.input, undefined, undefined, ctx as never,
@@ -141,8 +144,9 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
 
       const write = { type: "tool_call" as const, toolName: "write", toolCallId: `macos-control-write-${index}`,
         input: { path, content: "must not replace control data" } };
-      expect(await execution.guard(write, ctx, async () => undefined)).toMatchObject({ block: true,
-        reason: expect.stringContaining("protected-control-path") });
+      expect(await execution.guard(write, ctx, async () => undefined)).toBeUndefined();
+      await expect(definitions.get("write")!.execute(write.toolCallId, write.input, undefined, undefined, ctx as never))
+        .rejects.toThrow("Sandbox denied");
       expect(readFileSync(path, "utf8")).toBe(file.content);
     }
 
@@ -152,8 +156,7 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
     owner.reload();
     const deniedRead = { type: "tool_call" as const, toolName: "read", toolCallId: "macos-control-deny-path", input: { path: deniedPath } };
     expect(await execution.guard(deniedRead, ctx, async () => undefined)).toBeUndefined();
-    const deniedResult = await definitions.get("read")!.execute(deniedRead.toolCallId, deniedRead.input, undefined, undefined, ctx as never);
-    expect(deniedResult.isError, JSON.stringify(deniedResult)).toBe(true);
-    expect(JSON.stringify(deniedResult)).not.toContain("skill content");
+    await expect(definitions.get("read")!.execute(deniedRead.toolCallId, deniedRead.input, undefined, undefined, ctx as never))
+      .rejects.toThrow(/EPERM|Sandbox denied/);
   }, 60_000);
 });

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseRuntimeManifest } from "#sandbox/services/runtime/runtime-manifest";
 
-const hash = "b".repeat(64);
 
 function manifest(overrides: Record<string, unknown> = {}) {
   return {
@@ -19,18 +18,18 @@ function manifest(overrides: Record<string, unknown> = {}) {
       bubblewrapSourceCommit: "d".repeat(40),
     },
     files: [
-      { role: "linuxLauncher", path: "linux-sandbox", sha256: hash, executable: true },
-      { role: "egressBridge", path: "linux-egress-bridge", sha256: hash, executable: true },
-      { role: "bubblewrap", path: "bwrap", sha256: hash, executable: true },
-      { role: "bubblewrapLicense", path: "bwrap.LICENSE", sha256: hash, executable: false },
+      { role: "linuxLauncher", path: "linux-sandbox", executable: true },
+      { role: "egressBridge", path: "linux-egress-bridge", executable: true },
+      { role: "bubblewrap", path: "bwrap", executable: true },
+      { role: "bubblewrapLicense", path: "bwrap.LICENSE", executable: false },
     ],
     ...overrides,
   };
 }
 
 function windowsManualManifest(files: readonly unknown[] = [
-  { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: hash, executable: true },
-  { role: "mxcManifest", path: "mxc-runtime.json", sha256: hash, executable: false },
+  { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+  { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
 ]) {
   return manifest({
     platform: "win32",
@@ -42,6 +41,13 @@ function windowsManualManifest(files: readonly unknown[] = [
 }
 
 describe("parseRuntimeManifest", () => {
+  it("accepts old release manifests without using their obsolete file metadata", () => {
+    const legacy = windowsManualManifest([
+      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true, sha256: "old" },
+      { role: "mxcManifest", path: "mxc-runtime.json", executable: false, sha256: "old" },
+    ]);
+    expect(parseRuntimeManifest(legacy).files).toEqual(parseRuntimeManifest(windowsManualManifest()).files);
+  });
   it("accepts a user-trusted manual runtime absent from the automatic release catalog", () => {
     expect(parseRuntimeManifest(manifest())).toMatchObject({
       version: "9.1.0",
@@ -55,8 +61,8 @@ describe("parseRuntimeManifest", () => {
     const parsed = parseRuntimeManifest(windowsManualManifest());
 
     expect(parsed.files).toEqual([
-      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: hash, executable: true },
-      { role: "mxcManifest", path: "mxc-runtime.json", sha256: hash, executable: false },
+      { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+      { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
     ]);
     expect(parsed.components).toBeUndefined();
   });
@@ -71,9 +77,9 @@ describe("parseRuntimeManifest", () => {
     const invalid = [
       manifest({ files: [] }),
       manifest({ files: [
-        { role: "linuxLauncher", path: "../linux-sandbox", sha256: hash, executable: true },
-        { role: "egressBridge", path: "linux-egress-bridge", sha256: hash, executable: true },
-        { role: "bubblewrap", path: "bwrap", sha256: hash, executable: true },
+        { role: "linuxLauncher", path: "../linux-sandbox", executable: true },
+        { role: "egressBridge", path: "linux-egress-bridge", executable: true },
+        { role: "bubblewrap", path: "bwrap", executable: true },
       ] }),
       manifest({ backendId: "windows-mxc" }),
     ];
@@ -81,13 +87,13 @@ describe("parseRuntimeManifest", () => {
     for (const item of invalid) expect(() => parseRuntimeManifest(item)).toThrow();
   });
 
-  it("reports an empty file hash before a fixed-layout mismatch in a Windows manual manifest", () => {
+  it("rejects a fixed-layout mismatch in a Windows manual manifest", () => {
     const invalid = windowsManualManifest([
-      { role: "windowsExecutable", path: "../pi-sandbox-windows-mxc.exe", sha256: "", executable: true },
-      { role: "mxcManifest", path: "mxc-runtime.json", sha256: hash, executable: false },
+      { role: "windowsExecutable", path: "../pi-sandbox-windows-mxc.exe", executable: true },
+      { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
     ]);
 
     expect(() => parseRuntimeManifest(invalid))
-      .toThrow("runtime file 0 sha256 must be a non-empty string");
+      .toThrow("runtime file 0 does not match the fixed win32 layout");
   });
 });

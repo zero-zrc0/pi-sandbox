@@ -26,10 +26,9 @@ function makeRequest(operation: ExecutionOperation, workingDirectory?: string): 
   const cwd = workingDirectory ?? mkdtempSync(join(tmpdir(), "pi-sandbox-macos-direct-"));
   if (!roots.includes(cwd)) roots.push(cwd);
   return {
-    plan: { version: 3, filesystem: [], network: { kind: "none" }, metadataRead: "all", digest: "test-plan" },
+    plan: { version: 3, filesystem: [], network: { kind: "none" }, metadataRead: "all" },
     requestId: "request-1",
     toolCallId: "call-1",
-    actionDigest: "action",
     sessionId: "session",
     toolName: operation.kind === "builtin-tool" ? operation.name : operation.kind,
     mode: "default",

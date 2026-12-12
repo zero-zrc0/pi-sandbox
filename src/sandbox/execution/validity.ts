@@ -12,8 +12,8 @@ export interface ValidityRefusal {
 /**
  * Host-owned statement that an approval is still current.
  *
- * A plan crosses a process boundary and is digest-checked, so it cannot carry
- * this: validity depends on live host facts (policy, config, session, adapter
+ * A plan crosses a process boundary and cannot carry this: validity depends on
+ * live host facts (policy, config, session, adapter
  * generation) that only the host can read. The controller therefore re-checks
  * the lease after every wait it owns — dequeue, and again before the business
  * start — instead of trusting a check the caller made before queueing.

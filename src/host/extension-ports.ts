@@ -19,7 +19,7 @@ import type {
   ReviewerLearningLifecycle,
   ReviewerSessionFacts,
   ReviewerSessionMemory,
-  ReviewToolEvent,
+  ReviewView,
 } from "#approve-chain/context";
 import type {
   HumanApprover,
@@ -28,7 +28,8 @@ import type {
   RunStepChainResult,
 } from "#approve-chain/step/run-step-chain";
 import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
-import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
+import type { ProjectRulesPort } from "./model-nodes";
+import type { PolicyNodeOptions, SandboxRunCapability } from "#approve-chain/nodes/policy";
 import type { StepOutcome, StepRunnerLearningPort } from "#approve-chain/index";
 import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session-state";
 import type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
@@ -44,6 +45,7 @@ export interface PublicationSession {
   readonly sessionId: string;
   readonly context: ReviewerContextStore;
   readonly learning?: ReviewerLearningLifecycle;
+  readonly projectRules?: ProjectRulesPort;
   readonly resolveSession: LlmApproverNodeDependencies["resolveSession"];
   readonly verifyFacts: LlmApproverNodeDependencies["verifyFacts"];
 }
@@ -52,6 +54,7 @@ export interface PublicationFactoryInput {
   readonly generation: number;
   readonly previous: PermissionPublication | undefined;
   readonly ctx: ExtensionContext;
+  readonly model: ExtensionContext["model"];
   readonly session: PublicationSession;
   readonly configuration?: unknown;
 }
@@ -108,11 +111,22 @@ export interface LearningPort {
   create(input: {
     readonly sessionId: string;
     readonly now: () => number;
+    readonly ctx: ExtensionContext;
   }): {
     /** The accept-side lifecycle the model nodes consume. */
     readonly model?: ReviewerLearningLifecycle;
+    readonly projectRules?: ProjectRulesPort;
     /** The finalize/discard-side lifecycle the step runner consumes. */
     readonly stepRunner?: StepRunnerLearningPort;
+    /** Freeze registry and execution facts for this batch before policy runs. */
+    readonly policyForStep?: (input: { readonly ctx: ExtensionContext; readonly capture: StepCapture;
+      readonly publication: PermissionPublication; readonly mode: PermissionMode; readonly view: ReviewView }) => Promise<{
+        readonly policy?: PolicyNodeOptions["projectRules"];
+        readonly rulesRevision: number;
+        readonly intentRevision: number;
+        readonly dispose?: () => void;
+      }>;
+    readonly onUserInput?: () => void;
     dispose(): void;
   };
 }
@@ -141,7 +155,6 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly requestId: string;
       readonly stepKey: string;
-      readonly captureDigest: string;
       readonly generation: number;
       readonly toolCallId: string;
       readonly toolName: string;
@@ -189,7 +202,6 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly generation: number;
       readonly stepKey: string;
-      readonly captureDigest: string;
       readonly nodeId: string;
       readonly outcome: "applied" | "noop" | "fault" | "timeout" | "cancelled";
       readonly reason?: Reason;
@@ -204,7 +216,6 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly generation: number;
       readonly stepKey: string;
-      readonly captureDigest: string;
       readonly changes: readonly {
         readonly toolCallId: string;
         readonly nodeId: string;
@@ -219,7 +230,6 @@ export type AuditEvent =
       readonly sessionId: string;
       readonly generation: number;
       readonly stepKey: string;
-      readonly captureDigest: string;
       readonly changes: readonly {
         readonly toolCallId: string;
         readonly nodeId: string;
@@ -272,6 +282,7 @@ export interface PermissionExtensionOptions {
     readonly sessionId: string;
     readonly generation: number;
     readonly workspaceRoot: string;
+    readonly toolCallId?: string;
   }) => SandboxRunCapability | undefined;
 }
 

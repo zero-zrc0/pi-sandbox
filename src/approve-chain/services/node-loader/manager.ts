@@ -31,7 +31,6 @@ export interface ApprovalNodePublication {
   readonly warnings: readonly NodeLoadWarning[];
   readonly effectiveNodes: readonly EffectiveNode[];
   readonly nodeConfig: ApprovalNodeConfigView;
-  readonly configDigest: string;
   readonly models: Readonly<{ llmApprover: boolean; decisionApprover: boolean }>;
 }
 
@@ -80,7 +79,7 @@ function validatePlan(plan: unknown): ApprovalNodeLoadPlan {
   if (!isRecord(plan.nodeConfig)) {
     throw new Error("invalid approval node load plan: nodeConfig");
   }
-  for (const key of ["configDigest", "globalConfigDir", "projectConfigDir"] as const) {
+  for (const key of ["globalConfigDir", "projectConfigDir"] as const) {
     if (typeof plan[key] !== "string" || plan[key] === "") {
       throw new Error(`invalid approval node load plan: ${key}`);
     }
@@ -161,7 +160,6 @@ export function createApprovalNodeHost(
     const loadInput: LoadApprovalNodesInput = {
         effectiveNodes: plan.effectiveNodes,
         nodeConfig: plan.nodeConfig,
-        configDigest: plan.configDigest,
         globalConfigDir: plan.globalConfigDir,
         projectConfigDir: plan.projectConfigDir,
         projectTrusted: plan.projectTrusted,
@@ -180,7 +178,6 @@ export function createApprovalNodeHost(
       warnings: Object.freeze([...loaded.warnings]),
       effectiveNodes: plan.effectiveNodes,
       nodeConfig: plan.nodeConfig,
-      configDigest: plan.configDigest,
       models: Object.freeze(modelStates(plan.effectiveNodes)),
     });
     return { loaded, publication };

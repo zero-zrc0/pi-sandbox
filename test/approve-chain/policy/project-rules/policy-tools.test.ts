@@ -178,7 +178,7 @@ describe("project rule policy tools: list", () => {
       requiredScopes: [{ surface: "bash", target: "file.txt", access: "read" }],
     });
     expect(result.rules[0]).not.toHaveProperty("arguments");
-    expect(result.rules[0]).not.toHaveProperty("environmentDigest");
+    expect(result.rules[0]).not.toHaveProperty("environment");
   });
 
   it("reports a missing file as an empty available state rather than a failure", async () => {

@@ -2,7 +2,7 @@
  * Reviewer context public surface.
  *
  * One entry point for the approval nodes and the host integration layer:
- * session memory, host/evidence projection, Full/Delta context store, token
+ * session memory, host/evidence projection, context selection, token
  * budget/evidence selection and the deferred-learning lifecycle.
  */
 export * from "./types";

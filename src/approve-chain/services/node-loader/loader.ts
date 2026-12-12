@@ -46,7 +46,6 @@ export interface LoadedApprovalNode {
 export interface LoadApprovalNodesInput {
   readonly effectiveNodes: readonly EffectiveNode[];
   readonly nodeConfig: ApprovalNodeConfigView;
-  readonly configDigest: string;
   readonly globalConfigDir: string;
   readonly projectConfigDir: string;
   readonly projectTrusted: boolean;
@@ -60,7 +59,6 @@ export interface LoadApprovalNodesResult {
   readonly bindings: readonly NodeBinding[];
   readonly warnings: readonly NodeLoadWarning[];
   readonly skippedDisabledIds: readonly string[];
-  readonly configDigest: string;
 }
 
 const UNAVAILABLE_PERMISSION_QUERY: ApprovalPermissionQuery = Object.freeze({
@@ -217,6 +215,6 @@ export async function loadApprovalNodes(input: LoadApprovalNodesInput): Promise<
   })));
   return Object.freeze({
     nodes: Object.freeze(nodes), bindings, warnings: Object.freeze(warnings),
-    skippedDisabledIds: Object.freeze(skippedDisabledIds), configDigest: input.configDigest,
+    skippedDisabledIds: Object.freeze(skippedDisabledIds),
   });
 }

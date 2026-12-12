@@ -1,4 +1,4 @@
-import { freezeJson, jsonDigest, type JsonValue } from "../../json";
+import { freezeJson, type JsonValue } from "../../json";
 import { MAX_NODE_ID_LENGTH } from "../nodes/effective-nodes";
 import {
   BUILTIN_CLASSIFIER_APPROVER_NODE,
@@ -317,11 +317,10 @@ function commitAs(
     stepKey: state.stepKey,
     sessionId: state.sessionId,
     sourceEntryId: state.sourceEntryId,
-    captureDigest: state.captureDigest,
     revision,
     calls,
   };
-  const next = freezeTree({ ...facts, digest: jsonDigest(facts) });
+  const next = freezeTree(facts);
   STATES.add(next);
   return {
     ok: true,

@@ -12,7 +12,6 @@ import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/ass
 import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { PathNormalizer } from "#approve-chain/path/path-normalizer";
 import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
-import { jsonDigest } from "../../../src/json";
 
 const CWD = "/work/project";
 
@@ -33,7 +32,7 @@ async function runChain(
     sourceEntryId: "e",
     manifestRevision: 0,
     complete: true,
-    directCalls: [{ toolCallId: "c", toolName: "bash", arguments: args, argumentsDigest: jsonDigest(args) }],
+    directCalls: [{ toolCallId: "c", toolName: "bash", arguments: args}],
   });
   if (!capture.ok) throw Error(capture.reason);
   const provider = createBashProgramProvider(capture.capture.directCalls, {

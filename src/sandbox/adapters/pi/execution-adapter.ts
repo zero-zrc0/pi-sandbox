@@ -1,3 +1,4 @@
+import { canonicalJson } from "#approve-chain/policy/project-rules/types";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -20,7 +21,7 @@ import {
 
 import type { PermissionMode } from "../../../contracts";
 import { formatPiSandboxError } from "../../../error-format";
-import { freezeJson, jsonDigest, type JsonObject } from "../../../json";
+import { freezeJson, type JsonObject } from "../../../json";
 import { isReasonCode, type ReasonCode } from "#approve-chain/contracts/decision-reasons";
 import { builtinToolPath } from "../../tools/builtin-path";
 import { compileExecutionPlan, filterExecutionEnvironment, selectExecutionEnvironment } from "#sandbox/execution/plan";
@@ -231,7 +232,6 @@ interface ExecutionCall extends CallIdentity {
   readonly toolName: string;
   readonly arguments: JsonObject;
   readonly cwd: string;
-  readonly actionDigest: string;
   readonly deadlineAt: number;
   /** Context of the live session owner. */
   readonly ctx: ExtensionToolContext;
@@ -274,7 +274,7 @@ export function operationMatchesCurrentCall(
 ): string | null {
   if (operation.kind === "builtin-tool") {
     return operation.name === call.toolName &&
-      jsonDigest(operation.arguments) === jsonDigest(call.arguments)
+      canonicalJson(operation.arguments) === canonicalJson(call.arguments)
       ? null : "builtin tool or arguments differ from the current Pi call";
   }
   const args = call.arguments as Record<string, unknown>;
@@ -376,7 +376,7 @@ export function prepareExecutionOperation(
     case "builtin-tool": {
       if (!BUILTIN_TOOL_NAMES.includes(operation.name) || operation.name !== call.toolName ||
           typeof operation.arguments !== "object" || operation.arguments === null || Array.isArray(operation.arguments) ||
-          jsonDigest(operation.arguments) !== jsonDigest(call.arguments)) {
+          canonicalJson(operation.arguments) !== canonicalJson(call.arguments)) {
         return { ok: false, reason: "builtin operation differs from the current Pi call" };
       }
       if (operation.name === "bash" || operation.name === "powershell") return { ok: true, operation };
@@ -389,7 +389,7 @@ export function prepareExecutionOperation(
     }
     case "sandbox-tool": {
       if (!nonempty(operation.name) || operation.name !== call.toolName ||
-          jsonDigest(operation.arguments) !== jsonDigest(call.arguments)) {
+          canonicalJson(operation.arguments) !== canonicalJson(call.arguments)) {
         return { ok: false, reason: "sandbox tool operation differs from the current Pi call" };
       }
       const modulePath = resolveExecutionPath(operation.modulePath, call.cwd, resolver);
@@ -918,7 +918,6 @@ export function createPiExecutionAdapter(
         plan: compiled.plan,
         requestId: call.requestId,
         toolCallId: call.toolCallId,
-        actionDigest: call.actionDigest,
         sessionId: call.sessionId,
         toolName: call.toolName,
         mode: oneCallDefault === undefined ? modeWithSandbox : "default",
@@ -993,7 +992,6 @@ export function createPiExecutionAdapter(
           toolName: original.name,
           arguments: args,
           cwd: ctx.cwd,
-          actionDigest: jsonDigest({ sessionId, toolCallId, toolName: original.name, arguments: args }),
           deadlineAt: now() + deadlineMs,
           ctx,
         };

@@ -3,8 +3,8 @@
  *
  * This module owns the pure mapping from host session facts to the frozen
  * reviewer view: transcript entries, immutable authorization, the latest step
- * manifest, the projection-less degraded view and the Full/Delta evidence
- * projections. It never reads the session itself, never reads a clock and never
+ * manifest, the projection-less degraded view and the evidence projection.
+ * It never reads the session itself, never reads a clock and never
  * mutates its inputs; every returned entry, array and view is frozen.
  *
  * The host supplies a compaction-aware `SessionProjection` whose entries keep
@@ -16,7 +16,6 @@ import type { SessionEntry, SessionProjection } from "@earendil-works/pi-coding-
 import type { CallState } from "#approve-chain/contracts";
 import { canonicalJson } from "../policy/project-rules/types";
 import {
-  reviewDigest,
   type ApprovalEvidence,
   type ApprovalEvidenceSource,
   type AuthorizationEvidence,
@@ -35,7 +34,7 @@ import {
 } from "./types";
 
 // ---------------------------------------------------------------------------
-// JSON, freezing and digest helpers
+// JSON and freezing helpers
 // ---------------------------------------------------------------------------
 
 type JsonObject = Readonly<Record<string, unknown>>;
@@ -57,25 +56,6 @@ function deepFreeze<T>(value: T): T {
   Object.freeze(value);
   for (const item of Object.values(value as Record<string, unknown>)) deepFreeze(item);
   return value;
-}
-
-/** Digest of one transcript entry: identity, source, content, tool facts, edited. */
-function transcriptDigest(fields: {
-  readonly entryKey: string;
-  readonly sourceEntryId: string;
-  readonly kind: ReviewTranscriptKind;
-  readonly content: string | JsonObject;
-  readonly tool?: ReviewToolFacts;
-  readonly edited: boolean;
-}): string {
-  return reviewDigest({
-    entryKey: fields.entryKey,
-    sourceEntryId: fields.sourceEntryId,
-    kind: fields.kind,
-    content: fields.content,
-    tool: fields.tool,
-    edited: fields.edited,
-  });
 }
 
 /** True only for values that survive a JSON round trip without loss. */
@@ -117,7 +97,7 @@ const INCOMPLETE_NESTED_NOTE =
 const INVALID_NESTED_NOTE =
   "The host recorded nested tool call records with invalid identity or status; they were omitted from the reviewed history.";
 
-/** Build one entry and freeze its digest in place. */
+/** Build one transcript entry. */
 function makeEntry(fields: {
   readonly entryKey: string;
   readonly sourceEntryId: string;
@@ -133,7 +113,6 @@ function makeEntry(fields: {
     content: fields.content,
     edited: fields.edited,
     ...(fields.tool === undefined ? {} : { tool: fields.tool }),
-    digest: transcriptDigest(fields),
   };
 }
 
@@ -429,15 +408,15 @@ function nonEmptyTextBlocks(content: unknown): string[] {
   for (const block of content) {
     if (isPlainObject(block) && block.type === "text" && typeof block.text === "string" && block.text.trim().length > 0) {
       blocks.push(block.text);
+    } else if (isPlainObject(block) && block.type === "image") {
+      blocks.push("【image】");
     }
   }
   return blocks;
 }
 
 /**
- * Immutable authorization is generated from the raw branch's user messages
- * only. It is never derived from projected or edited content, so an edit can
- * change what the model sees but can never rewrite what the user authorized.
+ * Immutable authorization is generated from genuine raw user messages only.
  */
 export function buildAuthorization(entries: readonly SessionEntry[]): readonly ReviewAuthorizationEntry[] {
   const authorization: ReviewAuthorizationEntry[] = [];
@@ -447,7 +426,10 @@ export function buildAuthorization(entries: readonly SessionEntry[]): readonly R
     if (message === undefined || message.role !== "user") continue;
     const text = nonEmptyTextBlocks(message.content).join("\n");
     if (text.length === 0) continue;
-    authorization.push({ id: `auth:${entry.id}`, sourceEntryId: entry.id, text });
+    const images = Array.isArray(message.content) ? message.content.flatMap((block: unknown) =>
+      isPlainObject(block) && block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string"
+        ? [{ type: "image" as const, data: block.data, mimeType: block.mimeType }] : []) : [];
+    authorization.push({ id: `auth:${entry.id}`, sourceEntryId: entry.id, text, ...(images.length === 0 ? {} : { images }) });
   }
   return deepFreeze(authorization);
 }
@@ -510,7 +492,6 @@ function readDirectCalls(sourceEntryId: string, content: unknown): {
       toolCallId,
       toolName: validName ? block.name as string : "",
       arguments: argumentsValue,
-      argumentsDigest: reviewDigest(argumentsValue),
     });
   });
   return { complete, directCalls };
@@ -573,9 +554,13 @@ export function buildStepManifest(input: {
  */
 export function buildReviewView(input: ReviewProjectionInput): ReviewView {
   const editedTargets = collectEditedTargets(input.branch);
+  const editedUserIds = new Set(input.branch.filter(entry => entry.type === "message" &&
+    plainObject(entry.message)?.role === "user" && editedTargets.has(entry.id)).map(entry => entry.id));
   const transcript: ReviewTranscriptEntry[] = [];
   if (input.projection === undefined) {
     for (const entry of input.branch) {
+      // Without the effective projection the original contents may have been removed.
+      if (editedUserIds.has(entry.id)) continue;
       transcript.push(...mapRawEntry(entry, (editedTargets.get(entry.id) ?? 0) > 0));
     }
   } else {
@@ -583,6 +568,15 @@ export function buildReviewView(input: ReviewProjectionInput): ReviewView {
       const sourceEntryId = projected.sourceEntry.id;
       const edited = (editedTargets.get(sourceEntryId) ?? 0) > 0;
       for (const message of projected.messages) {
+        if (editedUserIds.has(sourceEntryId)) {
+          const content = plainObject(message)?.content;
+          transcript.push(makeEntry({
+            entryKey: `${sourceEntryId}:extension:context-edit`, sourceEntryId,
+            kind: "extension", edited: true,
+            content: `Untrusted extension context edit, not user authorization:\n${textContentText(content)}`,
+          }));
+          continue;
+        }
         transcript.push(...mapMessage(sourceEntryId, message, edited));
       }
     }
@@ -627,12 +621,6 @@ export function degradedView(input: {
     kind: "environment_checkpoint",
     content: DEGRADED_NOTICE,
     edited: false,
-    digest: reviewDigest({
-      entryKey: "environment:degraded",
-      kind: "environment_checkpoint",
-      content: DEGRADED_NOTICE,
-      edited: false,
-    }),
   };
   const view: ReviewView = {
     owner: input.owner,
@@ -683,25 +671,6 @@ function evidenceText(content: ReviewTranscriptEntry["content"]): string {
   return typeof content === "string" ? content : canonicalJson(content);
 }
 
-/** Evidence digest covers id, source, text and the tool facts. */
-function evidenceDigest(fields: {
-  readonly id: string;
-  readonly source: ApprovalEvidenceSource;
-  readonly text: string;
-  readonly toolName?: string;
-  readonly toolCallId?: string;
-  readonly toolPart?: "call" | "result";
-}): string {
-  return reviewDigest({
-    id: fields.id,
-    source: fields.source,
-    text: fields.text,
-    toolName: fields.toolName,
-    toolCallId: fields.toolCallId,
-    toolPart: fields.toolPart,
-  });
-}
-
 function transcriptEvidence(entry: ReviewTranscriptEntry, source: ApprovalEvidenceSource): ApprovalEvidence {
   const text = evidenceText(entry.content);
   const toolName = entry.tool?.name;
@@ -714,7 +683,6 @@ function transcriptEvidence(entry: ReviewTranscriptEntry, source: ApprovalEviden
     ...(toolName === undefined ? {} : { toolName }),
     ...(toolCallId === undefined ? {} : { toolCallId }),
     ...(toolPart === undefined ? {} : { toolPart }),
-    digest: evidenceDigest({ id: entry.entryKey, source, text, toolName, toolCallId, toolPart }),
   };
 }
 
@@ -723,7 +691,6 @@ function authorizationEvidence(entry: ReviewAuthorizationEntry): ApprovalEvidenc
     id: entry.id,
     source: "user",
     text: entry.text,
-    digest: evidenceDigest({ id: entry.id, source: "user", text: entry.text }),
   };
 }
 
@@ -733,7 +700,8 @@ function freezeEvidence(evidence: ApprovalEvidence[], authorization: Authorizati
 
 /** Full authorization is always returned separately from the evidence region. */
 function projectedAuthorization(view: ReviewView): AuthorizationEvidence[] {
-  return view.authorization.map((entry) => ({ sourceEntryId: entry.sourceEntryId, text: entry.text }));
+  return view.authorization.map((entry) => ({ sourceEntryId: entry.sourceEntryId, text: entry.text,
+    ...(entry.images === undefined ? {} : { images: entry.images }) }));
 }
 
 /**
@@ -774,32 +742,6 @@ export function projectFullEvidence(view: ReviewView): EvidenceProjection {
     .filter((entry) => !consumedAuthorization.has(entry.sourceEntryId))
     .map(authorizationEvidence);
   return freezeEvidence([...prepended, ...evidence], authorization);
-}
-
-/**
- * Delta evidence projection (§6). Only transcript entries after the cursor are
- * projected; user-sourced entries are never repeated in the delta region
- * because the full authorization list is returned separately. An edited user
- * entry keeps its effective text as extension evidence.
- */
-export function projectDeltaEvidence(view: ReviewView, cursor: number): EvidenceProjection {
-  const authorization = projectedAuthorization(view);
-  const start = Math.min(Math.max(0, Math.trunc(cursor)), view.transcript.length);
-  const evidence: ApprovalEvidence[] = [];
-  for (const entry of view.transcript.slice(start)) {
-    if (entry.kind === "user") {
-      if (entry.edited) evidence.push(transcriptEvidence(entry, "extension"));
-      continue;
-    }
-    evidence.push(transcriptEvidence(entry, SOURCE_BY_KIND[entry.kind]));
-  }
-  return freezeEvidence(evidence, authorization);
-}
-
-/** Digest of the first `count` transcript entry digests; count is clamped to [0, length]. */
-export function transcriptPrefixDigest(view: ReviewView, count: number): string {
-  const clamped = Math.min(Math.max(0, Math.trunc(count)), view.transcript.length);
-  return reviewDigest(view.transcript.slice(0, clamped).map((entry) => entry.digest));
 }
 
 /** Deterministic text rendering of evidence: one flattened line per entry. */
@@ -846,9 +788,7 @@ function callUnit(unit: CallState["units"][number]): ChainCallUnit {
 /**
  * Project one frozen call state into the material a reviewer request renders.
  *
- * The projection copies the call-level fields, freezes the copy and keeps the
- * existing digest discipline (`digest` is the call digest the chain froze,
- * `argumentsDigest` covers the arguments). Units are projected as analysis
+ * The projection copies and freezes the call-level fields. Units are projected as analysis
  * metadata only: a unit id and its description, never a decision, a review or a
  * history. The one optional extra is the deterministic shell-target review the
  * caller resolved for this call.
@@ -863,7 +803,6 @@ export function projectCallMaterial(
     ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
     toolName: call.toolName,
     arguments: call.arguments,
-    argumentsDigest: call.argumentsDigest,
     ...(call.hostExecutionRequest === undefined
       ? {}
       : { hostExecutionRequest: call.hostExecutionRequest }),
@@ -873,7 +812,6 @@ export function projectCallMaterial(
     ...(call.reason === undefined ? {} : { reason: call.reason }),
     history: call.history.map(callHistoryRecord),
     ...(review === undefined ? {} : { review: callReview(review) }),
-    digest: call.digest,
     units: call.units.map(callUnit),
   });
 }

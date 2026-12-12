@@ -1,8 +1,7 @@
 /**
  * Project rule storage.
  *
- * One project owns one JSON file under the Pi root. Loading validates the file
- * against the project identity and caches frozen results by content hash;
+ * Loading validates the file against the project identity on each read;
  * committing acquires a directory lock, re-loads under it, runs one change,
  * validates the next file completely and publishes it with a same-directory
  * rename. Locks carry owner metadata and are only released or recovered when
@@ -17,7 +16,6 @@ import { promises as fsp } from "node:fs";
 import nodePath from "node:path";
 import {
   PROJECT_RULES_SCHEMA_VERSION,
-  sha256Hex,
   type ProjectIdentity,
   type ProjectRulesFile,
   type RuleTombstone,
@@ -41,7 +39,6 @@ export type ProjectRulesLoadResult =
   | {
       readonly kind: "available";
       readonly path: string;
-      readonly contentHash: string;
       readonly file: ProjectRulesFile;
     }
   | { readonly kind: "missing"; readonly path: string; readonly revision: 0 }
@@ -105,10 +102,6 @@ export interface ProjectRulesStore {
     expectedRevision: number,
     guard?: ProjectRulesCommitGuard,
   ): Promise<ProjectRulesCommitResult>;
-  /** Test seam: drop cached parses without touching the file. */
-  clearCache(): void;
-  /** Test seam: observe how many parsed files the cache holds. */
-  cacheSize(): number;
 }
 
 export interface ProjectRulesFileStat {
@@ -149,8 +142,6 @@ export interface ProjectRulesStoreDeps {
   readonly lockRetryMs: number;
   /** A recovered lock must be this old before it can be broken. */
   readonly staleLockAgeMs: number;
-  /** Parsed-file cache capacity. */
-  readonly cacheCapacity: number;
   readonly fs: ProjectRulesFs;
 }
 
@@ -166,22 +157,9 @@ export interface FileProjectRulesStoreOptions {
 const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
 const DEFAULT_LOCK_RETRY_MS = 20;
 const DEFAULT_STALE_LOCK_AGE_MS = 15_000;
-const DEFAULT_CACHE_CAPACITY = 64;
 const LOCK_OWNER_FILE = "owner.json";
 const RECOVERY_MARKER_SUFFIX = ".recovery";
 const CACHE_BYTE_LIMIT = 1024 * 1024;
-
-/** Parsed files are shared per path+identity so every store reuses one parse. */
-const parseCache = new Map<string, { readonly contentHash: string; readonly file: ProjectRulesFile }>();
-
-function parseCacheKey(filePath: string, identityHash: string): string {
-  return `${filePath}\0${identityHash}`;
-}
-
-/** Test seam: observe the size of the process-wide parsed-file LRU. */
-export function projectRulesParseCacheSize(): number {
-  return parseCache.size;
-}
 
 export function createDefaultProjectRulesFs(): ProjectRulesFs {
   return {
@@ -243,7 +221,6 @@ export function createDefaultProjectRulesStoreDeps(): ProjectRulesStoreDeps {
     lockTimeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
     lockRetryMs: DEFAULT_LOCK_RETRY_MS,
     staleLockAgeMs: DEFAULT_STALE_LOCK_AGE_MS,
-    cacheCapacity: DEFAULT_CACHE_CAPACITY,
     fs: createDefaultProjectRulesFs(),
   };
 }
@@ -291,7 +268,7 @@ function emptyRulesFile(identity: ProjectIdentity): ProjectRulesFile {
 }
 
 /**
- * The real store: one file per project, a same-directory temporary file and
+ * The real store: one shared file, a same-directory temporary file and
  * rename for publication, and a directory lock with owner metadata.
  */
 export class FileProjectRulesStore implements ProjectRulesStore {
@@ -303,20 +280,12 @@ export class FileProjectRulesStore implements ProjectRulesStore {
     this.deps = { ...createDefaultProjectRulesStoreDeps(), ...options.deps };
   }
 
-  private cacheKey(): string {
-    return parseCacheKey(this.options.filePath, this.options.identity.identityHash);
-  }
-
   async load(): Promise<ProjectRulesLoadResult> {
-    return this.readCurrent();
-  }
-
-  clearCache(): void {
-    parseCache.delete(this.cacheKey());
-  }
-
-  cacheSize(): number {
-    return parseCache.has(this.cacheKey()) ? 1 : 0;
+    const loaded = await this.readAll();
+    if (loaded.kind !== "available") return loaded;
+    const file = loaded.files.find(item => item.identity.rootPath === this.options.identity.rootPath);
+    if (file === undefined) return { kind: "missing", path: this.options.filePath, revision: 0 };
+    return { kind: "available", path: this.options.filePath, file };
   }
 
   async commit(
@@ -333,11 +302,12 @@ export class FileProjectRulesStore implements ProjectRulesStore {
       if (guard !== undefined && !(await this.guardIsCurrent(guard))) {
         return { kind: "stale-guard", revision: 0 };
       }
-      const loaded = await this.readCurrent();
+      const loaded = await this.readAll();
       if (loaded.kind === "unavailable") {
         return { kind: "unavailable", category: loaded.category, ...(loaded.diagnostic === undefined ? {} : { diagnostic: loaded.diagnostic }) };
       }
-      const currentFile = loaded.kind === "available" ? loaded.file : emptyRulesFile(this.options.identity);
+      const files = loaded.kind === "available" ? loaded.files : [];
+      const currentFile = files.find(file => file.identity.rootPath === this.options.identity.rootPath) ?? emptyRulesFile(this.options.identity);
       const currentRevision = currentFile.revision;
       if (currentRevision !== expectedRevision) {
         return { kind: "revision-conflict", expectedRevision, revision: currentRevision };
@@ -362,7 +332,8 @@ export class FileProjectRulesStore implements ProjectRulesStore {
       const validation = validateProjectRulesFile(nextValue, this.options.identity);
       if (!validation.ok) return { kind: "rejected", revision: currentRevision, reason: "next-file-invalid" };
       const nextFile = validation.file;
-      const content = `${JSON.stringify(nextFile, null, 2)}\n`;
+      const nextFiles = [...files.filter(file => file.identity.rootPath !== this.options.identity.rootPath), nextFile];
+      const content = `${JSON.stringify({ schemaVersion: 1, projects: nextFiles }, null, 2)}\n`;
       if (Buffer.byteLength(content, "utf8") > CACHE_BYTE_LIMIT) {
         return { kind: "rejected", revision: currentRevision, reason: "next-file-too-large" };
       }
@@ -390,7 +361,6 @@ export class FileProjectRulesStore implements ProjectRulesStore {
       if (published) {
         // Directory sync is best effort; the file sync above is mandatory.
         await this.deps.fs.fsyncDirectory(this.options.directory).catch(() => undefined);
-        this.remember(this.options.filePath, sha256Hex(content), nextFile);
       }
       return {
         kind: "committed",
@@ -421,18 +391,10 @@ export class FileProjectRulesStore implements ProjectRulesStore {
     }
   }
 
-  private remember(path: string, contentHash: string, file: ProjectRulesFile): void {
-    const key = parseCacheKey(path, this.options.identity.identityHash);
-    parseCache.delete(key);
-    parseCache.set(key, { contentHash, file });
-    while (parseCache.size > this.deps.cacheCapacity) {
-      const oldest = parseCache.keys().next();
-      if (oldest.done === true) break;
-      parseCache.delete(oldest.value);
-    }
-  }
-
-  private async readCurrent(): Promise<ProjectRulesLoadResult> {
+  private async readAll(): Promise<
+    | { readonly kind: "available"; readonly files: readonly ProjectRulesFile[] }
+    | Exclude<ProjectRulesLoadResult, { readonly kind: "available" }>
+  > {
     const path = this.options.filePath;
     let stat: ProjectRulesFileStat | undefined;
     try {
@@ -455,34 +417,44 @@ export class FileProjectRulesStore implements ProjectRulesStore {
       return { kind: "unavailable", path, category: "limit-exceeded", diagnostic: "file-bytes" };
     }
 
-    const contentHash = sha256Hex(content);
-    const key = parseCacheKey(path, this.options.identity.identityHash);
-    const cached = parseCache.get(key);
-    if (cached !== undefined && cached.contentHash === contentHash) {
-      // Refresh LRU order without re-parsing.
-      parseCache.delete(key);
-      parseCache.set(key, cached);
-      return { kind: "available", path, contentHash, file: cached.file };
-    }
-
     let parsed: unknown;
     try {
       parsed = JSON.parse(content);
     } catch {
       return { kind: "unavailable", path, category: "corrupt", diagnostic: "json" };
     }
-    const validation = validateProjectRulesFile(parsed, this.options.identity);
-    if (!validation.ok) {
-      const category = UNAVAILABLE_BY_PROBLEM[validation.problem.kind] ?? "schema-invalid";
-      return {
-        kind: "unavailable",
-        path,
-        category,
-        ...(validation.problem.path === undefined ? {} : { diagnostic: `${validation.problem.kind}:${validation.problem.path}` }),
-      };
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { kind: "unavailable", path, category: "schema-invalid", diagnostic: "root" };
     }
-    this.remember(path, contentHash, validation.file);
-    return { kind: "available", path, contentHash, file: validation.file };
+    const root = parsed as Record<string, unknown>;
+    if (root.schemaVersion !== 1) return { kind: "unavailable", path, category: "unknown-schema" };
+    if (Object.keys(root).some(key => key !== "schemaVersion" && key !== "projects") || !Array.isArray(root.projects)) {
+      return { kind: "unavailable", path, category: "schema-invalid", diagnostic: "projects" };
+    }
+    const files: ProjectRulesFile[] = [];
+    const roots = new Set<string>();
+    for (const candidate of root.projects) {
+      if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) {
+        return { kind: "unavailable", path, category: "schema-invalid", diagnostic: "project" };
+      }
+      const identity = (candidate as Record<string, unknown>).identity;
+      if (identity === null || typeof identity !== "object" || Array.isArray(identity) ||
+          typeof (identity as Record<string, unknown>).rootPath !== "string") {
+        return { kind: "unavailable", path, category: "schema-invalid", diagnostic: "identity" };
+      }
+      const project = identity as ProjectIdentity;
+      if (roots.has(project.rootPath)) return { kind: "unavailable", path, category: "schema-invalid", diagnostic: "duplicate-project" };
+      const expected = project.rootPath === this.options.identity.rootPath ? this.options.identity : project;
+      const validation = validateProjectRulesFile(candidate, expected);
+      if (!validation.ok) {
+        const category = UNAVAILABLE_BY_PROBLEM[validation.problem.kind] ?? "schema-invalid";
+        return { kind: "unavailable", path, category,
+          ...(validation.problem.path === undefined ? {} : { diagnostic: `${validation.problem.kind}:${validation.problem.path}` }) };
+      }
+      roots.add(project.rootPath);
+      files.push(validation.file);
+    }
+    return { kind: "available", files };
   }
 
   private ownerPath(lockPath = this.options.lockPath): string {

@@ -97,6 +97,7 @@ export interface StepBeginInput {
   readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
   readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
   readonly selectedFilePaths?: Readonly<Record<string, string>>;
+  readonly selectedShellTargets?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly deadlineAt?: number | null;
   readonly human?: HumanApprover;
@@ -119,7 +120,6 @@ export type StepBeginResult = StepBeginOk | StepBeginFailure;
 
 export interface StepHandle {
   readonly stepKey: string;
-  readonly captureDigest: string;
   readonly generation: number;
   readonly done: Promise<readonly StepOutcome[]>;
   join(
@@ -135,7 +135,6 @@ export interface StepRunnerLearningPort {
 }
 
 export interface StepRunnerOptions {
-  readonly currentGeneration: () => number | undefined;
   readonly runChain: (input: RunStepChainInput) => Promise<RunStepChainResult>;
   readonly now?: () => number;
   readonly learning?: StepRunnerLearningPort;
@@ -176,8 +175,7 @@ function isCaptureLike(value: unknown): value is StepCapture {
   if (
     !nonEmptyString(value.stepKey) ||
     !nonEmptyString(value.sessionId) ||
-    !nonEmptyString(value.sourceEntryId) ||
-    !nonEmptyString(value.digest)
+    !nonEmptyString(value.sourceEntryId)
   ) {
     return false;
   }
@@ -266,7 +264,6 @@ function sanitizeReviewChanges(changes: readonly ChainReviewChange[]): readonly 
 
 interface StepRecord {
   readonly stepKey: string;
-  readonly captureDigest: string;
   readonly generation: number;
   readonly cwd: string;
   readonly capture: StepCapture;
@@ -306,14 +303,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     }
   }
 
-  function currentGeneration(): number | undefined {
-    try {
-      return options.currentGeneration();
-    } catch {
-      return undefined;
-    }
-  }
-
   function readNow(): number {
     const value = now();
     return typeof value === "number" && Number.isFinite(value) ? value : 0;
@@ -339,7 +328,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       invalidReason: () => {
         if (disposed) return "disposed";
         if (controller.signal.aborted || externalSignal?.aborted) return lifetime.abortReason ?? "aborted";
-        if (epoch !== stepEpoch || currentGeneration() !== generation) return "generation-stale";
+        if (epoch !== stepEpoch) return "generation-stale";
         return undefined;
       },
       onProduced: () => { pendingCalls -= 1; },
@@ -353,7 +342,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
 
     const handle: StepHandle = {
       stepKey: capture.stepKey,
-      captureDigest: capture.digest,
       generation: input.generation,
       done,
       join: (toolCallId, joinOptions) => delivery.join(toolCallId, joinOptions),
@@ -362,7 +350,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     const externalCleanups: (() => void)[] = [];
     const record: StepRecord = {
       stepKey: capture.stepKey,
-      captureDigest: capture.digest,
       generation: input.generation,
       cwd: input.cwd,
       capture,
@@ -402,7 +389,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
 
   /**
    * Settle the deferred-learning candidates for one finished step: blocked and
-   * non-allow calls are discarded immediately, a final allow is finalized after
+   * unresolved calls are discarded immediately, final verdicts are finalized after
    * the join delivery. A learning failure never changes the host decision.
    */
   function releaseLearning(
@@ -413,13 +400,13 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     const port = learning;
     if (port === undefined) return;
 
-    const allowIds = new Set<string>();
+    const finalDecisions = new Map<string, "allow" | "deny">();
     for (let index = 0; index < step.callOrder.length; index += 1) {
       const callId = step.callOrder[index];
       const outcome = outcomes[index];
       if (outcome === undefined) continue;
-      if (outcome.decision === "allow") {
-        allowIds.add(callId);
+      if (outcome.decision === "allow" || outcome.decision === "deny") {
+        finalDecisions.set(callId, outcome.decision);
         continue;
       }
       try {
@@ -428,19 +415,17 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
         // Releasing a candidate never changes the host decision.
       }
     }
-    if (allowIds.size === 0 || finalState === undefined) return;
+    if (finalDecisions.size === 0 || finalState === undefined) return;
 
     const calls = finalState.calls
-      .filter((call) => allowIds.has(call.toolCallId))
+      .filter((call) => finalDecisions.has(call.toolCallId))
       .map((call) => Object.freeze({
         toolCallId: call.toolCallId,
         toolName: call.toolName,
         ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
         arguments: call.arguments,
-        argumentsDigest: call.argumentsDigest,
-        digest: call.digest,
         units: call.units,
-        decision: "allow" as const,
+        decision: finalDecisions.get(call.toolCallId)!,
       }));
     if (calls.length === 0) return;
 
@@ -500,11 +485,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
 
   function handleChainResult(step: StepRecord, result: RunStepChainResult): void {
     if (step.ended) return;
-    // A step only publishes into the publication generation it was frozen for.
-    if (currentGeneration() !== step.generation) {
-      finishStep(step, blockAll(step, "generation-stale"), undefined);
-      return;
-    }
     if (!result.ok) {
       finishStep(step, blockAll(step, "chain-failed"), undefined);
       return;
@@ -523,14 +503,10 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
   function begin(input: StepBeginInput): StepBeginResult {
     if (disposed) return { ok: false, reason: "invalid-input" };
     if (!isValidBeginInput(input)) return { ok: false, reason: "invalid-input" };
-    if (currentGeneration() !== input.generation) {
-      return { ok: false, reason: "generation-stale" };
-    }
-
     const existing = steps.get(input.capture.stepKey);
     if (existing !== undefined) {
       if (existing.generation !== input.generation) return { ok: false, reason: "generation-stale" };
-      return existing.captureDigest === input.capture.digest && existing.cwd === input.cwd
+      return existing.capture.sessionId === input.capture.sessionId && existing.cwd === input.cwd
         ? { ok: true, handle: existing.handle }
         : { ok: false, reason: "capture-mismatch" };
     }
@@ -576,6 +552,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       bashPrograms: input.bashPrograms,
       powershellPrograms: input.powershellPrograms,
       selectedFilePaths: input.selectedFilePaths,
+      selectedShellTargets: input.selectedShellTargets,
       onAudit: (event) => {
         if (event.kind === "node") notifyAudit({ ...event, entry: sanitizeNodeAudit(event.entry) });
         else if (event.kind === "call-change") notifyAudit({ ...event, changes: sanitizeCallChanges(event.changes) });

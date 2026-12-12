@@ -11,7 +11,6 @@
  * `STATES` instance instead of each module having its own.
  */
 import { describe, expect, it } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import {
   applyNodeResult,
   captureStep,
@@ -48,13 +47,13 @@ describe("approval contract full flow", () => {
           toolCallId: "call-allow",
           toolName: "read",
           arguments: allowArguments,
-          argumentsDigest: reviewDigest(allowArguments),
+
         },
         {
           toolCallId: "call-review",
           toolName: "bash",
           arguments: reviewArguments,
-          argumentsDigest: reviewDigest(reviewArguments),
+
         },
       ],
     });
@@ -69,21 +68,19 @@ describe("approval contract full flow", () => {
       {
         toolCallId: "call-allow",
         unitId: "unit-allow",
-        actionDigest: allowCall.digest,
+
         reason: "read is structurally allowed",
       },
       {
         toolCallId: "call-review",
         unitId: "unit-review",
-        actionDigest: reviewCall.digest,
+
         reason: "bash command requires review",
       },
     ];
 
-    // A deep clone keeps the exact facts and digest but not the identity.
+    // A deep clone keeps the exact facts but not the identity.
     const forgedCapture = structuredClone(capture);
-    expect(forgedCapture.digest).toBe(capture.digest);
-    expect(forgedCapture.directCalls[0]!.digest).toBe(allowCall.digest);
     expect(CAPTURES.has(forgedCapture)).toBe(false);
     expect(prepareStep(forgedCapture, units)).toEqual({ ok: false, reason: "invalid-capture" });
 
@@ -92,16 +89,13 @@ describe("approval contract full flow", () => {
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) throw new Error(`prepare failed: ${prepared.reason}`);
     const preparedState: StepState = prepared.state;
-    expect(preparedState.captureDigest).toBe(capture.digest);
     expect(preparedState.revision).toBe(1);
-    expect(preparedState.calls[0]!.digest).toBe(allowCall.digest);
     // Every call starts undecided; the analysis reason is initial metadata only.
     expect(preparedState.calls.every((call) => call.decision === "unknown")).toBe(true);
     expect(STATES.has(preparedState)).toBe(true);
 
-    // The forged state has the same frozen facts and digest but is not ours.
+    // The forged state has the same facts but is not ours.
     const forgedState = structuredClone(preparedState) as StepState;
-    expect(forgedState.digest).toBe(preparedState.digest);
     expect(STATES.has(forgedState)).toBe(false);
     expect(readyCallResults(forgedState)).toEqual([]);
     expect(applyNodeResult(forgedState, {
@@ -138,9 +132,8 @@ describe("approval contract full flow", () => {
     expect(ruledState.revision).toBe(2);
     expect(STATES.has(ruledState)).toBe(true);
     // The original call facts travel unchanged through the split modules.
-    expect(ruledState.calls.map((call) => [call.toolCallId, call.digest])).toEqual([
-      ["call-allow", allowCall.digest],
-      ["call-review", reviewCall.digest],
+    expect(ruledState.calls.map(call => [call.toolCallId, call.arguments])).toEqual([
+      ["call-allow", allowCall.arguments], ["call-review", reviewCall.arguments],
     ]);
     expect(ruledState.calls.map((call) => call.decision)).toEqual(["allow", "ask"]);
 
@@ -278,7 +271,6 @@ describe("approval contract full flow", () => {
 
     // A perfect-looking clone of the final state is still not publishable.
     const forgedReviewedState = JSON.parse(JSON.stringify(reviewedState)) as StepState;
-    expect(forgedReviewedState.digest).toBe(reviewedState.digest);
     expect(STATES.has(forgedReviewedState)).toBe(false);
     expect(publishFinalResults(forgedReviewedState, {
       toolCallIds: ["call-allow", "call-review"],

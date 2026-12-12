@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   normalizeToolDefinition,
-  toolDefinitionDigest,
   type ToolDefinition,
 } from "#approve-chain/services/tool-analysis/tool-access/tool-definition";
 
@@ -30,10 +29,10 @@ function nested(raw: typeof flatTool): Record<string, unknown> {
   };
 }
 
-function digestOf(raw: Record<string, unknown>): string {
+function definitionOf(raw: Record<string, unknown>): ToolDefinition {
   const definition = normalizeToolDefinition(raw);
   if (definition === undefined) throw new Error("fixture definition is invalid");
-  return toolDefinitionDigest(definition);
+  return definition;
 }
 
 describe("normalizeToolDefinition", () => {
@@ -120,14 +119,13 @@ describe("normalizeToolDefinition", () => {
   });
 });
 
-describe("toolDefinitionDigest", () => {
-  it("returns a stable sha256 hex digest for equivalent definitions", () => {
-    const first = digestOf(flatTool);
-    const second = digestOf(nested(flatTool));
+describe("public definition comparison", () => {
+  it("compares equivalent definitions directly", () => {
+    const first = definitionOf(flatTool);
+    const second = definitionOf(nested(flatTool));
 
-    expect(first).toMatch(/^[0-9a-f]{64}$/);
-    expect(second).toBe(first);
-    expect(digestOf({ ...flatTool, description: "" })).not.toBe(first);
+    expect(second).toEqual(first);
+    expect(definitionOf({ ...flatTool, description: "" })).not.toEqual(first);
   });
 
   it("does not depend on object key insertion order", () => {
@@ -140,11 +138,11 @@ describe("toolDefinitionDigest", () => {
         type: "object",
       },
     };
-    expect(digestOf(reordered)).toBe(digestOf(flatTool));
+    expect(definitionOf(reordered)).toEqual(definitionOf(flatTool));
   });
 
   it("covers identity, description, parameters, annotations and namespace", () => {
-    const base = digestOf(flatTool);
+    const base = definitionOf(flatTool);
     const variants: Record<string, unknown>[] = [
       { ...flatTool, name: "write" },
       { ...flatTool, origin: "builtin:write" },
@@ -155,10 +153,10 @@ describe("toolDefinitionDigest", () => {
       { ...flatTool, namespace: "other" },
       ((() => { const { annotations: _omitted, ...rest } = flatTool; return rest; })()),
     ];
-    for (const variant of variants) expect(digestOf(variant)).not.toBe(base);
+    for (const variant of variants) expect(definitionOf(variant)).not.toEqual(base);
   });
 
-  it("treats omitted optional fields as absent from the digest payload", () => {
+  it("treats omitted optional fields as absent from the definition", () => {
     const withoutOptional = normalizeToolDefinition({
       name: "read",
       origin: "builtin:read",
@@ -176,6 +174,6 @@ describe("toolDefinitionDigest", () => {
       namespace: undefined,
     }) as ToolDefinition;
 
-    expect(toolDefinitionDigest(explicitUndefined)).toBe(toolDefinitionDigest(withoutOptional));
+    expect(explicitUndefined).toEqual(withoutOptional);
   });
 });

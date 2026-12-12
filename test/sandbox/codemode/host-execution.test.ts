@@ -26,9 +26,10 @@ describe("Codemode host execution", () => {
     const requests: CodemodeRuntimeRequest[] = [];
     let restricted = true;
     const resolveSensitivePaths = vi.fn(() => paths);
+    const resolveBackend = vi.fn(() => restricted ? "restricted" as const : "full-access" as const);
     const execute = createCodemodeHostToolExecutor({
       supervisor: { async execute(request) { requests.push(request); return success(); } },
-      resolveBackend: () => restricted ? "restricted" : "full-access", resolveSensitivePaths,
+      resolveBackend, resolveSensitivePaths,
     });
     await execute("restricted", { code: "return 1;" }, undefined, undefined, context);
     restricted = false;
@@ -36,6 +37,9 @@ describe("Codemode host execution", () => {
     expect(requests[0]?.sensitivePaths).toEqual(paths);
     expect(requests[1]?.sensitivePaths).toBeUndefined();
     expect(resolveSensitivePaths).toHaveBeenCalledTimes(1);
+    expect(resolveSensitivePaths).toHaveBeenCalledWith(context, "restricted");
+    expect(resolveBackend).toHaveBeenNthCalledWith(1, context, "restricted");
+    expect(resolveBackend).toHaveBeenNthCalledWith(2, context, "full-access");
   });
 
   it("formats console output, preserves images, and spills output over its token budget", async () => {

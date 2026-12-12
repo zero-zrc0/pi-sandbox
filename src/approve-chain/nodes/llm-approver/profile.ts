@@ -3,7 +3,7 @@ import type {
   LlmProjectRulesSnapshot,
   LlmReviewerProfile,
 } from "#approve-chain/nodes/llm-approver/types";
-import { freezeJson, jsonDigest } from "../../../json";
+import { freezeJson } from "../../../json";
 
 const MAX_PROFILE_BYTES = 256 * 1024;
 const MAX_MODEL_BYTES = 256 * 1024;
@@ -29,7 +29,6 @@ export function captureProfile(value: unknown): LlmReviewerProfile | undefined {
   const profile = captured as Record<string, unknown>;
   const profileKeys = [
     "provider", "modelId", "contextWindowTokens", "maxOutputTokens", "outputTokens",
-    "endpointRevision", "authSubjectRevision", "protocolRevision", "projectionRevision",
     "rubric", "guidance", "framingMarginTokens",
   ];
   if (Object.keys(profile).length !== profileKeys.length ||
@@ -37,8 +36,7 @@ export function captureProfile(value: unknown): LlmReviewerProfile | undefined {
     return undefined;
   }
   for (const key of [
-    "provider", "modelId", "endpointRevision", "authSubjectRevision",
-    "protocolRevision", "projectionRevision", "rubric",
+    "provider", "modelId", "rubric",
   ]) {
     if (typeof profile[key] !== "string" || profile[key].trim() === "") return undefined;
   }
@@ -58,12 +56,11 @@ export function captureProfile(value: unknown): LlmReviewerProfile | undefined {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return undefined;
     const guidance = entry as Record<string, unknown>;
     if (
-      Object.keys(guidance).length !== 4 ||
-      ["path", "content", "trusted", "digest"].some((key) => !(key in guidance)) ||
+      Object.keys(guidance).length !== 3 ||
+      ["path", "content", "trusted"].some((key) => !(key in guidance)) ||
       typeof guidance.path !== "string" || guidance.path.trim() === "" ||
       typeof guidance.content !== "string" ||
-      typeof guidance.trusted !== "boolean" ||
-      typeof guidance.digest !== "string" || guidance.digest.trim() === ""
+      typeof guidance.trusted !== "boolean"
     ) {
       return undefined;
     }
@@ -140,35 +137,4 @@ export function captureProjectRules(
   } catch {
     return undefined;
   }
-}
-
-/**
- * Stable reviewer identity. It covers the judge, endpoint, auth subject,
- * rubric, guidance content/trust and project-rule facts, never a credential or
- * the current leaf.
- */
-export function compatibilityFingerprint(
-  profile: LlmReviewerProfile,
-  projectRules?: LlmProjectRulesSnapshot,
-): string {
-  return jsonDigest({
-    provider: profile.provider,
-    modelId: profile.modelId,
-    endpointRevision: profile.endpointRevision,
-    authSubjectRevision: profile.authSubjectRevision,
-    protocolRevision: profile.protocolRevision,
-    projectionRevision: profile.projectionRevision,
-    rubric: profile.rubric,
-    contextWindowTokens: profile.contextWindowTokens,
-    maxOutputTokens: profile.maxOutputTokens,
-    outputTokens: profile.outputTokens,
-    framingMarginTokens: profile.framingMarginTokens,
-    guidance: profile.guidance.map((entry) => ({
-      path: entry.path,
-      trusted: entry.trusted,
-      digest: entry.digest,
-      content: entry.content,
-    })),
-    projectRulesDigest: projectRules === undefined ? null : jsonDigest(projectRules),
-  });
 }

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,19 +13,19 @@ function runtime(pluginRoot: string, version: string, directoryName = "win32-x64
   const directory = join(pluginRoot, "runtimes", directoryName);
   mkdirSync(directory, { recursive: true });
   const executable = Buffer.from(`mxc-${version}`);
-  const executableHash = createHash("sha256").update(executable).digest("hex");
+
   writeFileSync(join(directory, "pi-sandbox-windows-mxc.exe"), executable);
   const mxcManifest = JSON.stringify({
     schemaVersion: 1,
     backend: "windows-mxc",
     version: "1.0.0",
     sdkRevision,
-    sha256: executableHash,
+
   });
   writeFileSync(join(directory, "mxc-runtime.json"), mxcManifest);
   const manifestFiles = [
-    { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: executableHash, executable: true },
-    { role: "mxcManifest", path: "mxc-runtime.json", sha256: createHash("sha256").update(mxcManifest).digest("hex"), executable: false },
+    { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+    { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
   ];
   writeFileSync(join(directory, "runtime.json"), JSON.stringify({
     schemaVersion: 1,
@@ -59,6 +58,17 @@ afterEach(() => {
 });
 
 describe("SandboxRuntimeManager", () => {
+  it("rejects an empty installed executable before probing", async () => {
+    const pluginRoot = join(root(), "plugin");
+    mkdirSync(pluginRoot);
+    runtime(pluginRoot, "1.0.0");
+    writeFileSync(join(pluginRoot, "runtimes", "win32-x64", "pi-sandbox-windows-mxc.exe"), "");
+    const probe = vi.fn(async () => ({ available: true }));
+    const manager = new SandboxRuntimeManager({ pluginRoot, catalog: { schemaVersion: 1, runtimes: [] },
+      platform: "win32", arch: "x64", pluginVersion: "1.0.0", protocolVersion: 3, probe });
+    expect((await manager.prepare({ workspaceRoot: workspace() })).status).not.toBe("ready");
+    expect(probe).not.toHaveBeenCalled();
+  });
   it("pins one runtime version across sessions and selects a newer version after manager reload", async () => {
     const pluginRoot = join(root(), "plugin");
     mkdirSync(pluginRoot);
@@ -179,10 +189,6 @@ describe("SandboxRuntimeManager", () => {
     const pluginRoot = join(root(), "plugin");
     mkdirSync(pluginRoot);
     runtime(pluginRoot, "1.0.0");
-    // The catalog must describe the exact bytes on disk, otherwise the manual
-    // runtime is not recognized as the cataloged release.
-    const directory = join(pluginRoot, "runtimes", "win32-x64");
-    const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
     const catalog = parseRuntimeCatalog({ schemaVersion: 1, runtimes: [{
       version: "1.0.0",
       stable: true,
@@ -195,11 +201,11 @@ describe("SandboxRuntimeManager", () => {
       url: "https://github.com/sirzero/pi-sandbox/releases/download/v1.0.0/windows-x64.tar.gz",
       archiveFormat: "tar.gz",
       archiveSizeBytes: 100,
-      archiveSha256: "a".repeat(64),
+
       files: [
-        { role: "runtimeManifest", path: "runtime.json", sha256: sha256(join(directory, "runtime.json")), executable: false },
-        { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: sha256(join(directory, "pi-sandbox-windows-mxc.exe")), executable: true },
-        { role: "mxcManifest", path: "mxc-runtime.json", sha256: sha256(join(directory, "mxc-runtime.json")), executable: false },
+        { role: "runtimeManifest", path: "runtime.json", executable: false },
+        { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+        { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
       ],
     }] });
     const manager = new SandboxRuntimeManager({

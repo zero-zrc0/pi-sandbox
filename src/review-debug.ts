@@ -77,7 +77,6 @@ function callRecords(event: Extract<AuditEvent, { kind: "call-change" }>): Recor
     sessionId: event.sessionId,
     generation: event.generation,
     stepKey: event.stepKey,
-    captureDigest: event.captureDigest,
     toolCallId: change.toolCallId,
     nodeId: change.nodeId,
     revision: change.revision,
@@ -93,7 +92,6 @@ function reviewRecords(event: Extract<AuditEvent, { kind: "review-change" }>): R
     sessionId: event.sessionId,
     generation: event.generation,
     stepKey: event.stepKey,
-    captureDigest: event.captureDigest,
     toolCallId: change.toolCallId,
     nodeId: change.nodeId,
     revision: change.revision,
@@ -138,7 +136,7 @@ function auditRecords(event: AuditEvent, trail: CallTrail | undefined): Record<s
   switch (event.kind) {
     case "chain-node":
       return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId,
-        generation: event.generation, stepKey: event.stepKey, captureDigest: event.captureDigest, nodeId: event.nodeId, outcome: event.outcome,
+        generation: event.generation, stepKey: event.stepKey, nodeId: event.nodeId, outcome: event.outcome,
         ...reasonFields(event.reason) }];
     case "step":
       return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId,

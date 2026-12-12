@@ -1,6 +1,6 @@
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { dirname, isAbsolute, parse } from "node:path";
 
 import { resolveHostPathIdentity, normalizeHostPath } from "#sandbox/filesystem/path";
@@ -41,7 +41,7 @@ export type MacOSSeatbeltProbe =
       readonly reason: string;
     };
 
-const seatbeltProfileCache = new Map<string, string>();
+const seatbeltProfileCache: { input: SeatbeltProfileInput; profile: string }[] = [];
 
 export type SeatbeltProfileResult =
   | { readonly ok: true; readonly profile: string }
@@ -192,12 +192,14 @@ export async function probeMacOSSeatbelt(signal?: AbortSignal): Promise<MacOSSea
   };
 }
 
-export function buildSeatbeltProfile(input: {
+interface SeatbeltProfileInput {
   readonly installation: SeatbeltInstallation;
   readonly executionHome?: string;
   readonly plan?: ExecutionPlan;
   readonly cwd?: string;
-}): SeatbeltProfileResult {
+}
+
+export function buildSeatbeltProfile(input: SeatbeltProfileInput): SeatbeltProfileResult {
   if (input.plan) {
     for (const grant of input.plan.filesystem) {
       if (grant.access !== "deny-write" && grant.access !== "deny-access") continue;
@@ -208,16 +210,9 @@ export function buildSeatbeltProfile(input: {
       }
     }
   }
-  const cacheKey = input.plan === undefined ? undefined : createHash("sha256").update(JSON.stringify({
-    plan: input.plan,
-    cwd: input.cwd,
-    executionHome: input.executionHome,
-    installation: { installRoot: input.installation.installRoot, executable: input.installation.executable,
-      args: input.installation.args ?? [] },
-  })).digest("hex");
-  if (cacheKey) {
-    const cached = seatbeltProfileCache.get(cacheKey);
-    if (cached !== undefined) return { ok: true, profile: cached };
+  if (input.plan !== undefined) {
+    const cached = seatbeltProfileCache.find(entry => isDeepStrictEqual(entry.input, input));
+    if (cached !== undefined) return { ok: true, profile: cached.profile };
   }
   if (input.plan && (!input.cwd || !isAbsolute(input.cwd))) {
     return unsupported("execution cwd must be absolute");
@@ -388,9 +383,9 @@ export function buildSeatbeltProfile(input: {
   if (Buffer.byteLength(profile, "utf8") > MAX_PROFILE_BYTES) {
     return unsupported("compiled Seatbelt profile exceeds the argument size limit");
   }
-  if (cacheKey) {
-    seatbeltProfileCache.set(cacheKey, profile);
-    if (seatbeltProfileCache.size > 64) seatbeltProfileCache.delete(seatbeltProfileCache.keys().next().value!);
+  if (input.plan !== undefined) {
+    seatbeltProfileCache.push({ input: structuredClone(input), profile });
+    if (seatbeltProfileCache.length > 64) seatbeltProfileCache.shift();
   }
   return { ok: true, profile };
 }

@@ -16,8 +16,6 @@ export type ApprovalAuditEvent =
       readonly at: number;
       readonly generation: number;
       readonly stepKey: string;
-      /** Digest of the captured step manifest this evaluate started against. */
-      readonly captureDigest: string;
       readonly nodeId: string;
       readonly position: ChainAuditEntry["position"];
       readonly priority: number | null;

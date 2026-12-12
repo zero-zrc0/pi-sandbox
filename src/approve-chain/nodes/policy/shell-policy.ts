@@ -5,7 +5,6 @@ import type { ShellPolicy } from "#config/shell-policy-schema";
 import { evaluateShellPolicySubject, type ShellPolicyPathVariables, type ShellPolicySubject } from "#approve-chain/policy/shell-policy/evaluate";
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import type { Knowledge, ProgramInvocation, ShellOperationFact } from "#approve-chain/policy/shell-policy/facts";
-import { jsonDigest } from "../../../json";
 import { analyzeExternalProgram } from "#approve-chain/policy/shell-policy/program-adapters";
 import {
   redirectFactsOf,
@@ -144,12 +143,12 @@ export function analyzeBashProgramCalls(input: {
   const calls = input.view?.programCalls ?? [];
   const operations: ShellOperationFact[] = [];
   const invocations: ProgramInvocation[] = [];
-  for (const raw of calls) {
+  for (const [callIndex, raw] of calls.entries()) {
     if (!isBashProgramCall(raw)) continue;
     const unit = input.call.units[raw.unitIndex];
     if (unit === undefined) continue;
     const extent = { start: 0, end: raw.text.length };
-    const operationId = `${input.call.toolCallId}:op:${jsonDigest({ digest: input.call.digest, index: raw.unitIndex }).slice(0, 16)}`;
+    const operationId = `${input.call.toolCallId}:op:program:${raw.unitIndex}:${callIndex}`;
     const program = raw.programName === null || raw.dynamic
       ? unknown<string>("dynamic-command-name")
       : { status: "known" as const, value: raw.programName };
@@ -209,11 +208,7 @@ export function analyzeBashProgramCalls(input: {
       if (unit === undefined) continue;
       for (const [redirectIndex, redirect] of redirectFactsOf(rawCommand as BashCommand).entries()) {
         if (!redirect.writesFile) continue;
-        const operationId = `${input.call.toolCallId}:op:${jsonDigest({
-          digest: input.call.digest,
-          unitIndex,
-          redirectIndex,
-        }).slice(0, 16)}`;
+        const operationId = `${input.call.toolCallId}:op:redirect:${unitIndex}:${redirectIndex}`;
         const target = !redirect.dynamicTarget && typeof redirect.targetValue === "string"
           ? normalizer.normalPath(redirect.targetValue, cwd).display
           : "";

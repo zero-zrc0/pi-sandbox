@@ -23,7 +23,7 @@ function nativeRequest(input: { readonly cwd: string; readonly node: string; rea
   ];
   return {
     runtimeProfile: "codemode",
-    plan: { version: 3, filesystem, network: { kind: "none" }, metadataRead: "none", digest: "0".repeat(64) },
+    plan: { version: 3, filesystem, network: { kind: "none" }, metadataRead: "none" },
     operation: { kind: "codemode" },
     cwd: input.cwd,
     environment,

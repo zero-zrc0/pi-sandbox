@@ -6,10 +6,8 @@
  * incomplete capture, and an inherited call whose expected identity differs is
  * unbound. Shell capabilities are re-validated here because a binding may not
  * assert its own execution proof: the capability must be a strict frozen
- * object whose action digest, tool name and registration revision all match
- * the current call.
+ * object whose tool name and registration revision match the current call.
  */
-import { canonicalJson, sha256Hex } from "#approve-chain/policy/project-rules/types";
 import {
   cloneFrozenJson,
   normalizeToolDefinition,
@@ -29,7 +27,6 @@ export interface ShellAssessmentIdentity {
 export interface AssessmentInvocationCapture {
   readonly tool: ToolDefinition;
   readonly arguments: Readonly<Record<string, unknown>>;
-  readonly argumentsDigest: string;
   readonly cwd: string;
 }
 
@@ -45,17 +42,16 @@ export type AssessmentInvocationCaptureResult =
   | { readonly status: "incomplete"; readonly reason: string }
   | { readonly status: "unbound"; readonly reason: string };
 
-/** A shell capability that survived the action-bound re-validation. */
+/** A shell capability that survived validation. */
 export interface ValidatedShellSandboxCapability {
   readonly available: boolean;
   readonly enforcesAllLimits: boolean;
   readonly boundary: string;
-  readonly actionDigest: string;
   readonly executionBinding: ShellAssessmentIdentity & { readonly status?: "bound" };
   readonly reason?: string;
 }
 
-const CAPABILITY_KEYS = ["available", "enforcesAllLimits", "boundary", "actionDigest", "executionBinding", "reason"] as const;
+const CAPABILITY_KEYS = ["available", "enforcesAllLimits", "boundary", "executionBinding", "reason"] as const;
 const BINDING_KEYS = ["status", "owner", "toolName", "bindingId", "revision"] as const;
 const EXPECTED_TOOL_KEYS = ["identity", "name", "origin", "revision"] as const;
 
@@ -165,7 +161,6 @@ function captureInvocation(
     capture: Object.freeze({
       tool,
       arguments: argumentsValue,
-      argumentsDigest: sha256Hex(canonicalJson(argumentsValue)),
       cwd: captureCwd,
     }),
   });
@@ -173,17 +168,16 @@ function captureInvocation(
 
 /**
  * Re-validate the host's shell capability against the current call. Anything
- * unreadable, unfreezable, extra or bound to a different action/tool/revision
+ * unreadable, unfreezable, extra or bound to a different tool/revision
  * is treated as "no capability".
  */
 export function validateShellSandboxCapability(
   sandbox: unknown,
-  actionDigest: string,
   toolName: string,
   registrationRevision: string,
 ): ValidatedShellSandboxCapability | undefined {
   try {
-    return validateCapability(sandbox, actionDigest, toolName, registrationRevision);
+    return validateCapability(sandbox, toolName, registrationRevision);
   } catch {
     // A capability that cannot even be read is not a capability.
     return undefined;
@@ -192,7 +186,6 @@ export function validateShellSandboxCapability(
 
 function validateCapability(
   sandbox: unknown,
-  actionDigest: string,
   toolName: string,
   registrationRevision: string,
 ): ValidatedShellSandboxCapability | undefined {
@@ -201,13 +194,10 @@ function validateCapability(
   const available = sandbox.available;
   const enforcesAllLimits = sandbox.enforcesAllLimits;
   const boundary = sandbox.boundary;
-  const digest = sandbox.actionDigest;
   const reason = sandbox.reason;
   if (typeof available !== "boolean" || typeof enforcesAllLimits !== "boolean") return undefined;
   if (typeof boundary !== "string") return undefined;
-  if (!nonEmptyString(digest)) return undefined;
   if (reason !== undefined && typeof reason !== "string") return undefined;
-  if (digest !== actionDigest) return undefined;
 
   const binding = sandbox.executionBinding;
   if (!isPlainRecord(binding) || !hasOnlyKeys(binding, BINDING_KEYS)) return undefined;
@@ -236,7 +226,6 @@ function validateCapability(
     available,
     enforcesAllLimits,
     boundary,
-    actionDigest: digest,
     executionBinding,
     ...(reason === undefined ? {} : { reason }),
   });

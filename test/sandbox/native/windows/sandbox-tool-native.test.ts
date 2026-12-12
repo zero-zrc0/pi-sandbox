@@ -115,13 +115,11 @@ function toolPlan(options: {
       source: "protection" as const })),
   ];
   const environment = toolEnvironment();
-  const plan = { version: 3 as const, filesystem, network: { kind: "none" as const }, metadataRead: "none" as const,
-    digest: "0".repeat(64) };
+  const plan = { version: 3 as const, filesystem, network: { kind: "none" as const }, metadataRead: "none" as const };
   return {
     plan,
     requestId: "native-sandbox-tool",
     toolCallId: TOOL_NAME,
-    actionDigest: "0".repeat(64),
     sessionId: "native-sandbox-tool-session",
     toolName: TOOL_NAME,
     mode: "default",

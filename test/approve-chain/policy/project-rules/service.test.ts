@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   PROJECT_RULES_SCHEMA_VERSION,
-  canonicalJson,
-  sha256Hex,
   type ActionScope,
   type ExactAction,
   type ExactActionMatch,
@@ -13,7 +11,7 @@ import {
   type RuleToolIdentity,
   type StoredProjectRule,
 } from "#approve-chain/policy/project-rules/types";
-import { buildExactMatch, exactMatchDigest } from "#approve-chain/policy/project-rules/match";
+import { buildExactMatch } from "#approve-chain/policy/project-rules/match";
 import { SENSITIVE_REASON_PLACEHOLDER } from "#approve-chain/policy/project-rules/sensitive";
 import {
   ProjectRulesService,
@@ -38,14 +36,14 @@ const identity: ProjectIdentity = {
   rootPath: "/work/project",
   displayName: "project",
   slug: "project",
-  identityHash: "0123456789abcdef",
+
 };
 
 const otherIdentity: ProjectIdentity = {
   rootPath: "/work/other",
   displayName: "other",
   slug: "other",
-  identityHash: "fedcba9876543210",
+
 };
 
 const tool: RuleToolIdentity = { name: "bash", origin: "builtin", definitionRevision: "7" };
@@ -66,11 +64,11 @@ function action(overrides: Partial<ExactAction> = {}): ExactAction {
   const base: ExactAction = {
     requestId: "req-1",
     tool,
-    definitionDigest: "def-1",
+    definition: { revision: "def-1" },
     arguments: args,
-    argumentsDigest: sha256Hex(canonicalJson(args)),
+
     cwd: "/work/project",
-    environmentDigest: "env-1",
+    execution: { platform: "linux", sandbox: { enabled: true, backend: "env-1", configuration: {} } },
     scopes: [scope("s1", "bash", "cat file.txt", "other")],
   };
   return { ...base, ...overrides };
@@ -117,7 +115,7 @@ function projectFile(
 }
 
 function tombstone(ruleId: string, revision: number, revokedAt = "2026-01-02T00:00:00.000Z"): RuleTombstone {
-  return { ruleId, effect: "allow", matchDigest: `digest-${ruleId}`, revokedAt, revision };
+  return { ruleId, effect: "allow", revokedAt, revision };
 }
 
 function fakeRuleId(index: number): string {
@@ -184,7 +182,7 @@ class FakeStore implements ProjectRulesStore {
       return { kind: "unavailable", path: STORE_PATH, category: this.unavailable.category, diagnostic: this.unavailable.diagnostic };
     }
     if (this.file === undefined) return { kind: "missing", path: STORE_PATH, revision: 0 };
-    return { kind: "available", path: STORE_PATH, contentHash: `hash-${this.file.revision}`, file: this.file };
+    return { kind: "available", path: STORE_PATH, file: this.file };
   }
 
   async commit(change: ProjectRulesChange, expectedRevision: number, guard?: ProjectRulesCommitGuard): Promise<ProjectRulesCommitResult> {
@@ -224,11 +222,6 @@ class FakeStore implements ProjectRulesStore {
     };
   }
 
-  clearCache(): void {}
-
-  cacheSize(): number {
-    return this.file === undefined ? 0 : 1;
-  }
 }
 
 async function inspectGuard(guard: ProjectRulesCommitGuard): Promise<boolean> {
@@ -398,6 +391,17 @@ describe("ProjectRulesService.list", () => {
 // ---------------------------------------------------------------------------
 
 describe("ProjectRulesService.evaluate", () => {
+  it("keeps a batch's rules and intent state when the file changes", async () => {
+    const { service, store, barrier } = createService({ file: projectFile(1, [rule(RULE_ID)]) });
+    const captured = await service.capture();
+    store.file = projectFile(2, [rule(SECOND_RULE_ID, "deny")]);
+    barrier.revision = 1;
+    expect(captured.evaluate(action())).toMatchObject({ kind: "allow", revision: 1, intentRevision: 0 });
+    expect(await service.evaluate(action())).toMatchObject({ kind: "deny", revision: 2, intentRevision: 1 });
+    barrier.reconciliation = true;
+    expect(captured.evaluate(action()).kind).toBe("allow");
+    expect((await service.evaluate(action())).kind).toBe("needs-reconciliation");
+  });
   it("defers when the rules file is unavailable", async () => {
     const { service, audits } = createService({ unavailable: { category: "io" } });
 
@@ -516,9 +520,18 @@ describe("ProjectRulesService.evaluate", () => {
     expect(result).toEqual({ kind: "deny", revision: 9, intentRevision: 0, ruleIds: [SECOND_RULE_ID], needsReviewRuleIds: [] });
   });
 
+  it("keeps an exact denial when its target changes or cannot be resolved", async () => {
+    const original = action({ resolvedFileTarget: "/real/first", scopes: [scope("s", "path", "/link/file", "read")] });
+    const denied = rule(RULE_ID, "deny", { match: matchFor(original) });
+    const { service } = createService({ file: projectFile(1, [denied]) });
+    expect((await service.evaluate(action({ resolvedFileTarget: "/real/second" }))).kind).toBe("deny");
+    expect((await service.evaluate(action())).kind).toBe("deny");
+    expect((await service.evaluate(action({ arguments: { command: "cat other.txt" } }))).kind).toBe("none");
+  });
+
   it("reports definition and environment changes for needs review without applying them", async () => {
-    const definitionChanged = rule(RULE_ID, "allow", { match: matchFor(action({ definitionDigest: "def-old" })) });
-    const environmentChanged = rule(SECOND_RULE_ID, "deny", { match: matchFor(action({ environmentDigest: "env-old" })) });
+    const definitionChanged = rule(RULE_ID, "allow", { match: matchFor(action({ definition: { revision: "def-old" } })) });
+    const environmentChanged = rule(SECOND_RULE_ID, "deny", { match: matchFor(action({ execution: { platform: "linux", sandbox: { enabled: true, backend: "env-old", configuration: {} } } })) });
     const { service } = createService({ file: projectFile(2, [definitionChanged, environmentChanged]) });
 
     const result = await service.evaluate(action());
@@ -573,7 +586,7 @@ describe("ProjectRulesService.revoke", () => {
     expect(file.tombstones).toEqual([{
       ruleId: RULE_ID,
       effect: "allow",
-      matchDigest: exactMatchDigest(target.match),
+
       revokedAt: NOW_ISO,
       revision: 4,
     }]);
@@ -930,16 +943,15 @@ describe("ProjectRulesService.snapshot", () => {
     ]);
     expect(Object.keys(snapshot!.rules[0]!.match).sort()).toEqual([
       "arguments",
-      "argumentsDigest",
       "contractVersion",
       "cwd",
-      "definitionDigest",
-      "environmentDigest",
+      "definition",
+      "execution",
       "requiredScopes",
       "tool",
       "type",
     ]);
-    expect(snapshot!.rules[0]!.match.environmentDigest).toBe("env-1");
+    expect(snapshot!.rules[0]!.match.execution).toEqual({ platform: "linux", sandbox: { enabled: true, backend: "env-1", configuration: {} } });
     expect(snapshot!.rules[0]!.match).not.toHaveProperty("environment");
     expect(JSON.stringify(snapshot)).not.toContain("environmentValues");
   });

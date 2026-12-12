@@ -13,7 +13,6 @@ import {
   type SandboxDefaultRunOptions,
 } from "#approve-chain/nodes/policy/evaluation/handlers/sandbox-default-run";
 import {
-  chainCallDigest,
   createSandboxReceipt,
   receiptAllows,
   type ReceiptCheckInput,
@@ -46,7 +45,6 @@ const RECEIPT_FIELDS: SandboxReceiptFields = {
   sessionId: SESSION,
   backend: LINUX_BACKEND,
   planRevision: PLAN_REVISION,
-  callDigest: "call-digest",
   issuedAtMs: NOW - 1_000,
   expiresAtMs: NOW + 60_000,
   workspaceRoot: WORKSPACE,
@@ -95,7 +93,6 @@ function makeReceipt(
     sessionId: SESSION,
     backend: LINUX_BACKEND,
     planRevision: PLAN_REVISION,
-    callDigest: chainCallDigest(call),
     issuedAtMs: NOW - 1_000,
     expiresAtMs: NOW + 60_000,
     workspaceRoot: WORKSPACE,
@@ -129,7 +126,6 @@ function checkInput(
   overrides: Partial<ReceiptCheckInput> = {},
 ): ReceiptCheckInput {
   return {
-    callDigest: chainCallDigest(context.call),
     nowMs: NOW,
     sessionId: SESSION,
     workspaceRoot: WORKSPACE,
@@ -145,27 +141,12 @@ const DANGER: DangerHit = {
 };
 
 describe("sandbox receipt shape", () => {
-  it("seals a valid receipt with a stable self-digest", () => {
-    const receipt = createSandboxReceipt(RECEIPT_FIELDS);
-    expect(receipt.digest).toMatch(/^[0-9a-f]{64}$/u);
-    expect(receipt.digest).not.toBe(receipt.callDigest);
-    expect(Object.isFrozen(receipt)).toBe(true);
+  it("freezes the capability data", () => {
+    expect(Object.isFrozen(createSandboxReceipt(RECEIPT_FIELDS))).toBe(true);
   });
 
-  it("produces the same digest regardless of declaration order", () => {
-    const first = createSandboxReceipt({ ...RECEIPT_FIELDS });
-    const second = createSandboxReceipt({
-      networkPolicy: RECEIPT_FIELDS.networkPolicy,
-      workspaceRoot: RECEIPT_FIELDS.workspaceRoot,
-      expiresAtMs: RECEIPT_FIELDS.expiresAtMs,
-      issuedAtMs: RECEIPT_FIELDS.issuedAtMs,
-      callDigest: RECEIPT_FIELDS.callDigest,
-      planRevision: RECEIPT_FIELDS.planRevision,
-      backend: RECEIPT_FIELDS.backend,
-      sessionId: RECEIPT_FIELDS.sessionId,
-    });
-    expect(first.digest).toBe(second.digest);
-  });
+
+
 
   it("drops properties outside the sealed fields", () => {
     const widened: SandboxReceiptFields & { readonly note: string } = {
@@ -178,7 +159,12 @@ describe("sandbox receipt shape", () => {
 });
 
 describe("receiptAllows", () => {
-  it("accepts a receipt bound to this call, clock, session and workspace", () => {
+  it("rejects malformed capability data", () => {
+    const context = makeContext();
+    const malformed = { ...makeReceipt(context.call), networkPolicy: "unknown" } as unknown as SandboxReceipt;
+    expect(receiptAllows(malformed, checkInput(context))).toEqual({ ok: false, reason: "tampered" });
+  });
+  it("accepts a receipt for the current clock, session and workspace", () => {
     const context = makeContext();
     expect(receiptAllows(makeReceipt(context.call), checkInput(context))).toEqual({ ok: true });
   });
@@ -190,23 +176,9 @@ describe("receiptAllows", () => {
     });
   });
 
-  it("reports a tampered self-digest", () => {
-    const context = makeContext();
-    const receipt = { ...makeReceipt(context.call), digest: "0".repeat(64) };
-    expect(receiptAllows(receipt, checkInput(context))).toEqual({
-      ok: false,
-      reason: "tampered",
-    });
-  });
 
-  it("reports any mutated field as tampered", () => {
-    const context = makeContext();
-    const receipt = { ...makeReceipt(context.call), backend: WINDOWS_BACKEND };
-    expect(receiptAllows(receipt, checkInput(context))).toEqual({
-      ok: false,
-      reason: "tampered",
-    });
-  });
+
+
 
   it("accepts the half-open window boundaries", () => {
     const context = makeContext();
@@ -239,12 +211,7 @@ describe("receiptAllows", () => {
       .toEqual({ ok: false, reason: "expired" });
   });
 
-  it("reports a receipt bound to another frozen call", () => {
-    const context = makeContext();
-    expect(
-      receiptAllows(makeReceipt(context.call), checkInput(context, { callDigest: "other-call" })),
-    ).toEqual({ ok: false, reason: "digest-mismatch" });
-  });
+
 
   it("reports a receipt from another session", () => {
     const context = makeContext();
@@ -346,19 +313,7 @@ describe("receiptAllows", () => {
     ).toEqual({ ok: true });
   });
 
-  it("reports integrity before freshness and freshness before binding", () => {
-    const context = makeContext();
-    const expired = makeReceipt(context.call, { issuedAtMs: NOW - 60_000, expiresAtMs: NOW - 1 });
-    const tampered = { ...expired, backend: WINDOWS_BACKEND };
-    expect(receiptAllows(tampered, checkInput(context))).toEqual({
-      ok: false,
-      reason: "tampered",
-    });
-    expect(receiptAllows(expired, checkInput(context, { callDigest: "other" }))).toEqual({
-      ok: false,
-      reason: "expired",
-    });
-  });
+
 });
 
 describe("sandbox-default-run metadata", () => {
@@ -373,6 +328,11 @@ describe("sandbox-default-run metadata", () => {
 });
 
 describe("sandbox-default-run allows", () => {
+  it("uses sandbox capabilities for each eligible call without binding the receipt to one call", async () => {
+    const context = makeContext({ unit: { access: [{ kind: "write" }] } });
+    const other = makeCall([makeUnit({ unitId: "other-unit" })]);
+    expect(await opinion(context, { receipt: makeReceipt(other) })).toEqual({ action: "allow" });
+  });
   it("resolves an unknown verdict with a valid receipt in default", async () => {
     const context = makeContext({ unit: { access: [{ kind: "write" }] } });
     expect(await opinion(context)).toEqual({ action: "allow" });
@@ -498,17 +458,9 @@ describe("sandbox-default-run stays silent", () => {
     expect(await opinion(context, { nowMs: () => NOW + 60_000 })).toEqual({ action: "pass" });
   });
 
-  it("passes on a tampered self-digest", async () => {
-    const context = makeContext();
-    const receipt = { ...makeReceipt(context.call), digest: "0".repeat(64) };
-    expect(await opinion(context, { receipt })).toEqual({ action: "pass" });
-  });
 
-  it("passes on a mutated receipt field", async () => {
-    const context = makeContext();
-    const receipt = { ...makeReceipt(context.call), planRevision: "plan-rev-8" };
-    expect(await opinion(context, { receipt })).toEqual({ action: "pass" });
-  });
+
+
 
   it("passes when the receipt belongs to another session", async () => {
     expect(await opinion(makeContext(), { sessionId: "other-session" })).toEqual({
@@ -548,13 +500,7 @@ describe("sandbox-default-run stays silent", () => {
     ).toEqual({ action: "pass" });
   });
 
-  it("passes when the receipt binds another frozen call", async () => {
-    const context = makeContext();
-    const otherCall = makeCall([makeUnit({ unitId: "unit-2" })]);
-    expect(await opinion(context, { receipt: makeReceipt(otherCall) })).toEqual({
-      action: "pass",
-    });
-  });
+
 
   it("passes on danger hits", async () => {
     const context = makeContext({ unit: { dangers: [DANGER] } });

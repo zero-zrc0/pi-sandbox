@@ -12,7 +12,6 @@ export interface RuntimeManifest extends RuntimeCandidate {
   };
 }
 
-const HASH = /^[0-9a-f]{64}$/u;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 function object(value: unknown, label: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
@@ -60,14 +59,15 @@ export function parseRuntimeManifest(value: unknown): RuntimeManifest {
   if (!Array.isArray(input.files)) throw new Error("runtime manifest files must be an array");
   const files = input.files.map((value, index): RuntimeFileEntry => {
     const file = object(value, `runtime file ${index}`);
-    exactKeys(file, ["role", "path", "sha256", "executable"], `runtime file ${index}`);
+    // Released archives may contain this old field; it is ignored and is not
+    // required for new manifests or used to identify their contents.
+    exactKeys(file, ["role", "path", "executable"], `runtime file ${index}`, ["sha256"]);
     const role = nonEmptyString(file.role, `runtime file ${index} role`) as RuntimeFileRole;
     const expected = expectedFiles[role];
-    const sha256 = nonEmptyString(file.sha256, `runtime file ${index} sha256`);
-    if (!expected || file.path !== expected.path || file.executable !== expected.executable || !HASH.test(sha256)) {
+    if (!expected || file.path !== expected.path || file.executable !== expected.executable) {
       throw new Error(`runtime file ${index} does not match the fixed ${targetPlatform} layout`);
     }
-    return { role, path: expected.path, sha256, executable: expected.executable };
+    return { role, path: expected.path, executable: expected.executable };
   });
   if (new Set(files.map(file => file.role)).size !== Object.keys(expectedFiles).length ||
       files.length !== Object.keys(expectedFiles).length) {

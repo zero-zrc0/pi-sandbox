@@ -12,7 +12,6 @@ import { projectRuleFacts } from "#approve-chain/nodes/policy/facts/rules";
 import type { NodeHost, StepContext } from "#approve-chain/step/run-step-chain";
 import { captureStep, prepareStep } from "#approve-chain/contracts";
 import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
-import { jsonDigest } from "../../src/json";
 import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
 import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
 import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
@@ -24,10 +23,10 @@ const rule = (surface: string, pattern: string, action: Rule["action"]): Rule =>
 const normalizer = () => new PathNormalizer(POSIX, "/work/project", { realpathSync: (p) => p, existsSync: () => false });
 function prepared(command: string, toolName = "bash", args: Record<string, unknown> = { command }) {
   const capture = captureStep({ stepKey: "s", sessionId: "s", sourceEntryId: "e", manifestRevision: 0, complete: true,
-    directCalls: [{ toolCallId: "c", toolName, arguments: args, argumentsDigest: jsonDigest(args) }] });
+    directCalls: [{ toolCallId: "c", toolName, arguments: args}] });
   if (!capture.ok) throw Error(capture.reason);
   const call = capture.capture.directCalls[0]!;
-  const state = prepareStep(capture.capture, [{ toolCallId: call.toolCallId, unitId: "u", actionDigest: call.digest, reason: "test" }]);
+  const state = prepareStep(capture.capture, [{ toolCallId: call.toolCallId, unitId: "u",  reason: "test" }]);
   if (!state.ok) throw Error(state.reason);
   return state.state.calls[0]!;
 }

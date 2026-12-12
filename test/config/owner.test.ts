@@ -709,17 +709,20 @@ describe("effective approval nodes", () => {
     expect(snapshot.source).toBe("global");
   });
 
-  it("exposes a stable node digest that changes with the declarations", () => {
+  it("keeps the revision stable for equal nodes and updates it when declarations change", () => {
     const harness = createHarness();
-    harness.writeGlobal({ approval: { nodes: { node: { path: "/node.mjs" } } } });
+    harness.writeGlobal({ approval: { nodes: { node: { path: "/node.mjs", options: { first: 1, second: 2 } } } } });
     const owner = ownerFor(harness);
     const first = owner.snapshot();
+    harness.writeGlobal({ approval: { nodes: { node: { path: "/node.mjs", options: { second: 2, first: 1 } } } } });
     const second = owner.reload();
-    expect(first.nodeConfig.digest).toBe(second.nodeConfig.digest);
+    expect(first.nodeConfig).toEqual(second.nodeConfig);
+    expect(first.revision).toBe(second.revision);
 
     harness.writeGlobal({ approval: { nodes: { node: { path: "/other.mjs" } } } });
     const third = owner.reload();
-    expect(third.nodeConfig.digest).not.toBe(first.nodeConfig.digest);
+    expect(third.nodeConfig).not.toEqual(first.nodeConfig);
+    expect(third.revision).toBeGreaterThan(first.revision);
   });
 
   it.each([

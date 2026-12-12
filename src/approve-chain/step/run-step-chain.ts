@@ -124,7 +124,6 @@ export type StepAuditEvent = {
   readonly sessionId: string;
   readonly generation: number;
   readonly stepKey: string;
-  readonly captureDigest: string;
 } & (
   | { readonly kind: "node"; readonly entry: ChainAuditEntry }
   | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
@@ -251,6 +250,7 @@ export interface RunStepChainInput {
   readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
   readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
   readonly selectedFilePaths?: Readonly<Record<string, string>>;
+  readonly selectedShellTargets?: Readonly<Record<string, string>>;
 }
 
 export type RunStepChainResult =
@@ -625,442 +625,552 @@ function finishChainRun(
   };
 }
 
+type StepAuditIdentity = {
+  readonly sessionId: string;
+  readonly generation: number;
+  readonly stepKey: string;
+};
+
+type StepAuditPayload =
+  | { readonly kind: "node"; readonly entry: ChainAuditEntry }
+  | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
+  | { readonly kind: "call-change"; readonly changes: readonly ChainCallChange[] }
+  | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] };
+
+type PublishReadyResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "cancelled" | "deadline" | "publish-failed";
+      readonly detail?: string;
+    };
+
+type PreparedChainRunSuccess = Extract<PreparedChainRun, { readonly ok: true }>;
+type AppliedNodeResult = Extract<
+  Awaited<ReturnType<ApprovalNode["execute"]>>,
+  { readonly ok: true }
+>;
+
 /**
- * Run one prepared step through an ordered node chain, resolve final asks
- * through the injected human adapter, and publish final allow/deny/escalate
- * results per call.
+ * Own the mutable state for one prepared run. Private methods keep the major
+ * stages local while `runStepChain` remains the small validation facade.
  */
-export async function runStepChain(input: RunStepChainInput): Promise<RunStepChainResult> {
-  const prepared = prepareChainRun(input);
-  if (!prepared.ok) return prepared;
-  const { capture, generation, nodes, now, resultTtlMs, nodeTimeoutMs, deadlineAt, signal } = prepared;
-  const human = input.human;
-  const identity = { sessionId: capture.sessionId, generation, stepKey: capture.stepKey, captureDigest: capture.digest };
-  const audit = (event: Omit<Extract<StepAuditEvent, { kind: "node" }>, keyof typeof identity> |
-    Omit<Extract<StepAuditEvent, { kind: "node-start" }>, keyof typeof identity> |
-    Omit<Extract<StepAuditEvent, { kind: "call-change" }>, keyof typeof identity> |
-    Omit<Extract<StepAuditEvent, { kind: "review-change" }>, keyof typeof identity>): void => {
-    notifyObserver(() => input.onAudit?.({ ...identity, ...event }));
-  };
-  const host: NodeHost = { log: (entry) => audit({ kind: "node", entry }) };
-  let state = prepared.state;
-  const stepFacts = prepared.facts;
-  const runs: NodeRunRecord[] = [];
-  const faults: ChainFault[] = [];
-  const readyResults: FinalCallResult[] = [];
-  const publishedIds = new Set<string>();
-  // A chain without a policy node cannot resolve `unknown`; the initial state
-  // then counts as resolved so such a chain still publishes its calls.
-  let policyCompleted = !nodes.some((binding) => binding.node.id === BUILTIN_POLICY_NODE);
+class StepChainRunner {
+  private readonly identity: StepAuditIdentity;
+  private readonly host: NodeHost;
+  private readonly capture: StepCapture;
+  private readonly nodes: readonly NodeBinding[];
+  private readonly generation: number;
+  private readonly now: () => number;
+  private readonly resultTtlMs: number;
+  private readonly nodeTimeoutMs: number;
+  private readonly deadlineAt: number | null;
+  private readonly signal: AbortSignal;
+  private readonly stepFacts: StepProgramFacts;
+  private state: StepState;
+  private readonly runs: NodeRunRecord[] = [];
+  private readonly faults: ChainFault[] = [];
+  private readonly readyResults: FinalCallResult[] = [];
+  private readonly publishedIds = new Set<string>();
+  // A chain without a policy node treats initial unknown decisions as resolved.
+  private policyCompleted: boolean;
 
-  const stopped = (status: "cancelled" | "deadline"): RunStepChainResult =>
-    finishChainRun(state, readyResults, runs, faults, status, policyCompleted);
+  constructor(
+    private readonly input: RunStepChainInput,
+    prepared: PreparedChainRunSuccess,
+  ) {
+    this.capture = prepared.capture;
+    this.state = prepared.state;
+    this.nodes = prepared.nodes;
+    this.generation = prepared.generation;
+    this.now = prepared.now;
+    this.resultTtlMs = prepared.resultTtlMs;
+    this.nodeTimeoutMs = prepared.nodeTimeoutMs;
+    this.deadlineAt = prepared.deadlineAt;
+    this.signal = prepared.signal;
+    this.stepFacts = prepared.facts;
+    this.identity = {
+      sessionId: this.capture.sessionId,
+      generation: this.generation,
+      stepKey: this.capture.stepKey,
+    };
+    this.host = { log: (entry) => this.audit({ kind: "node", entry }) };
+    this.policyCompleted = !this.nodes.some(
+      (binding) => binding.node.id === BUILTIN_POLICY_NODE,
+    );
+  }
 
-  const publishReady = (
+  /** Run the ordered chain, handle human reviews, then publish all final calls. */
+  async run(): Promise<RunStepChainResult> {
+    this.recordInitialCallChanges();
+
+    const nodeOutcome = await this.executeNodes();
+    if (nodeOutcome !== undefined) return nodeOutcome;
+
+    const initialPublish = this.publishInitialResults();
+    if (initialPublish !== undefined) return initialPublish;
+
+    const pending = pendingSummaries(this.state, this.policyCompleted);
+    const humanOutcome = await this.confirmHuman(pending);
+    if (humanOutcome !== undefined) return humanOutcome;
+
+    if (this.signal.aborted) return this.stopped("cancelled");
+    if (this.deadlineReached()) return this.stopped("deadline");
+
+    const finalPublish = this.publishReady(this.state);
+    const publishFailure = this.resultForPublishFailure(finalPublish);
+    if (publishFailure !== undefined) return publishFailure;
+
+    const remainingPending = pendingSummaries(this.state, this.policyCompleted);
+    return finishChainRun(
+      this.state,
+      this.readyResults,
+      this.runs,
+      this.faults,
+      remainingPending.length > 0 ? "pending" : "completed",
+      this.policyCompleted,
+    );
+  }
+
+  /** Attach stable run identity and send an audit event without affecting approval. */
+  private audit(event: StepAuditPayload): void {
+    notifyObserver(() => this.input.onAudit?.({ ...this.identity, ...event }));
+  }
+
+  /** Return the accumulated run state when cancellation or its deadline stops work. */
+  private stopped(status: "cancelled" | "deadline"): RunStepChainResult {
+    return finishChainRun(
+      this.state,
+      this.readyResults,
+      this.runs,
+      this.faults,
+      status,
+      this.policyCompleted,
+    );
+  }
+
+  /** Publish calls that are resolved at this point and deliver each result once. */
+  private publishReady(
     publishState: StepState,
     eligible: (summary: CallSummary) => boolean = () => true,
-  ):
-    | { readonly ok: true }
-    | {
-        readonly ok: false;
-        readonly reason: "cancelled" | "deadline" | "publish-failed";
-        readonly detail?: string;
-      } => {
+  ): PublishReadyResult {
     const toolCallIds = readyCallResults(publishState)
       .filter((summary) => !isPendingReview(summary) &&
-        !(summary.decision === "unknown" && !policyCompleted) &&
-        !publishedIds.has(summary.toolCallId) && eligible(summary))
+        !(summary.decision === "unknown" && !this.policyCompleted) &&
+        !this.publishedIds.has(summary.toolCallId) && eligible(summary))
       .map((summary) => summary.toolCallId);
     if (toolCallIds.length === 0) return { ok: true };
-    if (signal.aborted) return { ok: false, reason: "cancelled" };
-    const publishNow = now();
-    if (deadlineAt !== null && publishNow >= deadlineAt) {
+    if (this.signal.aborted) return { ok: false, reason: "cancelled" };
+    const publishNow = this.now();
+    if (this.deadlineAt !== null && publishNow >= this.deadlineAt) {
       return { ok: false, reason: "deadline" };
     }
     const published = publishFinalResults(publishState, {
       toolCallIds,
-      generation,
+      generation: this.generation,
       nowMs: publishNow,
-      ttlMs: resultTtlMs,
+      ttlMs: this.resultTtlMs,
     });
     if (!published.ok) {
       return { ok: false, reason: "publish-failed", detail: published.reason };
     }
     for (const result of published.results) {
-      publishedIds.add(result.toolCallId);
-      readyResults.push(result);
-      input.delivery?.deliver(result, publishState);
+      this.publishedIds.add(result.toolCallId);
+      this.readyResults.push(result);
+      this.input.delivery?.deliver(result, publishState);
     }
     return { ok: true };
-  };
-
-  // Record the initial call state as the run's first audit batch: every call
-  // starts unknown with the analysis description.
-  const initialChanges: ChainCallChange[] = prepared.state.calls.map((call) => ({
-    toolCallId: call.toolCallId,
-    nodeId: "structure-analysis",
-    revision: prepared.state.revision,
-    decision: call.decision,
-    ...(call.reason === undefined ? {} : { reason: call.reason }),
-  }));
-  if (initialChanges.length > 0) {
-    audit({ kind: "call-change", changes: initialChanges });
   }
 
-  const executeNodes = async (): Promise<RunStepChainResult | undefined> => {
-    for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
-      const currentNodeIndex = nodeIndex;
-      const binding = nodes[currentNodeIndex]!;
-      const current = readyCallResults(state);
+  /** Convert publication cancellation, deadline, or failure to the run result. */
+  private resultForPublishFailure(result: PublishReadyResult): RunStepChainResult | undefined {
+    if (result.ok) return undefined;
+    if (result.reason === "cancelled") return this.stopped("cancelled");
+    if (result.reason === "deadline") return this.stopped("deadline");
+    return { ok: false, reason: "publish-failed", detail: result.detail };
+  }
+
+  /** Publish initially resolved calls when a host delivery adapter is present. */
+  private publishInitialResults(): RunStepChainResult | undefined {
+    if (!this.input.delivery) return undefined;
+    return this.resultForPublishFailure(this.publishReady(this.state));
+  }
+
+  /** Audit the analysis-produced initial decisions before any approval node runs. */
+  private recordInitialCallChanges(): void {
+    const changes: ChainCallChange[] = this.state.calls.map((call) => ({
+      toolCallId: call.toolCallId,
+      nodeId: "structure-analysis",
+      revision: this.state.revision,
+      decision: call.decision,
+      ...(call.reason === undefined ? {} : { reason: call.reason }),
+    }));
+    if (changes.length > 0) this.audit({ kind: "call-change", changes });
+  }
+
+  /** Walk nodes in order, stopping when every call is denied or the run stops. */
+  private async executeNodes(): Promise<RunStepChainResult | undefined> {
+    for (let nodeIndex = 0; nodeIndex < this.nodes.length; nodeIndex += 1) {
+      const binding = this.nodes[nodeIndex]!;
+      const current = readyCallResults(this.state);
       if (current.length > 0 && current.every((summary) => summary.decision === "deny")) {
         break;
       }
-      const candidates = current.filter((summary) => summary.decision !== "deny" &&
-        !publishedIds.has(summary.toolCallId) &&
-        (!isModelReviewer(binding) || isPendingReview(summary)));
-      const targets = new Set(candidates.map((summary) => summary.toolCallId));
-      if (targets.size === 0) continue;
-      const publishAfterNode = (): ReturnType<typeof publishReady> => publishReady(state, (summary) => {
-        if (summary.decision === "deny") return true;
-        return nodes.slice(currentNodeIndex + 1).every(isModelReviewer);
-      });
-      if (signal.aborted) {
-        return stopped("cancelled");
-      }
-      if (deadlineAt !== null && now() >= deadlineAt) {
-        return stopped("deadline");
-      }
-
-      const revisionBefore = state.revision;
-      let faultDetail: string | null = null;
-      const bindingTimeout = Number.isSafeInteger(binding.timeoutMs) && binding.timeoutMs! > 0
-        ? binding.timeoutMs! : nodeTimeoutMs;
-      const remaining = deadlineAt === null
-        ? bindingTimeout
-        : Math.min(bindingTimeout, deadlineAt - now());
-      if (remaining <= 0) {
-        return stopped("deadline");
-      }
-
-      const nodeController = new AbortController();
-      const onOuterAbort = () => nodeController.abort(signal.reason);
-      signal.addEventListener("abort", onOuterAbort, { once: true });
-      const aborted = new Promise<never>((_, reject) => {
-        const rejectAbort = () => reject(nodeController.signal.reason ?? new Error("aborted"));
-        if (nodeController.signal.aborted) rejectAbort();
-        else nodeController.signal.addEventListener("abort", rejectAbort, { once: true });
-      });
-      const timer = setTimeout(
-        () => nodeController.abort(new Error("timeout")),
-        remaining,
-      );
-
-      try {
-        // The start event corresponds to this actual evaluate only.
-        audit({ kind: "node-start", entry: {
-          kind: "node-start",
-          nodeId: binding.node.id,
-          position: binding.position,
-          priority: binding.priority,
-          revision: revisionBefore,
-        } });
-        const evaluation = Promise.resolve().then(() => ApprovalNode.prototype.execute.call(
-          binding.node,
-          Object.freeze({
-            capture,
-            state,
-            node: {
-              id: binding.node.id,
-              position: binding.position,
-              priority: binding.priority,
-            },
-            signal: nodeController.signal,
-            deadlineAt,
-            targetCallIds: Object.freeze([...targets]),
-            ...stepFacts,
-          }),
-          host,
-        ));
-        evaluation.catch(() => undefined);
-        const applied = await Promise.race([evaluation, aborted]);
-        if (applied.ok) {
-          state = applied.state;
-          if (binding.node.id === BUILTIN_POLICY_NODE) policyCompleted = true;
-          // The submission is formally adopted here — record exactly the
-          // accepted decisions with the revision it produced.
-          if (applied.applied.length > 0) {
-            audit({ kind: "call-change", changes: callChanges(binding.node.id, applied.applied, state.revision) });
-          }
-          if ((applied.appliedReviews?.length ?? 0) > 0) {
-            audit({ kind: "review-change", changes: reviewChanges(binding.node.id, applied.appliedReviews ?? [], state.revision) });
-          }
-          const outcome = applied.applied.length > 0 || (applied.appliedReviews?.length ?? 0) > 0
-            ? "applied"
-            : "noop";
-          const run: NodeRunRecord = {
-            nodeId: binding.node.id,
-            position: binding.position,
-            priority: binding.priority,
-            revisionBefore,
-            revisionAfter: state.revision,
-            outcome,
-          };
-          runs.push(run);
-          notifyObserver(() => host.log({ kind: "node", ...run }));
-          const ready = publishAfterNode();
-          if (!ready.ok) {
-            if (ready.reason === "cancelled") return stopped("cancelled");
-            if (ready.reason === "deadline") return stopped("deadline");
-            return { ok: false, reason: "publish-failed", detail: ready.detail };
-          }
-          continue;
-        }
-        faultDetail = applied.reason;
-      } catch (error) {
-        if (signal.aborted) {
-          // The started node ended without a decision because the run
-          // stopped it; the cancellation is expressed by its own end event.
-          notifyObserver(() => host.log({
-            kind: "node",
-            nodeId: binding.node.id,
-            position: binding.position,
-            priority: binding.priority,
-            revisionBefore,
-            revisionAfter: revisionBefore,
-            outcome: "cancelled",
-          }));
-          return stopped("cancelled");
-        }
-        if (deadlineAt !== null && now() >= deadlineAt) {
-          notifyObserver(() => host.log({
-            kind: "node",
-            nodeId: binding.node.id,
-            position: binding.position,
-            priority: binding.priority,
-            revisionBefore,
-            revisionAfter: revisionBefore,
-            outcome: "timeout",
-            reason: { code: "APPROVAL_TIMEOUT", detail: "approval deadline reached" },
-          }));
-          return stopped("deadline");
-        }
-        faultDetail = error instanceof Error ? error.message : String(error);
-      } finally {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onOuterAbort);
-      }
-
-      const timedOut = faultDetail === "timeout";
-      const faultReason = boundedReason(
-        timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_ERROR",
-        `${binding.node.id}: ${faultDetail ?? "unknown failure"}`,
-      );
-      faults.push({ nodeId: binding.node.id, reason: faultReason });
-      const denyOnFault = binding.node.id === BUILTIN_POLICY_NODE ||
-        binding.node.id === BUILTIN_SESSION_MEMORY_NODE;
-      const fallback = applyFaultFallback(state, faultReason, targets, denyOnFault);
-      if (!fallback.ok) {
-        return {
-          ok: false,
-          reason: "fault-fallback-failed",
-          detail: fallback.reason,
-        };
-      }
-      state = fallback.state;
-      if (binding.node.id === BUILTIN_POLICY_NODE) policyCompleted = true;
-      if (fallback.changes.length > 0) {
-        audit({ kind: "call-change", changes: fallback.changes });
-      }
-      const run: NodeRunRecord = {
-        nodeId: binding.node.id,
-        position: binding.position,
-        priority: binding.priority,
-        revisionBefore,
-        revisionAfter: state.revision,
-        outcome: "fault",
-      };
-      runs.push(run);
-      // A node timeout ended the evaluate without a result; the audit states
-      // that directly instead of folding it into an invalid-result fault.
-      notifyObserver(() => host.log({
-        kind: "node",
-        ...run,
-        outcome: timedOut ? "timeout" : "fault",
-        reason: faultReason,
-      }));
-      const ready = publishAfterNode();
-      if (!ready.ok) {
-        if (ready.reason === "cancelled") return stopped("cancelled");
-        if (ready.reason === "deadline") return stopped("deadline");
-        return { ok: false, reason: "publish-failed", detail: ready.detail };
-      }
-      continue;
+      const outcome = await this.executeNode(binding, nodeIndex);
+      if (outcome !== undefined) return outcome;
     }
 
-    if (signal.aborted) {
-      return stopped("cancelled");
-    }
-    if (deadlineAt !== null && now() >= deadlineAt) {
-      return stopped("deadline");
-    }
-
+    if (this.signal.aborted) return this.stopped("cancelled");
+    if (this.deadlineReached()) return this.stopped("deadline");
     return undefined;
-  };
-  const nodeOutcome = await executeNodes();
-  if (nodeOutcome !== undefined) return nodeOutcome;
-
-  if (input.delivery) {
-    const initialReady = publishReady(state);
-    if (!initialReady.ok) {
-      if (initialReady.reason === "cancelled") return stopped("cancelled");
-      if (initialReady.reason === "deadline") return stopped("deadline");
-      return { ok: false, reason: "publish-failed", detail: initialReady.detail };
-    }
   }
 
-  let summaries = readyCallResults(state);
-  let pending = pendingSummaries(state, policyCompleted);
+  /** Execute one node, adopt its result or apply its call-level fault fallback. */
+  private async executeNode(
+    binding: NodeBinding,
+    nodeIndex: number,
+  ): Promise<RunStepChainResult | undefined> {
+    const current = readyCallResults(this.state);
+    const candidates = current.filter((summary) => summary.decision !== "deny" &&
+      !this.publishedIds.has(summary.toolCallId) &&
+      (!isModelReviewer(binding) || isPendingReview(summary)));
+    const targets = new Set(candidates.map((summary) => summary.toolCallId));
+    if (targets.size === 0) return undefined;
 
-  const confirmHuman = async (): Promise<RunStepChainResult | undefined> => {
-    if (pending.length > 0 && human) {
-      const approver = human;
-      const requestHuman = async (pendingSummary: CallSummary): Promise<HumanOutcome> => {
-        if (signal.aborted) return { kind: "cancelled" };
-        if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
+    const publishAfterNode = (): PublishReadyResult => this.publishReady(
+      this.state,
+      (summary) => summary.decision === "deny" ||
+        this.nodes.slice(nodeIndex + 1).every(isModelReviewer),
+    );
+    if (this.signal.aborted) return this.stopped("cancelled");
+    if (this.deadlineReached()) return this.stopped("deadline");
 
-        const call = state.calls.find(
-          (entry) => entry.toolCallId === pendingSummary.toolCallId,
-        );
-        if (!call) {
-          return {
-            kind: "response",
-            response: { decision: "deny", reason: { code: "HOST_CHECK_FAILED", detail: "unknown-tool-call-id" } },
-          };
-        }
+    const revisionBefore = this.state.revision;
+    const bindingTimeout = Number.isSafeInteger(binding.timeoutMs) && binding.timeoutMs! > 0
+      ? binding.timeoutMs! : this.nodeTimeoutMs;
+    const remaining = this.deadlineAt === null
+      ? bindingTimeout
+      : Math.min(bindingTimeout, this.deadlineAt - this.now());
+    if (remaining <= 0) return this.stopped("deadline");
 
-        const humanController = new AbortController();
-        const onHumanAbort = () => humanController.abort(signal.reason);
-        signal.addEventListener("abort", onHumanAbort, { once: true });
-        const humanAborted = new Promise<never>((_, reject) => {
-          const rejectAbort = () => reject(humanController.signal.reason ?? new Error("aborted"));
-          if (humanController.signal.aborted) rejectAbort();
-          else humanController.signal.addEventListener("abort", rejectAbort, { once: true });
-        });
-        const humanRemaining = deadlineAt === null ? null : deadlineAt - now();
-        if (humanRemaining !== null && humanRemaining <= 0) {
-          signal.removeEventListener("abort", onHumanAbort);
-          return { kind: "deadline" };
-        }
-        const humanTimer = humanRemaining === null
-          ? null
-          : setTimeout(
-              () => humanController.abort(new Error("deadline")),
-              humanRemaining,
-            );
-        const request: HumanRequest = Object.freeze({
-          capture,
-          call,
-          summary: pendingSummary,
-          state,
-          ...stepFacts,
-          ...(input.mode === undefined ? {} : { mode: input.mode }),
-          signal: humanController.signal,
-        });
+    return this.runNodeEvaluation(binding, targets, revisionBefore, remaining, publishAfterNode);
+  }
 
-        let raw: HumanResponse;
-        try {
-          const response = Promise.resolve().then(() => approver(request));
-          response.catch(() => undefined);
-          raw = await Promise.race([response, humanAborted]);
-        } catch {
-          if (signal.aborted) return { kind: "cancelled" };
-          if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
-          raw = { decision: "deny", reason: { code: "APPROVAL_ERROR", detail: "human adapter failed" } };
-        } finally {
-          if (humanTimer !== null) clearTimeout(humanTimer);
-          signal.removeEventListener("abort", onHumanAbort);
-        }
+  /** Run one node under its timeout and translate cancellation, errors, and results. */
+  private async runNodeEvaluation(
+    binding: NodeBinding,
+    targets: ReadonlySet<string>,
+    revisionBefore: number,
+    timeoutMs: number,
+    publishAfterNode: () => PublishReadyResult,
+  ): Promise<RunStepChainResult | undefined> {
+    const nodeController = new AbortController();
+    const onOuterAbort = () => nodeController.abort(this.signal.reason);
+    this.signal.addEventListener("abort", onOuterAbort, { once: true });
+    const aborted = new Promise<never>((_, reject) => {
+      const rejectAbort = () => reject(nodeController.signal.reason ?? new Error("aborted"));
+      if (nodeController.signal.aborted) rejectAbort();
+      else nodeController.signal.addEventListener("abort", rejectAbort, { once: true });
+    });
+    const timer = setTimeout(
+      () => nodeController.abort(new Error("timeout")),
+      timeoutMs,
+    );
+    let faultDetail: string | null = null;
 
-        if (signal.aborted) return { kind: "cancelled" };
-        if (deadlineAt !== null && now() >= deadlineAt) return { kind: "deadline" };
-        return {
-          kind: "response",
-          response: validHumanResponse(raw) ?? {
-            decision: "deny",
-            reason: { code: "APPROVAL_ERROR", detail: "invalid human response" },
+    try {
+      this.auditNodeStart(binding, revisionBefore);
+      const evaluation = Promise.resolve().then(() => ApprovalNode.prototype.execute.call(
+        binding.node,
+        Object.freeze({
+          capture: this.capture,
+          state: this.state,
+          node: {
+            id: binding.node.id,
+            position: binding.position,
+            priority: binding.priority,
           },
-        };
-      };
-
-      const completions = new Map(
-        pending.map((summary) => [requestHuman(summary), summary] as const),
-      );
-      const remaining = new Set(completions.keys());
-      while (remaining.size > 0) {
-        const completion = await Promise.race(
-          [...remaining].map(async (promise) => ({ promise, outcome: await promise })),
-        );
-        remaining.delete(completion.promise);
-        const summary = completions.get(completion.promise);
-        if (!summary) continue;
-        const outcome = completion.outcome;
-        if (outcome.kind === "cancelled") return stopped("cancelled");
-        if (outcome.kind === "deadline") return stopped("deadline");
-
-        if (signal.aborted) return stopped("cancelled");
-        if (deadlineAt !== null && now() >= deadlineAt) return stopped("deadline");
-
-        const applied = applyHumanResponse(
-          state,
-          summary.toolCallId,
-          outcome.response,
-        );
-        if (!applied.ok) {
-          faults.push({
-            nodeId: HUMAN_NODE.id,
-            reason: boundedReason("APPROVAL_ERROR", applied.reason),
-          });
-          break;
-        }
-        state = applied.state;
-        // The human review is formally accepted here; only now are its call
-        // changes recorded, before any final delivery.
-        if (applied.reviews.length > 0) {
-          audit({ kind: "review-change", changes: applied.reviews });
-        }
-        if (input.delivery) {
-          const publishedNow = publishReady(state);
-          if (!publishedNow.ok) {
-            if (publishedNow.reason === "cancelled") return stopped("cancelled");
-            if (publishedNow.reason === "deadline") return stopped("deadline");
-            return { ok: false, reason: "publish-failed", detail: publishedNow.detail };
-          }
-        }
+          signal: nodeController.signal,
+          deadlineAt: this.deadlineAt,
+          targetCallIds: Object.freeze([...targets]),
+          ...this.stepFacts,
+        }),
+        this.host,
+      ));
+      evaluation.catch(() => undefined);
+      const applied = await Promise.race([evaluation, aborted]);
+      if (applied.ok) {
+        const publishFailure = this.adoptNodeResult(binding, applied, revisionBefore, publishAfterNode);
+        if (publishFailure !== undefined) return publishFailure;
+        return undefined;
       }
-      summaries = readyCallResults(state);
-      pending = pendingSummaries(state, policyCompleted);
+      faultDetail = applied.reason;
+    } catch (error) {
+      if (this.signal.aborted) {
+        // A started evaluation stopped by its caller is recorded as cancelled.
+        this.recordNodeEnd(binding, revisionBefore, "cancelled");
+        return this.stopped("cancelled");
+      }
+      if (this.deadlineReached()) {
+        this.recordNodeEnd(binding, revisionBefore, "timeout", {
+          code: "APPROVAL_TIMEOUT",
+          detail: "approval deadline reached",
+        });
+        return this.stopped("deadline");
+      }
+      faultDetail = error instanceof Error ? error.message : String(error);
+    } finally {
+      clearTimeout(timer);
+      this.signal.removeEventListener("abort", onOuterAbort);
     }
-    return undefined;
-  };
-  const humanOutcome = await confirmHuman();
-  if (humanOutcome !== undefined) return humanOutcome;
 
-  if (signal.aborted) return stopped("cancelled");
-  if (deadlineAt !== null && now() >= deadlineAt) return stopped("deadline");
-
-  const finalReady = publishReady(state);
-  if (!finalReady.ok) {
-    if (finalReady.reason === "cancelled") return stopped("cancelled");
-    if (finalReady.reason === "deadline") return stopped("deadline");
-    return { ok: false, reason: "publish-failed", detail: finalReady.detail };
+    return this.applyNodeFault(binding, targets, revisionBefore, faultDetail, publishAfterNode);
   }
 
-  return finishChainRun(
-    state,
-    readyResults,
-    runs,
-    faults,
-    pending.length > 0 ? "pending" : "completed",
-    policyCompleted,
-  );
+  /** Emit the start event immediately before the node's evaluate method begins. */
+  private auditNodeStart(binding: NodeBinding, revision: number): void {
+    this.audit({ kind: "node-start", entry: {
+      kind: "node-start",
+      nodeId: binding.node.id,
+      position: binding.position,
+      priority: binding.priority,
+      revision,
+    } });
+  }
+
+  /** Adopt an accepted node submission, record its changes, and publish eligible calls. */
+  private adoptNodeResult(
+    binding: NodeBinding,
+    applied: AppliedNodeResult,
+    revisionBefore: number,
+    publishAfterNode: () => PublishReadyResult,
+  ): RunStepChainResult | undefined {
+    this.state = applied.state;
+    if (binding.node.id === BUILTIN_POLICY_NODE) this.policyCompleted = true;
+    if (applied.applied.length > 0) {
+      this.audit({
+        kind: "call-change",
+        changes: callChanges(binding.node.id, applied.applied, this.state.revision),
+      });
+    }
+    if ((applied.appliedReviews?.length ?? 0) > 0) {
+      this.audit({
+        kind: "review-change",
+        changes: reviewChanges(binding.node.id, applied.appliedReviews ?? [], this.state.revision),
+      });
+    }
+    const run: NodeRunRecord = {
+      nodeId: binding.node.id,
+      position: binding.position,
+      priority: binding.priority,
+      revisionBefore,
+      revisionAfter: this.state.revision,
+      outcome: applied.applied.length > 0 || (applied.appliedReviews?.length ?? 0) > 0
+        ? "applied"
+        : "noop",
+    };
+    this.runs.push(run);
+    notifyObserver(() => this.host.log({ kind: "node", ...run }));
+    return this.resultForPublishFailure(publishAfterNode());
+  }
+
+  /** Apply fail-closed decisions after a node error, then audit and publish them. */
+  private applyNodeFault(
+    binding: NodeBinding,
+    targets: ReadonlySet<string>,
+    revisionBefore: number,
+    faultDetail: string | null,
+    publishAfterNode: () => PublishReadyResult,
+  ): RunStepChainResult | undefined {
+    const timedOut = faultDetail === "timeout";
+    const faultReason = boundedReason(
+      timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_ERROR",
+      `${binding.node.id}: ${faultDetail ?? "unknown failure"}`,
+    );
+    this.faults.push({ nodeId: binding.node.id, reason: faultReason });
+    const denyOnFault = binding.node.id === BUILTIN_POLICY_NODE ||
+      binding.node.id === BUILTIN_SESSION_MEMORY_NODE;
+    const fallback = applyFaultFallback(this.state, faultReason, targets, denyOnFault);
+    if (!fallback.ok) {
+      return {
+        ok: false,
+        reason: "fault-fallback-failed",
+        detail: fallback.reason,
+      };
+    }
+    this.state = fallback.state;
+    if (binding.node.id === BUILTIN_POLICY_NODE) this.policyCompleted = true;
+    if (fallback.changes.length > 0) {
+      this.audit({ kind: "call-change", changes: fallback.changes });
+    }
+    const run: NodeRunRecord = {
+      nodeId: binding.node.id,
+      position: binding.position,
+      priority: binding.priority,
+      revisionBefore,
+      revisionAfter: this.state.revision,
+      outcome: "fault",
+    };
+    this.runs.push(run);
+    // A timeout ends the evaluation without a result, so it has its own audit outcome.
+    notifyObserver(() => this.host.log({
+      kind: "node",
+      ...run,
+      outcome: timedOut ? "timeout" : "fault",
+      reason: faultReason,
+    }));
+    return this.resultForPublishFailure(publishAfterNode());
+  }
+
+  /** Record the end of an evaluation stopped by cancellation or the step deadline. */
+  private recordNodeEnd(
+    binding: NodeBinding,
+    revision: number,
+    outcome: "cancelled" | "timeout",
+    reason?: Reason,
+  ): void {
+    notifyObserver(() => this.host.log({
+      kind: "node",
+      nodeId: binding.node.id,
+      position: binding.position,
+      priority: binding.priority,
+      revisionBefore: revision,
+      revisionAfter: revision,
+      outcome,
+      ...(reason === undefined ? {} : { reason }),
+    }));
+  }
+
+  /** Ask the injected human adapter to resolve each pending call concurrently. */
+  private async confirmHuman(
+    pending: readonly CallSummary[],
+  ): Promise<RunStepChainResult | undefined> {
+    const approver = this.input.human;
+    if (pending.length === 0 || !approver) return undefined;
+
+    const completions = new Map(
+      pending.map((summary) => [this.requestHuman(summary, approver), summary] as const),
+    );
+    const remaining = new Set(completions.keys());
+    while (remaining.size > 0) {
+      const completion = await Promise.race(
+        [...remaining].map(async (promise) => ({ promise, outcome: await promise })),
+      );
+      remaining.delete(completion.promise);
+      const summary = completions.get(completion.promise);
+      if (!summary) continue;
+      const outcome = completion.outcome;
+      if (outcome.kind === "cancelled") return this.stopped("cancelled");
+      if (outcome.kind === "deadline") return this.stopped("deadline");
+
+      if (this.signal.aborted) return this.stopped("cancelled");
+      if (this.deadlineReached()) return this.stopped("deadline");
+
+      const applied = applyHumanResponse(this.state, summary.toolCallId, outcome.response);
+      if (!applied.ok) {
+        this.faults.push({
+          nodeId: HUMAN_NODE.id,
+          reason: boundedReason("APPROVAL_ERROR", applied.reason),
+        });
+        break;
+      }
+      this.state = applied.state;
+      // A review is audited only after its submission has been accepted.
+      if (applied.reviews.length > 0) {
+        this.audit({ kind: "review-change", changes: applied.reviews });
+      }
+      if (this.input.delivery) {
+        const publishFailure = this.resultForPublishFailure(this.publishReady(this.state));
+        if (publishFailure !== undefined) return publishFailure;
+      }
+    }
+    return undefined;
+  }
+
+  /** Build one human request and enforce cancellation and the shared deadline around it. */
+  private async requestHuman(
+    pendingSummary: CallSummary,
+    approver: HumanApprover,
+  ): Promise<HumanOutcome> {
+    if (this.signal.aborted) return { kind: "cancelled" };
+    if (this.deadlineReached()) return { kind: "deadline" };
+
+    const call = this.state.calls.find(
+      (entry) => entry.toolCallId === pendingSummary.toolCallId,
+    );
+    if (!call) {
+      return {
+        kind: "response",
+        response: { decision: "deny", reason: { code: "HOST_CHECK_FAILED", detail: "unknown-tool-call-id" } },
+      };
+    }
+
+    const humanController = new AbortController();
+    const onHumanAbort = () => humanController.abort(this.signal.reason);
+    this.signal.addEventListener("abort", onHumanAbort, { once: true });
+    const humanAborted = new Promise<never>((_, reject) => {
+      const rejectAbort = () => reject(humanController.signal.reason ?? new Error("aborted"));
+      if (humanController.signal.aborted) rejectAbort();
+      else humanController.signal.addEventListener("abort", rejectAbort, { once: true });
+    });
+    const humanRemaining = this.deadlineAt === null ? null : this.deadlineAt - this.now();
+    if (humanRemaining !== null && humanRemaining <= 0) {
+      this.signal.removeEventListener("abort", onHumanAbort);
+      return { kind: "deadline" };
+    }
+    const humanTimer = humanRemaining === null
+      ? null
+      : setTimeout(
+          () => humanController.abort(new Error("deadline")),
+          humanRemaining,
+        );
+    const request: HumanRequest = Object.freeze({
+      capture: this.capture,
+      call,
+      summary: pendingSummary,
+      state: this.state,
+      ...this.stepFacts,
+      ...(this.input.mode === undefined ? {} : { mode: this.input.mode }),
+      signal: humanController.signal,
+    });
+
+    let raw: HumanResponse;
+    try {
+      const response = Promise.resolve().then(() => approver(request));
+      response.catch(() => undefined);
+      raw = await Promise.race([response, humanAborted]);
+    } catch {
+      if (this.signal.aborted) return { kind: "cancelled" };
+      if (this.deadlineReached()) return { kind: "deadline" };
+      raw = { decision: "deny", reason: { code: "APPROVAL_ERROR", detail: "human adapter failed" } };
+    } finally {
+      if (humanTimer !== null) clearTimeout(humanTimer);
+      this.signal.removeEventListener("abort", onHumanAbort);
+    }
+
+    if (this.signal.aborted) return { kind: "cancelled" };
+    if (this.deadlineReached()) return { kind: "deadline" };
+    return {
+      kind: "response",
+      response: validHumanResponse(raw) ?? {
+        decision: "deny",
+        reason: { code: "APPROVAL_ERROR", detail: "invalid human response" },
+      },
+    };
+  }
+
+  /** Check the shared run deadline using the injected clock. */
+  private deadlineReached(): boolean {
+    return this.deadlineAt !== null && this.now() >= this.deadlineAt;
+  }
+}
+
+/**
+ * Prepare one step, run its ordered approval chain, and publish final per-call
+ * decisions through the configured delivery adapter.
+ */
+export async function runStepChain(input: RunStepChainInput): Promise<RunStepChainResult> {
+  const prepared = prepareChainRun(input);
+  if (!prepared.ok) return prepared;
+  return new StepChainRunner(input, prepared).run();
 }

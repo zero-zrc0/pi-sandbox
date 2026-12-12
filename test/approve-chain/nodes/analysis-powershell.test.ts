@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import { captureStep } from "#approve-chain/contracts";
 import {
   analyzeStep,
@@ -21,7 +20,7 @@ function capturedCall(command: string) {
       toolCallId: "call-1",
       toolName: "powershell",
       arguments: args,
-      argumentsDigest: reviewDigest(args),
+
     }],
   });
   if (!captured.ok) throw new Error("valid PowerShell call was rejected");
@@ -61,18 +60,36 @@ describe("PowerShell structure analysis", () => {
     expect(parser.parse).toHaveBeenCalledTimes(1);
     expect(fragments.map((fragment) => fragment.unitId)).toEqual(units.map((unit) => unit.unitId));
     expect(units.map((unit) => unit.unitId)).toEqual([
-      expect.stringContaining("call-1:u0-18:"),
-      expect.stringContaining(`call-1:u${source.indexOf(";") + 2}-${source.length}:`),
+      "call-1:u0-18",
+      `call-1:u${source.indexOf(";") + 2}-${source.length}`,
     ]);
   });
 
-  it("binds a parse provider to the captured digest and command", async () => {
+  it("distinguishes operations with the same range and kind", () => {
+    const source = "Get-Content file";
+    const result = parsed(source);
+    if (!result.ok) throw new Error("expected parse result");
+    const operation = { kind: "file-read" as const, start: 0, end: source.length, target: "file" };
+    const summary = { ...result.summary, languageOperations: [operation, operation] };
+    const analyze = (toolCallId: string) => analyzePowerShellParse({
+      call: { toolCallId }, commandText: source, cwd: "C:\\workspace",
+      result: { ok: true, summary }, platform: "win32",
+    });
+    const first = analyze("call-1");
+    const second = analyze("call-2");
+    expect(new Set(first.operations.map(item => item.operationId)).size).toBe(2);
+    expect(first.operations.map(item => item.operationId)).not.toEqual(second.operations.map(item => item.operationId));
+    expect(analyze("call-1").operations.map(item => item.operationId)).toEqual(first.operations.map(item => item.operationId));
+  });
+
+  it("binds a parse provider to the captured call ID and command", async () => {
     const source = "git status";
     const { capture, call } = capturedCall(source);
     const parser: PowerShellParserPort = { parse: vi.fn(async () => parsed(source)) };
     const provider = createPowerShellProgramProvider(capture.directCalls, { parser });
 
-    expect(await provider({ ...call, digest: "changed" })).toBeUndefined();
+    expect(await provider({ ...call, toolCallId: "other-call" })).toBeUndefined();
+    expect(await provider({ ...call, arguments: { command: "other command" } })).toBeUndefined();
     expect(parser.parse).not.toHaveBeenCalled();
   });
 
@@ -89,7 +106,7 @@ describe("PowerShell structure analysis", () => {
     expect(units).toHaveLength(1);
     expect(units[0]).toMatchObject({
       unitId: "call-1:whole",
-      actionDigest: capture.directCalls[0]!.digest,
+
     });
   });
 

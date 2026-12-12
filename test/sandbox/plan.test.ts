@@ -84,7 +84,6 @@ describe("execution plan compilation", () => {
     expect(plan.version).toBe(3);
     expect(request.requestId).toBe(facts.requestId);
     expect(request.toolCallId).toBe(facts.toolCallId);
-    expect(request.actionDigest).toBe(facts.actionDigest);
     expect(request.sessionId).toBe(facts.sessionId);
     expect(request.toolName).toBe("write");
     expect(request.mode).toBe("default");
@@ -112,7 +111,7 @@ describe("execution plan compilation", () => {
     expect(request.start.deadlineAt).toBeGreaterThan(Date.now());
   });
 
-  it("adds sensitive path rules to the permission digest", () => {
+  it("adds sensitive path rules to the permission plan", () => {
     const secret = join(workspace, "secret");
     const input = {
       baseline: { filesystem: [
@@ -130,7 +129,7 @@ describe("execution plan compilation", () => {
     const withoutSensitivePath = compileExecutionPlan({ ...input, sensitivePaths: [] });
     expect(withoutSensitivePath.ok).toBe(true);
     if (!withoutSensitivePath.ok) throw new Error(withoutSensitivePath.reason);
-    expect(withoutSensitivePath.plan.digest).not.toBe(plan.plan.digest);
+    expect(withoutSensitivePath.plan).not.toEqual(plan.plan);
   });
 
   it("records runtime filesystem grants in the bound plan", () => {
@@ -149,7 +148,7 @@ describe("execution plan compilation", () => {
     });
     expect(withoutRuntime.ok).toBe(true);
     if (!withoutRuntime.ok) throw new Error(withoutRuntime.reason);
-    expect(withoutRuntime.plan.digest).not.toBe(result.plan.digest);
+    expect(withoutRuntime.plan).not.toEqual(result.plan);
   });
 
   it("omits missing automatic control paths", () => {
@@ -368,12 +367,12 @@ describe("execution plan compilation", () => {
     );
   });
 
-  it("keeps call, mode, deadline and environment outside the permission digest", () => {
+  it("keeps call, mode, deadline and environment outside the permission plan", () => {
     const facts = executionCall();
     const request = compileTestRequest({ call: facts, operation: { kind: "shell", command: "echo ok" }, workspace });
     const changedStart = compileTestRequest({ call: facts, operation: { kind: "shell", command: "echo changed" },
       workspace, mode: "auto-review", environment: { PATH: "C:\\Windows\\System32" }, deadlineMs: 60_000 });
-    expect(changedStart.plan.digest).toBe(request.plan.digest);
+    expect(changedStart.plan).toEqual(request.plan);
     expect(captureExecutionRequest({ ...request, start: { ...request.start, deadlineAt: Number.NaN } })).toBeNull();
   });
 

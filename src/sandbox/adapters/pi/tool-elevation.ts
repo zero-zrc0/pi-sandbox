@@ -6,7 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { freezeJson, jsonDigest, type JsonObject } from "../../../json";
+import { freezeJson, type JsonObject } from "../../../json";
 import { formatPiSandboxError } from "../../../error-format";
 import type { ReasonCode } from "#approve-chain/contracts/decision-reasons";
 import type { PermissionMode } from "../../../contracts";
@@ -54,16 +54,17 @@ export interface SandboxBypassOptions {
     name: string,
     schema: TSchema,
   ) => HostToolDefinition | undefined;
-  readonly prepareElevation: (name: string, args: JsonObject, tier: ToolElevation["tier"], ctx: ExtensionToolContext) =>
+  readonly pinExecution?: (ctx: ExtensionToolContext, toolCallId: string, toolName: string) => Promise<void>;
+  readonly releaseExecution?: (ctx: ExtensionToolContext, toolCallId: string) => void;
+  readonly prepareElevation: (name: string, args: JsonObject, tier: ToolElevation["tier"], ctx: ExtensionToolContext, toolCallId: string) =>
     PreparedToolElevation | Block | undefined;
-  readonly validateElevation: (name: string, originalArgs: JsonObject, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext) => boolean;
+  readonly validateElevation: (name: string, originalArgs: JsonObject, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext, toolCallId: string) => boolean;
   readonly executeDefault: (input: SandboxBypassReviewInput, signal: AbortSignal | undefined,
     onUpdate: Parameters<HostToolDefinition["execute"]>[3], ctx: ExtensionToolContext) => ReturnType<HostToolDefinition["execute"]>;
   readonly recordExecution: (input: {
     readonly sessionId: string;
     readonly toolCallId: string;
     readonly targetToolName: string;
-    readonly actionDigest: string;
     readonly executionMode: "host" | "sandbox";
     readonly state: "completed" | "failed";
     readonly impact: "known" | "unknown";
@@ -186,7 +187,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     if (hostTool === undefined) {
       return { block: true, reason: options.renderReason("HOST_EXECUTION_UNAVAILABLE") };
     }
-    const preparedElevation = options.prepareElevation(input.toolName, args, input.tier, ctx);
+    const preparedElevation = options.prepareElevation(input.toolName, args, input.tier, ctx, `${toolCallId}:sandbox-bypass-target`);
     if (preparedElevation === undefined) {
       return { block: true, reason: options.renderReason("SANDBOX_DENIED") };
     }
@@ -239,7 +240,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     return request;
   }
 
-  async function execute(
+  async function executePinned(
     toolCallId: string,
     _input: Static<typeof parameters>,
     signal: AbortSignal | undefined,
@@ -306,42 +307,14 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     if (ctx.cwd !== request.cwd) {
       throw hostCheckFailure(request, "post-approval-validation", "working directory changed");
     }
-    if (options.mode(ctx) !== request.mode) {
-      throw hostCheckFailure(request, "post-approval-validation", "permission mode changed");
-    }
-    if (options.policyRevision(ctx) !== request.policyRevision) {
-      throw hostCheckFailure(request, "post-approval-validation", "policy revision changed");
-    }
     if (ctx.sessionManager.getSessionId() !== request.sessionId) {
       throw hostCheckFailure(request, "post-approval-validation", "session changed");
     }
-    const currentTarget = findUniqueTool(api, request.targetToolName);
-    const currentHostTool = options.resolveHostTool(request.targetToolName, request.schema);
-    if (
-      currentTarget === undefined || currentTarget.parameters !== request.schema ||
-      currentTarget.sourceInfo.path !== request.sourcePath || currentTarget.exposure !== request.exposure ||
-      currentTarget.description !== request.toolDescription ||
-      currentHostTool !== request.hostTool || currentHostTool?.execute !== request.hostExecute
-    ) {
-      throw hostCheckFailure(request, "tool-revalidation", "registered tool definition changed");
-    }
     if (signal?.aborted || ctx.signal?.aborted) throw new Error("Operation aborted");
-    if (!options.validateElevation(request.targetToolName, request.originalArguments, request.arguments, request.elevation, ctx)) {
-      throw hostCheckFailure(request, "target-revalidation", "target path, arguments, or policy changed");
+    if (!options.validateElevation(request.targetToolName, request.originalArguments, request.arguments, request.elevation, ctx, request.targetToolCallId)) {
+      throw hostCheckFailure(request, "target-revalidation", "target path or execution availability changed");
     }
 
-    const actionDigest = jsonDigest({
-      sessionId: request.sessionId,
-      requestToolCallId: toolCallId,
-      toolCallId: request.targetToolCallId,
-      toolName: request.targetToolName,
-      arguments: request.arguments,
-      originalArguments: request.originalArguments,
-      toolDescription: request.toolDescription,
-      sourcePath: request.sourcePath,
-      policyRevision: request.policyRevision,
-      elevation: request.elevation,
-    });
     let result: Awaited<ReturnType<CallableTool["execute"]>>;
     try {
       result = await invoke();
@@ -350,7 +323,6 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
         sessionId: ctx.sessionManager.getSessionId(),
         toolCallId: request.targetToolCallId,
         targetToolName: request.targetToolName,
-        actionDigest,
         executionMode: request.elevation.tier === "host" ? "host" : "sandbox",
         state: "failed",
         impact: "unknown",
@@ -362,13 +334,28 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       sessionId: ctx.sessionManager.getSessionId(),
       toolCallId: request.targetToolCallId,
       targetToolName: request.targetToolName,
-      actionDigest,
       executionMode: request.elevation.tier === "host" ? "host" : "sandbox",
       state: result.isError === true ? "failed" : "completed",
       impact: "known",
       ...(result.isError === true ? { code: "execution-failed" } : {}),
     });
     return result;
+  }
+
+  async function execute(
+    toolCallId: string,
+    input: Static<typeof parameters>,
+    signal: AbortSignal | undefined,
+    onUpdate: Parameters<HostToolDefinition["execute"]>[3],
+    ctx: ExtensionToolContext,
+  ) {
+    const targetToolCallId = `${toolCallId}:sandbox-bypass-target`;
+    await options.pinExecution?.(ctx, targetToolCallId, input.toolName);
+    try {
+      return await executePinned(toolCallId, input, signal, onUpdate, ctx);
+    } finally {
+      options.releaseExecution?.(ctx, targetToolCallId);
+    }
   }
 
   return {

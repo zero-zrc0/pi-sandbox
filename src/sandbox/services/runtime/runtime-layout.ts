@@ -10,7 +10,6 @@ export type RuntimeFileRole =
 export interface RuntimeFileEntry {
   readonly role: RuntimeFileRole;
   readonly path: string;
-  readonly sha256: string;
   readonly executable: boolean;
 }
 

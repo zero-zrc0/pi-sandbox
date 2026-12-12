@@ -241,7 +241,6 @@ async function shellAssessment(
     toolName: call.toolName,
     registrationRevision:
       options.registrationRevision ?? sandbox?.executionBinding.revision ?? "unspecified",
-    actionDigest: call.digest,
     additionalChecks: additional,
     ...(sandbox ? { sandbox } : {}),
   });

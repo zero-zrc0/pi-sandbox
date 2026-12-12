@@ -1,4 +1,4 @@
-import { freezeJson, jsonDigest, type JsonValue } from "../../json";
+import { freezeJson, type JsonValue } from "../../json";
 import {
   CAPTURES,
   STATES,
@@ -45,26 +45,22 @@ export function prepareStep(
 
   for (const candidate of data) {
     if (!isRecord(candidate)) return { ok: false, reason: "invalid-unit" };
-    if (!hasExactKeys(candidate, ["toolCallId", "unitId", "actionDigest", "reason"])) {
+    if (!hasExactKeys(candidate, ["toolCallId", "unitId", "reason"])) {
       return { ok: false, reason: "invalid-unit" };
     }
     const toolCallId = nonEmptyString(candidate.toolCallId);
     const unitId = nonEmptyString(candidate.unitId);
-    const actionDigest = nonEmptyString(candidate.actionDigest);
     const reason = nonEmptyString(candidate.reason);
-    if (!toolCallId || !unitId || !actionDigest || !reason) {
+    if (!toolCallId || !unitId || !reason) {
       return { ok: false, reason: "invalid-unit" };
     }
     if (reason.length > MAX_REASON_LENGTH) return { ok: false, reason: "invalid-unit" };
     const call = callsById.get(toolCallId);
     if (!call) return { ok: false, reason: "unknown-tool-call-id" };
-    if (actionDigest !== call.digest) {
-      return { ok: false, reason: "unit-action-mismatch" };
-    }
     if (seenUnits.has(unitId)) return { ok: false, reason: "duplicate-unit" };
     seenUnits.add(unitId);
     const list = grouped.get(toolCallId) ?? [];
-    list.push(freezeTree({ toolCallId, unitId, actionDigest, reason }));
+    list.push(freezeTree({ toolCallId, unitId, reason }));
     grouped.set(toolCallId, list);
   }
 
@@ -94,11 +90,9 @@ export function prepareStep(
         : { parentToolCallId: call.parentToolCallId }),
       toolName: call.toolName,
       arguments: call.arguments,
-      argumentsDigest: call.argumentsDigest,
       ...(call.hostExecutionRequest === undefined
         ? {}
         : { hostExecutionRequest: call.hostExecutionRequest }),
-      digest: call.digest,
       decision: "unknown" as const,
       source: "structure-analysis",
       reason: analysisReason,
@@ -117,11 +111,10 @@ export function prepareStep(
     stepKey: capture.stepKey,
     sessionId: capture.sessionId,
     sourceEntryId: capture.sourceEntryId,
-    captureDigest: capture.digest,
     revision: 1,
     calls,
   };
-  const state = freezeTree({ ...facts, digest: jsonDigest(facts) });
+  const state = freezeTree(facts);
   STATES.add(state);
   return { ok: true, state };
 }

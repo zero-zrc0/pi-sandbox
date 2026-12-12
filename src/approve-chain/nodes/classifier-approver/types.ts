@@ -52,10 +52,7 @@ export interface DecisionVerdictEvent {
 export type DecisionNodeEvent = DecisionClassifierEvent | DecisionVerdictEvent;
 
 /**
- * How the node acquires reviewer context. Experimental and subject to change.
- * `llm` mirrors the LLM approver's cursor discipline (delta reads after a
- * committed read, commit on a fully accepted batch, invalidate on failure);
- * `decision` keeps the legacy full re-read without cursor advancement.
+ * Legacy configuration values. Both select the full current session history.
  */
 export type DecisionContextAcquisition = "llm" | "decision";
 
@@ -83,7 +80,6 @@ export interface DecisionApproverNodeDependencies {
     readonly revisions: ReviewRevisions;
     readonly calls: readonly {
       readonly toolCallId: string;
-      readonly actionDigest: string;
       readonly call: CallState;
     }[];
   }) => boolean;

@@ -24,6 +24,10 @@ import { prepareSandboxRuntime } from "./host/permission-ui";
 import { registerPermissionCommand } from "./host/permission-command";
 import { createPermissionExtension } from "./host/pi-extension";
 import { createPublicationFactory } from "./host/publication";
+import { createProjectRuleLearning } from "./host/project-rule-learning";
+import { reconcileProjectRules } from "./host/project-rule-reconcile";
+import { projectRulesLocation, resolvePiRoot, resolveProjectIdentity } from "#approve-chain/policy/project-rules/identity";
+import { FileProjectRulesStore } from "#approve-chain/policy/project-rules/storage";
 import { runtimeFor, type SessionRuntime } from "./host/session-runtime";
 import { PathNormalizer } from "#approve-chain/path/path-normalizer";
 import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
@@ -53,8 +57,8 @@ import {
 
 /**
  * C2 capability hand-off (approval-chain v4 §2, priority 60). The execution layer
- * states what it can confine; the decision node binds the receipt to the frozen
- * call digest. An unavailable backend simply contributes nothing, so C2 stays
+ * states what it can confine; the decision node receives the capability for
+ * the current call. An unavailable backend simply contributes nothing, so C2 stays
  * off unless both the trusted config and the host agree.
  */
 function sandboxRunCapability(
@@ -62,8 +66,9 @@ function sandboxRunCapability(
   sessionId: string,
   workspaceRoot: string,
   generation: number,
+  toolCallId?: string,
 ): SandboxRunCapability | undefined {
-  const capability = execution.sandboxCapability(sessionId);
+  const capability = execution.sandboxCapability(sessionId, toolCallId);
   if (!capability.available) return undefined;
   return {
     backend: capability.backend,
@@ -138,19 +143,15 @@ export default function registerPermissionExtension(
   const codemodeToolInfo = (name: string) => api.getAllTools().find((tool) => tool.name === name);
   const codemodeExecutor = createCodemodeHostToolExecutor({
     supervisor: codemodeSupervisor,
-    resolveBackend: (ctx) => runtimeForCtx(ctx).owner.snapshot({
-      sessionId: ctx.sessionManager.getSessionId(),
-    }).config.mode === "full-access" ? "full-access" : "restricted",
-    resolveSensitivePaths: ctx => collectSensitivePaths({ agentDirectory: getAgentDir(), cwd: ctx.cwd,
-      denyPaths: runtimeForCtx(ctx).owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.execution.denyPaths }),
+    resolveBackend: (ctx, toolCallId) => execution.snapshotForCall(ctx, toolCallId).config.mode === "full-access" ? "full-access" : "restricted",
+    resolveSensitivePaths: (ctx, toolCallId) => collectSensitivePaths({ agentDirectory: getAgentDir(), cwd: ctx.cwd,
+      denyPaths: execution.snapshotForCall(ctx, toolCallId).config.execution.denyPaths }),
     getToolNamespace: (name) => codemodeToolInfo(name)?.namespace,
     getToolGuidelines: (name) => codemodeToolInfo(name)?.promptGuidelines ?? [],
     appendEntry: (customType, data) => api.appendEntry(customType, data),
     captureValidityGuard: (ctx) => {
       const sessionId = ctx.sessionManager.getSessionId();
-      const revision = execution.configurationRevision(ctx);
-      return () => ctx.sessionManager.getSessionId() === sessionId &&
-        execution.configurationRevision(ctx) === revision;
+      return () => ctx.sessionManager.getSessionId() === sessionId;
     },
     modelsEnabled: true,
   });
@@ -160,8 +161,10 @@ export default function registerPermissionExtension(
     mode: (ctx) => runtimeForCtx(ctx).owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
     policyRevision: (ctx) => execution.configurationRevision(ctx),
     resolveHostTool: (name, schema) => execution.resolveHostTool(name, schema),
-    prepareElevation: (name, args, tier, ctx) => execution.prepareElevation(name, args, tier, ctx),
-    validateElevation: (name, originalArgs, args, elevation, ctx) => execution.validateElevation(name, originalArgs, args, elevation, ctx),
+    pinExecution: (ctx, toolCallId, toolName) => execution.pinElevation(ctx, toolCallId, toolName),
+    releaseExecution: (ctx, toolCallId) => execution.releaseElevation(ctx, toolCallId),
+    prepareElevation: (name, args, tier, ctx, toolCallId) => execution.prepareElevation(name, args, tier, ctx, toolCallId),
+    validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
     executeDefault: (input, signal, onUpdate, ctx) => execution.executeDefault(input, signal, onUpdate, ctx),
     recordExecution: (event) => {
       try {
@@ -184,13 +187,32 @@ export default function registerPermissionExtension(
     agentDir,
     reviewDebug,
     isReviewDebugEnabledForSession: reviewDebugEnabledForSession,
-    clearSession: (sessionId) => bypass.clearSession(sessionId),
   });
 
   const host = createPermissionExtension({
     publications,
     analysis,
     captureStep,
+    learning: {
+      create(input) {
+        const identity = resolveProjectIdentity({ cwd: input.ctx.cwd });
+        if (identity === undefined) return { dispose: () => undefined };
+        const location = projectRulesLocation(identity, resolvePiRoot({ agentDir }));
+        const store = new FileProjectRulesStore({ ...location, identity });
+        return createProjectRuleLearning({ identity, store, tools: getAllTools,
+          execution: (ctx, toolCallId) => {
+            const snapshot = execution.snapshotForCall(ctx, toolCallId);
+            const enabled = snapshot.config.experimental.sandboxEnabled && snapshot.config.mode !== "full-access";
+            const capability = execution.sandboxCapability(ctx.sessionManager.getSessionId(), toolCallId);
+            return { platform: process.platform, sandbox: { enabled, backend: enabled ? capability.backend : "host",
+              configuration: snapshot.config.execution } };
+          },
+          judge: (_ctx, publication) => publication.learningModel === undefined
+            ? undefined : `${publication.learningModel.provider}/${publication.learningModel.id}`,
+          reconcile: reconcileProjectRules,
+        }).create(input);
+      },
+    },
     sessionPathApproval: ({ sessionId, toolName, arguments: args, selectedFilePath, cwd }) => {
       const runtime = runtimes.get(sessionId);
       if (runtime === undefined) return undefined;
@@ -237,7 +259,7 @@ export default function registerPermissionExtension(
     },
     audit: createReviewDebugAuditObserver(reviewDebug, reviewDebugEnabledForSession),
     runChain: runApprovalChain,
-    sandboxRun: (input) => sandboxRunCapability(execution, input.sessionId, input.workspaceRoot, input.generation),
+    sandboxRun: (input) => sandboxRunCapability(execution, input.sessionId, input.workspaceRoot, input.generation, input.toolCallId),
     sessionPaths: (sessionId) => {
       const runtime = runtimes.get(sessionId);
       return runtime === undefined

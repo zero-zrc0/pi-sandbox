@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, Message } from "@earendil-works/pi-ai";
 import type {
   ApprovalEvidence,
   ChainCallMaterial,
@@ -21,16 +21,19 @@ export interface LlmMaterialInput {
   readonly historyVersion: number;
   readonly captureSeq: number;
   readonly revision: number;
-  readonly representation: "full" | "delta";
+  readonly representation: "full";
   readonly mode: string;
   readonly authorization: readonly {
     readonly sourceEntryId: string;
     readonly text: string;
   }[];
+  /** Source entry of each attached image, in attachment order. */
+  readonly imageSourceEntryIds?: readonly string[];
   readonly guidance: readonly LlmGuidance[];
   readonly projectRules?: LlmProjectRulesSnapshot;
   readonly historyEvidence: readonly ApprovalEvidence[];
   readonly historyOmitted: boolean;
+  readonly authorizationOmitted?: boolean;
   readonly calls: readonly ChainCallMaterial[];
 }
 
@@ -41,7 +44,6 @@ function evidenceEntry(entry: ApprovalEvidence): {
   readonly toolName?: string;
   readonly toolCallId?: string;
   readonly toolPart?: "call" | "result";
-  readonly digest: string;
 } {
   return {
     id: entry.id,
@@ -50,7 +52,6 @@ function evidenceEntry(entry: ApprovalEvidence): {
     ...(entry.toolName === undefined ? {} : { toolName: entry.toolName }),
     ...(entry.toolCallId === undefined ? {} : { toolCallId: entry.toolCallId }),
     ...(entry.toolPart === undefined ? {} : { toolPart: entry.toolPart }),
-    digest: entry.digest,
   };
 }
 
@@ -59,9 +60,8 @@ export function serializeMaterialEvidenceEntry(entry: ApprovalEvidence): string 
 }
 
 /**
- * Render the complete material for one LLM judgement. Full reads include the
- * budget-selected fixed history; delta reads include only appended evidence.
- * In both cases authorization and every pending original call stay complete.
+ * Render the complete material for one LLM judgement, including budget-selected
+ * history, authorization and every pending original call.
  */
 export function renderMaterial(input: LlmMaterialInput): string {
   const document = {
@@ -91,6 +91,15 @@ export function renderMaterial(input: LlmMaterialInput): string {
       source: "user",
       text: entry.text,
     })),
+    ...(input.authorizationOmitted === true ? {
+      authorizationOmissionNotice: "Some earlier user messages were omitted to fit the request budget. The authorization shown may be incomplete; do not assume omitted user instructions do not exist.",
+    } : {}),
+    ...(input.imageSourceEntryIds === undefined || input.imageSourceEntryIds.length === 0 ? {} : {
+      imageAttachments: {
+        instruction: "Attached images follow the 【image】 markers in authorization order; each source entry ID identifies the user message containing that image.",
+        sourceEntryIds: input.imageSourceEntryIds,
+      },
+    }),
     guidance: input.guidance.map((entry) => ({
       path: entry.path,
       trusted: entry.trusted,
@@ -138,8 +147,6 @@ export function renderMaterial(input: LlmMaterialInput): string {
       decision: call.decision,
       source: call.source,
       ...(call.reason === undefined ? {} : { reason: call.reason }),
-      argumentsDigest: call.argumentsDigest,
-      actionDigest: call.digest,
       history: call.history.map((record) => ({
         revision: record.revision,
         nodeId: record.nodeId,
@@ -165,11 +172,22 @@ export function renderMaterial(input: LlmMaterialInput): string {
     outputRequirement:
       "Reply with a single JSON object as your entire message text and nothing else — no Markdown " +
       "fences, no prose, and no tool calls. Its top-level results array must contain exactly one entry " +
-      "per pendingOriginalCall listed above, in any order, each echoing that call's exact toolCallId and " +
-      "actionDigest with a verdict of approve, deny, or defer; reason and learning stay optional. " +
+      "per pendingOriginalCall listed above, in any order, each echoing that call's exact toolCallId " +
+      "with a verdict of approve, deny, or defer; reason and learning stay optional. " +
       "Approve authorizes exactly that call as it is, under the decision and execution tier the host " +
       "selected before this review. Deny rejects the whole call and needs a reason. Defer submits no " +
-      "review and leaves the call to the next reviewer.",
+      "review and leaves the call to the next reviewer." +
+      (input.projectRules !== undefined && input.mode === "auto-review"
+        ? " Only when the user's original words explicitly authorize a persistent rule for this exact call, " +
+          "an approved or denied result may include learning: {\"create\":[{\"effect\":\"allow\",\"scope\":\"exact_action\"," +
+          "\"actionRef\":\"current-action\",\"sourceEntryId\":\"the user entry id\",\"quote\":\"exact user words\"," +
+          "\"confidence\":0.95}]}. Use effect allow for an approval and deny for a prohibition. " +
+          "Quote the user's words verbatim and omit learning when persistence, scope, or " +
+          "authorization is uncertain. A normal task request or one-time approval is not a persistent grant. " +
+          "For an explicit persistent revocation of a listed rule, learning may instead include " +
+          "{\"revoke\":[{\"ruleId\":\"the listed rule id\",\"sourceEntryId\":\"the user entry id\"," +
+          "\"quote\":\"exact user words\",\"confidence\":0.95}]}. Never infer a revocation from silence."
+        : ""),
   };
   return JSON.stringify(document);
 }
@@ -178,13 +196,12 @@ export function systemMessage(rubric: string, timestamp: number): Message {
   return Object.freeze({ role: "system", content: rubric, timestamp }) as Message;
 }
 
-export function userMaterialMessage(material: string, timestamp: number): Message {
-  return Object.freeze({ role: "user", content: material, timestamp }) as Message;
+export function userMaterialMessage(material: string, timestamp: number, images: readonly ImageContent[] = []): Message {
+  return Object.freeze({ role: "user", content: images.length === 0 ? material : [{ type: "text", text: material }, ...images], timestamp }) as Message;
 }
 
 export interface LlmVerdictItem {
   readonly toolCallId: string;
-  readonly actionDigest: string;
   readonly verdict: "approve" | "deny" | "defer";
   readonly reason?: string;
   readonly learning?: unknown;
@@ -258,15 +275,15 @@ function readVerdictJson(
 
 /**
  * Reconcile one batch reply against the frozen pending calls. Every expected
- * call is answered exactly once with a matching action digest; the count is
+ * call is answered exactly once by toolCallId; the count is
  * the host's expectation, never a model-reported total. Any deviation —
- * missing, duplicate, extra, equal-count different ids, digest mismatch, or a
+ * missing, duplicate, extra, equal-count different ids, or a
  * non-JSON body — is a whole-batch technical failure; the node never publishes
  * a partial allow.
  */
 export function parseBatchVerdicts(
   reply: AssistantMessage,
-  expected: readonly { readonly toolCallId: string; readonly actionDigest: string }[],
+  expected: readonly { readonly toolCallId: string }[],
 ): BatchParse {
   const read = readVerdictJson(reply);
   if (!read.ok) return read;
@@ -290,13 +307,9 @@ export function parseBatchVerdicts(
     if (bytes > MAX_BATCH_RESPONSE_BYTES) return { ok: false, reason: "llm-response-too-large" };
     const item = raw as Record<string, unknown>;
     const toolCallId = item.toolCallId;
-    const actionDigest = item.actionDigest;
     const verdict = item.verdict;
     const reason = item.reason;
     if (typeof toolCallId !== "string" || toolCallId.length === 0) {
-      return { ok: false, reason: "llm-invalid-response" };
-    }
-    if (typeof actionDigest !== "string" || actionDigest.length === 0) {
       return { ok: false, reason: "llm-invalid-response" };
     }
     if (verdict !== "approve" && verdict !== "deny" && verdict !== "defer") {
@@ -308,7 +321,6 @@ export function parseBatchVerdicts(
     if (byCall.has(toolCallId)) return { ok: false, reason: "llm-duplicate-item" };
     byCall.set(toolCallId, Object.freeze({
       toolCallId,
-      actionDigest,
       verdict,
       ...(reason === undefined ? {} : { reason }),
       ...(item.learning === undefined ? {} : { learning: item.learning }),
@@ -316,12 +328,8 @@ export function parseBatchVerdicts(
   }
 
   const expectedById = new Map(expected.map((entry) => [entry.toolCallId, entry]));
-  for (const [toolCallId, item] of byCall) {
-    const expectedCall = expectedById.get(toolCallId);
-    if (expectedCall === undefined) return { ok: false, reason: "llm-unknown-item" };
-    if (item.actionDigest !== expectedCall.actionDigest) {
-      return { ok: false, reason: "llm-identity-mismatch" };
-    }
+  for (const toolCallId of byCall.keys()) {
+    if (!expectedById.has(toolCallId)) return { ok: false, reason: "llm-unknown-item" };
   }
   const missing = expected.filter((entry) => !byCall.has(entry.toolCallId));
   if (missing.length > 0) return { ok: false, reason: "llm-incomplete-results" };

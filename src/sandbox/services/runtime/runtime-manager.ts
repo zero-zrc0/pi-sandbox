@@ -175,8 +175,7 @@ export class SandboxRuntimeManager {
           protocolVersion: this.options.protocolVersion,
           installed: scan.candidates,
           releases: this.options.catalog.runtimes,
-          matchesRelease: (installed, release) => installed.catalogEntry?.version === release.version &&
-            installed.catalogEntry.archiveSha256 === release.archiveSha256,
+          matchesRelease: (installed, release) => installed.catalogEntry?.version === release.version,
         });
         let runtime: ResolvedRuntimeFiles | undefined;
         if (selected.kind === "unavailable") {

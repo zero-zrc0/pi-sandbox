@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import {
   applyNodeResult,
   captureStep,
@@ -16,7 +15,6 @@ import type { SessionReviewPort } from "#approve-chain/step/run-step-chain";
 import { BUILTIN_SESSION_MEMORY_NODE } from "#approve-chain/nodes/ids";
 
 const ARGS = { command: "example" };
-const ARGS_DIGEST = reviewDigest(ARGS);
 
 const POLICY: NodeIdentity = { id: "builtin/policy", priority: null };
 const MEMORY: NodeIdentity = { id: BUILTIN_SESSION_MEMORY_NODE, priority: null };
@@ -43,7 +41,7 @@ function prepare(call: FixtureCall = {}): StepState {
       toolCallId,
       toolName: "bash",
       arguments: ARGS,
-      argumentsDigest: ARGS_DIGEST,
+
       ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
     }],
   });
@@ -51,7 +49,7 @@ function prepare(call: FixtureCall = {}): StepState {
   const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((entry) => ({
     toolCallId: entry.toolCallId,
     unitId: `${entry.toolCallId}:u0`,
-    actionDigest: entry.digest,
+
     reason: "analysis fragment",
   })));
   if (!prepared.ok) throw new Error(`prepare failed: ${prepared.reason}`);

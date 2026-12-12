@@ -167,8 +167,6 @@ function makeRecord(
   return {
     requestId: request?.requestId ?? "unknown",
     toolCallId: request?.toolCallId ?? "unknown",
-    actionDigest: request?.actionDigest ?? "unknown",
-    planDigest: request?.plan.digest ?? "unknown",
     generation,
     toolName: request?.toolName ?? "unknown",
     started,

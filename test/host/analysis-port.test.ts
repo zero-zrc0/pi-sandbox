@@ -53,10 +53,8 @@ function capture(): StepCapture {
       toolCallId: "call-1",
       toolName: "bash",
       arguments: { command: "ls" },
-      argumentsDigest: "a".repeat(64),
-      digest: "digest-call-1",
+
     }],
-    digest: "capture-digest-1",
   } as unknown as StepCapture;
 }
 

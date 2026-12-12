@@ -79,8 +79,6 @@ export interface LocalAssessment {
 /** The immutable invocation facts a host capability must bind its proof to. */
 export interface AssessmentInvocationSnapshot {
   readonly invocation: AssessmentInvocationFacts;
-  /** Digest of the full invocation plus the effective Shell interpretation. */
-  readonly actionDigest: string;
   readonly shell?: {
     readonly language: "bash" | "unknown";
     readonly command: string;
@@ -95,7 +93,6 @@ export type BoundAssessmentExecution = Extract<
 
 /** Conflicts checked against a particular captured MCP registration/action. */
 export interface McpConflictFacts {
-  readonly actionDigest: string;
   readonly toolName: string;
   readonly registrationRevision: string;
   readonly conflicts: readonly string[];
@@ -114,15 +111,12 @@ export interface ShellSandboxCapability {
   readonly enforcesAllLimits: boolean;
   /** A host-owned name for the boundary actually enforced. */
   readonly boundary: string;
-  /** The exact immutable action and scope covered by this host proof. */
-  readonly actionDigest: string;
   readonly executionBinding: BoundAssessmentExecution;
   readonly reason?: string;
 }
 
 /** The host's proof that this MCP call reaches the captured registered tool. */
 export interface McpExecutionCapability {
-  readonly actionDigest: string;
   readonly executionBinding: BoundAssessmentExecution;
 }
 

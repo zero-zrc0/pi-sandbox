@@ -147,6 +147,102 @@ describe("managed host MCP transports", () => {
     expect(JSON.parse((second.content[0] as { text: string }).text)).toMatchObject({ calls: 1 });
   });
 
+  it("drains a sent request on the old connection while a replacement starts", async () => {
+    let current = revision();
+    let sent = 0;
+    const managed = new ManagedMcpTransports({ revision: () => current, onRequest: () => { sent += 1; } });
+    managers.push(managed);
+    await managed.synchronize();
+    const old = new McpClient({ name: "old-batch", version: "1" }); clients.push(old);
+    await old.connect(managed.createTransport(entry(), process.cwd(), undefined));
+    let settled = false;
+    const pending = old.callTool("ping", { delayMs: 1000 }).finally(() => { settled = true; });
+    await waitFor(() => sent === 1);
+    current = "r2";
+    await managed.synchronize();
+
+    const replacement = new McpClient({ name: "new-batch", version: "1" }); clients.push(replacement);
+    await replacement.connect(managed.createTransport(entry(), process.cwd(), undefined));
+    const newResult = await replacement.callTool("ping", {});
+    expect(settled).toBe(false);
+    const oldResult = await pending;
+    const oldFacts = JSON.parse((oldResult.content[0] as { text: string }).text);
+    const newFacts = JSON.parse((newResult.content[0] as { text: string }).text);
+    expect(oldFacts.calls).toBe(1);
+    expect(newFacts.calls).toBe(1);
+    expect(oldFacts.pid).not.toBe(newFacts.pid);
+    expect(await waitForProcessGone(oldFacts.pid)).toBe(true);
+  });
+
+  it("closes a retired connection after its in-flight request is cancelled", async () => {
+    let current = revision();
+    let sent = 0;
+    const managed = new ManagedMcpTransports({ revision: () => current, onRequest: () => { sent += 1; } });
+    managers.push(managed);
+    await managed.synchronize();
+    const client = new McpClient({ name: "cancel-old-batch", version: "1" }); clients.push(client);
+    await client.connect(managed.createTransport(entry(), process.cwd(), undefined));
+    const first = await client.callTool("ping", {});
+    const pid = JSON.parse((first.content[0] as { text: string }).text).pid as number;
+    const abort = new AbortController();
+    const pending = client.callTool("ping", { delayMs: 1000 }, { signal: abort.signal });
+    await waitFor(() => sent === 2);
+    current = "r2";
+    await managed.synchronize();
+    abort.abort();
+    await expect(pending).rejects.toThrow();
+    expect(await waitForProcessGone(pid)).toBe(true);
+  });
+
+  it("retains an old batch even if its connection opens after the configuration changes", async () => {
+    let current = revision();
+    let bound: string | undefined;
+    const managed = new ManagedMcpTransports({
+      revision: () => current,
+      boundRevision: () => bound,
+      allowRetired: candidate => candidate === bound,
+    });
+    managers.push(managed);
+    await managed.synchronize();
+    const release = managed.retainRevision("r1");
+    current = "r2";
+    await managed.synchronize();
+    let drained = false;
+    const waiting = managed.waitForRetired().then(() => { drained = true; });
+    bound = "r1";
+    const old = new McpClient({ name: "late-old-batch", version: "1" }); clients.push(old);
+    await old.connect(managed.createTransport(entry(), process.cwd(), undefined));
+    const result = await old.callTool("ping", {});
+    expect(JSON.parse((result.content[0] as { text: string }).text).calls).toBe(1);
+    expect(drained).toBe(false);
+    release();
+    await waiting;
+    expect(drained).toBe(true);
+  });
+
+  it("waits only for revisions that preceded each configuration change", async () => {
+    let current = "r1";
+    const { managed } = manager(() => current);
+    await managed.synchronize();
+    const releaseFirst = managed.retainRevision("r1");
+    current = "r2";
+    await managed.synchronize();
+    let firstDone = false;
+    const firstWait = managed.waitForRetired().then(() => { firstDone = true; });
+    const releaseSecond = managed.retainRevision("r2");
+    current = "r3";
+    await managed.synchronize();
+    let secondDone = false;
+    const secondWait = managed.waitForRetired().then(() => { secondDone = true; });
+    releaseFirst();
+    await firstWait;
+    expect(firstDone).toBe(true);
+    expect(secondDone).toBe(false);
+    releaseSecond();
+    await secondWait;
+    expect(secondDone).toBe(true);
+  });
+
   it("exposes managed stdio stderr to Pi's connection diagnostics", async () => {
     const { managed } = manager(revision);
     const transport = managed.createTransport({ name: "fixture", source: "test", config: {

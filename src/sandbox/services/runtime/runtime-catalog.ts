@@ -12,7 +12,6 @@ export interface RuntimeResourceEntry extends RuntimeCandidate {
   readonly url: string;
   readonly archiveFormat: "tar.gz";
   readonly archiveSizeBytes: number;
-  readonly archiveSha256: string;
   readonly files: readonly RuntimeFileEntry[];
 }
 
@@ -21,7 +20,6 @@ export interface RuntimeCatalog {
   readonly runtimes: readonly RuntimeResourceEntry[];
 }
 
-const HASH = /^[0-9a-f]{64}$/u;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 function object(value: unknown, label: string): Record<string, unknown> {
@@ -102,15 +100,13 @@ function files(value: unknown, targetPlatform: string): readonly RuntimeFileEntr
   if (!expected) throw new Error(`runtime files are unsupported for ${targetPlatform}`);
   const result = value.map((item, index): RuntimeFileEntry => {
     const entry = object(item, `runtime file ${index}`);
-    exactKeys(entry, ["role", "path", "sha256", "executable"], `runtime file ${index}`);
+    exactKeys(entry, ["role", "path", "executable"], `runtime file ${index}`);
     const role = text(entry.role, `runtime file ${index} role`) as RuntimeFileRole;
     const required = expected[role];
     if (!required || entry.path !== required.path || entry.executable !== required.executable) {
       throw new Error(`runtime file ${index} does not match the fixed ${targetPlatform} file layout`);
     }
-    const sha256 = text(entry.sha256, `runtime file ${index} sha256`);
-    if (!HASH.test(sha256)) throw new Error(`runtime file ${index} sha256 is invalid`);
-    return { role, path: required.path, sha256, executable: required.executable };
+    return { role, path: required.path, executable: required.executable };
   });
   const roles = new Set(result.map(item => item.role));
   if (roles.size !== result.length || roles.size !== Object.keys(expected).length) {
@@ -125,7 +121,7 @@ function resource(value: unknown, index: number): RuntimeResourceEntry {
   exactKeys(entry, [
     "version", "stable", "platform", "arch", "protocolVersion", "minPluginVersion",
     "maxPluginVersionExclusive", "backendId", "url", "archiveFormat", "archiveSizeBytes",
-    "archiveSha256", "files",
+    "files",
   ], label);
   const targetPlatform = platform(entry.platform);
   const version = stableVersion(entry.version, `${label} version`);
@@ -142,8 +138,6 @@ function resource(value: unknown, index: number): RuntimeResourceEntry {
     throw new Error(`${label} archiveSizeBytes is outside the allowed limit`);
   }
   if (entry.archiveFormat !== "tar.gz") throw new Error(`${label} archiveFormat is unsupported`);
-  const archiveSha256 = text(entry.archiveSha256, `${label} archiveSha256`);
-  if (!HASH.test(archiveSha256)) throw new Error(`${label} archiveSha256 is invalid`);
   const runtimeFiles = files(entry.files, targetPlatform);
   const backendId = text(entry.backendId, `${label} backendId`);
   const expectedBackendId = targetPlatform === "linux" || targetPlatform === "win32"
@@ -164,7 +158,6 @@ function resource(value: unknown, index: number): RuntimeResourceEntry {
     url: trustedReleaseUrl(entry.url),
     archiveFormat: "tar.gz",
     archiveSizeBytes: Number(entry.archiveSizeBytes),
-    archiveSha256,
     files: runtimeFiles,
   };
 }

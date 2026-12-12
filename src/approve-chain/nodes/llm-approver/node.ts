@@ -15,7 +15,6 @@ import {
   estimateJsonStringContentTokenQuarters,
   estimateTextTokenQuarters,
   estimateTextTokens,
-  hasUnpairedToolResults,
   historySelectableEvidence,
   measureRequestTokenQuarters,
   projectCallMaterial,
@@ -38,18 +37,13 @@ import {
   captureModel,
   captureProfile,
   captureProjectRules,
-  compatibilityFingerprint,
 } from "#approve-chain/nodes/llm-approver/profile";
 import {
   awaitSignal,
-  conversationRounds,
-  createConversationStore,
   createKeyedQueue,
   createSettlementAdmission,
   linkSignals,
   trackSettlement,
-  type ConversationLease,
-  type ReviewerConversation,
 } from "#approve-chain/nodes/llm-approver/runtime";
 import type {
   LlmApproverNodeDependencies,
@@ -57,16 +51,12 @@ import type {
   LlmProjectRulesSnapshot,
   LlmReviewerProfile,
 } from "#approve-chain/nodes/llm-approver/types";
-import { freezeJson } from "../../../json";
 import { shellTargetReview } from "#approve-chain/services/tool-analysis/shell-target-review";
 
 export const LLM_APPROVER_NODE_ID = "builtin/llm-approver";
 
-const DEFAULT_MAX_REVIEWERS = 32;
-const DEFAULT_REVIEWER_RETENTION_MS = 30 * 60_000;
 const DEFAULT_MAX_QUEUE_LENGTH = 8;
 const DEFAULT_QUEUE_WAIT_MS = 30_000;
-const DEFAULT_MAX_CONVERSATION_ROUNDS = 8;
 const DEFAULT_MAX_UNSETTLED_COMPLETIONS = 8;
 
 export interface LlmApproverNode extends ChainNode {
@@ -93,16 +83,6 @@ function reasonFor(item: LlmVerdictItem): Reason | undefined {
   return { code: "UNKNOWN_DENIED", detail };
 }
 
-/**
- * The recovery scope one failed round leaves behind, for the single recovery
- * owner to undo.
- */
-interface RoundRecovery {
-  owner?: string;
-  consumer?: string;
-  conversation?: { forceFull: boolean };
-}
-
 /** Facts every continuation round of one evaluation shares. */
 interface RoundScope {
   readonly step: StepContext;
@@ -123,15 +103,10 @@ interface RoundRequest {
 }
 
 /**
- * One continuation round while it owns the consumer: the selection it will
- * commit, the conversation base it extends, both leases, and the captured
- * request. Queue use, Full selection, success install, failure recovery and
- * release all hang off this one object inside the node.
+ * One review round with its session selection, queue lease and request.
  */
 interface ContinuationRound {
   readonly selection: ContextSelection;
-  readonly conversation: ReviewerConversation;
-  readonly conversationLease: ConversationLease;
   readonly queueRelease: () => void;
   readonly request: RoundRequest;
 }
@@ -150,12 +125,6 @@ export function createLlmApproverNode(
   const now = deps.now ?? Date.now;
   const estimateTokens = deps.estimateTokens ?? estimateTextTokens;
   const bounds = deps.bounds ?? {};
-  const maxReviewers = boundedInteger(
-    bounds.maxReviewers,
-    DEFAULT_MAX_REVIEWERS,
-    1,
-    DEFAULT_MAX_REVIEWERS,
-  );
   const maxQueueLength = boundedInteger(
     bounds.maxQueueLength,
     DEFAULT_MAX_QUEUE_LENGTH,
@@ -168,30 +137,12 @@ export function createLlmApproverNode(
     1,
     DEFAULT_QUEUE_WAIT_MS,
   );
-  const maxConversationRounds = boundedInteger(
-    bounds.maxConversationRounds,
-    DEFAULT_MAX_CONVERSATION_ROUNDS,
-    1,
-    DEFAULT_MAX_CONVERSATION_ROUNDS,
-  );
   const maxUnsettledCompletions = boundedInteger(
     bounds.maxUnsettledCompletions,
     DEFAULT_MAX_UNSETTLED_COMPLETIONS,
     1,
     32,
   );
-  const retentionMs = boundedInteger(
-    bounds.retentionMs,
-    DEFAULT_REVIEWER_RETENTION_MS,
-    1,
-    DEFAULT_REVIEWER_RETENTION_MS,
-  );
-
-  const conversations = createConversationStore({
-    maxReviewers,
-    retentionMs,
-    now,
-  });
   const queue = createKeyedQueue({
     now,
     maxQueueLength,
@@ -232,7 +183,6 @@ export function createLlmApproverNode(
         revisions: facts.revisions,
         calls: calls.map((call) => ({
           toolCallId: call.toolCallId,
-          actionDigest: call.digest,
           call,
         })),
       }) === true;
@@ -240,21 +190,6 @@ export function createLlmApproverNode(
       current = false;
     }
     if (!current) throw new Error("stale-input");
-  }
-
-  /**
-   * The single failure-recovery owner for rounds: a technical failure forces
-   * the next round to rebuild from Full, invalidates the consumer's context,
-   * and lets the finally in the round release queue and conversation.
-   */
-  function recoverFailure(failure: RoundRecovery): void {
-    if (failure.conversation !== undefined) failure.conversation.forceFull = true;
-    if (failure.owner !== undefined || failure.consumer !== undefined) {
-      deps.context.invalidate({
-        ...(failure.owner === undefined ? {} : { owner: failure.owner }),
-        ...(failure.consumer === undefined ? {} : { consumer: failure.consumer }),
-      });
-    }
   }
 
   function budgetFor(profile: LlmReviewerProfile, messages: readonly Message[]) {
@@ -270,17 +205,9 @@ export function createLlmApproverNode(
     });
   }
 
-  function messagesFor(
-    full: boolean,
-    previous: readonly Message[],
-    profile: LlmReviewerProfile,
-    material: string,
-    timestamp: number,
-  ): Message[] {
-    const base = full || previous.length === 0
-      ? [systemMessage(profile.rubric, timestamp)]
-      : [...previous];
-    return [...base, userMaterialMessage(material, timestamp)];
+  function messagesFor(profile: LlmReviewerProfile, material: string, timestamp: number,
+    images: readonly import("@earendil-works/pi-ai").ImageContent[]): Message[] {
+    return [systemMessage(profile.rubric, timestamp), userMaterialMessage(material, timestamp, images)];
   }
 
   function materialFor(input: {
@@ -291,7 +218,9 @@ export function createLlmApproverNode(
     readonly projectRules: LlmProjectRulesSnapshot | undefined;
     readonly historyEvidence: ContextSelection["evidence"];
     readonly historyOmitted: boolean;
+    readonly authorizationOmitted: boolean;
     readonly calls: readonly ChainCallMaterial[];
+    readonly imageSourceEntryIds?: readonly string[];
   }): string {
     return renderMaterial({
       owner: input.selection.owner,
@@ -301,10 +230,12 @@ export function createLlmApproverNode(
       representation: input.selection.mode,
       mode: input.facts.mode,
       authorization: input.selection.authorization,
+      ...(input.imageSourceEntryIds === undefined ? {} : { imageSourceEntryIds: input.imageSourceEntryIds }),
       guidance: input.profile.guidance,
       ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
       historyEvidence: input.historyEvidence,
       historyOmitted: input.historyOmitted,
+      authorizationOmitted: input.authorizationOmitted,
       calls: input.calls,
     });
   }
@@ -361,16 +292,12 @@ export function createLlmApproverNode(
   }
 
   /**
-   * Enter one continuation round: pick the continuation base (Full or the
-   * accepted conversation), take the consumer's queue slot and a conversation
-   * lease, then select the budgeted history and capture the exact request.
+   * Enter one review round, take the consumer's queue slot and select history.
    * Everything acquired here is released again if entering fails.
    */
   async function enterRound(
     scope: RoundScope,
-    failure: RoundRecovery,
   ): Promise<ContinuationRound> {
-    failure.consumer = scope.consumer;
     const begun = deps.context.begin({
       facts: scope.facts,
       consumer: scope.consumer,
@@ -378,7 +305,7 @@ export function createLlmApproverNode(
       ...(scope.step.deadlineAt === null ? {} : { deadline: scope.step.deadlineAt }),
     });
     if (!begun.ok) throw new Error(`context-${begun.reason}`);
-    let selection = begun.selection;
+    const selection = begun.selection;
 
     const queueDeadline = scope.step.deadlineAt ?? (now() + queueWaitMs);
     const acquired = await queue.acquire(scope.consumer, {
@@ -386,60 +313,35 @@ export function createLlmApproverNode(
       deadline: queueDeadline,
     });
     if (!acquired.ok) throw new Error(acquired.reason);
-    const conversationLease = conversations.acquire(scope.consumer, now());
-    if (conversationLease === undefined) {
-      acquired.release();
-      throw new Error("reviewer-capacity");
-    }
-    const conversation = conversationLease.state;
-    failure.consumer = scope.consumer;
-    failure.conversation = conversation;
     try {
       const afterQueue = stopReason(scope.signal, scope.step.deadlineAt);
       if (afterQueue) throw new Error(afterQueue);
 
-      let full = selection.mode === "full";
-      if (
-        !full && (
-          conversation.messages.length === 0 ||
-          conversation.forceFull ||
-          conversation.generation !== selection.generation ||
-          conversationRounds(conversation.messages) >= maxConversationRounds ||
-          // A delta boundary that cuts a call/result pair cannot prove the
-          // pairing against the accepted conversation; rebuild from Full
-          // instead of sending an isolated result.
-          hasUnpairedToolResults(selection.evidence)
-        )
-      ) {
-        const forced = deps.context.begin({
-          facts: scope.facts,
-          consumer: scope.consumer,
-          forceFull: true,
-          signal: scope.signal,
-          ...(scope.step.deadlineAt === null ? {} : { deadline: scope.step.deadlineAt }),
-        });
-        if (!forced.ok) throw new Error(`context-${forced.reason}`);
-        selection = forced.selection;
-        full = true;
-      }
-
       const timestamp = now();
       const callMaterials = scope.calls.map(call => callMaterial(call, scope.step));
+      let authorization = selection.authorization;
+      let userOmitted = false;
       const buildRequest = (
         historyEvidence: ContextSelection["evidence"],
         historyOmitted: boolean,
       ) => {
+        const supportsImages = Array.isArray(scope.model.input) && scope.model.input.includes("image");
+        const images = supportsImages ? authorization.flatMap(entry => entry.images ?? []) : [];
+        const imageSourceEntryIds = supportsImages
+          ? authorization.flatMap(entry => (entry.images ?? []).map(() => entry.sourceEntryId)) : [];
         const material = materialFor({
-          selection,
+          selection: { ...selection, authorization },
           facts: scope.facts,
           revision: scope.revision,
           profile: scope.profile,
           projectRules: scope.projectRules,
           historyEvidence,
           historyOmitted,
+          authorizationOmitted: userOmitted,
           calls: callMaterials,
+          imageSourceEntryIds,
         });
-        const messages = messagesFor(full, conversation.messages, scope.profile, material, timestamp);
+        const messages = messagesFor(scope.profile, material, timestamp, images);
         const budget = budgetFor(scope.profile, messages);
         return { messages, budget };
       };
@@ -450,6 +352,15 @@ export function createLlmApproverNode(
         if (fullRequest.budget.ok) {
           return { request: { messages: fullRequest.messages, outputTokens: fullRequest.budget.outputTokens } };
         }
+
+        // User messages take priority over optional history. If they alone do
+        // not fit, discard the oldest ones until the required current call fits.
+        const historyWasOmitted = evidence.length > 0;
+        while (authorization.length > 0 && !buildRequest([], historyWasOmitted).budget.ok) {
+          authorization = authorization.slice(1);
+          userOmitted = true;
+        }
+        if (!buildRequest([], historyWasOmitted).budget.ok) return undefined;
 
         if (estimateTokens === estimateTextTokens && fullRequest.budget.reason === "context-window-exceeded") {
           const profile = scope.profile;
@@ -495,62 +406,19 @@ export function createLlmApproverNode(
         if (!selectedRequest.budget.ok) return undefined;
         return { request: { messages: selectedRequest.messages, outputTokens: selectedRequest.budget.outputTokens } };
       };
-      let selectedRequest = selectRequest();
-      if (selectedRequest === undefined && !full) {
-        const forced = deps.context.begin({
-          facts: scope.facts,
-          consumer: scope.consumer,
-          forceFull: true,
-          signal: scope.signal,
-          ...(scope.step.deadlineAt === null ? {} : { deadline: scope.step.deadlineAt }),
-        });
-        if (!forced.ok) throw new Error(`context-${forced.reason}`);
-        selection = forced.selection;
-        full = true;
-        selectedRequest = selectRequest();
-      }
+      const selectedRequest = selectRequest();
 
       if (selectedRequest === undefined) throw new Error("llm-full-context-too-large");
 
       return {
         selection,
-        conversation,
-        conversationLease,
         queueRelease: acquired.release,
         request: selectedRequest.request,
       };
     } catch (error) {
-      conversationLease.release(now());
       acquired.release();
       throw error;
     }
-  }
-
-  /**
-   * Install a successful round: commit the context cursor and, in the same
-   * synchronous section, install the accepted conversation so the two can
-   * never drift apart. The continuation keeps the model's own plain assistant
-   * JSON text message with its identity, usage and completion metadata — no
-   * simulated tool call and no receipt is ever constructed.
-   */
-  function installRoundSuccess(
-    round: ContinuationRound,
-    scope: RoundScope,
-    reply: AssistantMessage,
-  ): void {
-    const committed = deps.context.commit(round.selection, {
-      signal: scope.signal,
-      ...(scope.step.deadlineAt === null ? {} : { deadline: scope.step.deadlineAt }),
-    });
-    if (!committed.ok) throw new Error(committed.reason);
-    round.conversation.messages = [
-      ...round.request.messages,
-      freezeJson(reply) as unknown as AssistantMessage,
-    ];
-    round.conversation.generation = committed.generation;
-    round.conversation.forceFull = false;
-    round.conversation.completedReviewCount += 1;
-    round.conversation.lastUsedAt = now();
   }
 
   function acceptRoundLearning(scope: RoundScope, items: readonly LlmVerdictItem[]): void {
@@ -594,14 +462,10 @@ export function createLlmApproverNode(
   }
 
   /**
-   * Run one continuation round for an already-captured step: enter, send the
-   * body-protocol request, reconcile the whole batch, map and preflight the
-   * decisions, then commit context and conversation together. Any failure is
-   * recovered by the single recovery owner; the finally releases the queue and
-   * the conversation reference.
+   * Run one review round, reconcile the batch and release the queue.
    */
-  async function runRound(scope: RoundScope, failure: RoundRecovery): Promise<NodeResult> {
-    const round = await enterRound(scope, failure);
+  async function runRound(scope: RoundScope): Promise<NodeResult> {
+    const round = await enterRound(scope);
     try {
       verifyFacts(scope.facts, scope.calls);
       const sendStop = stopReason(scope.signal, scope.step.deadlineAt);
@@ -622,7 +486,6 @@ export function createLlmApproverNode(
 
       const expected = scope.calls.map((call) => ({
         toolCallId: call.toolCallId,
-        actionDigest: call.digest,
       }));
       const parsed = parseBatchVerdicts(reply, expected);
       if (!parsed.ok) throw new Error(parsed.reason);
@@ -651,12 +514,10 @@ export function createLlmApproverNode(
       }, "reviewer");
       if (!preflight.ok) throw new Error(preflight.reason);
 
-      installRoundSuccess(round, scope, reply);
       acceptRoundLearning(scope, parsed.items);
 
       return result;
     } finally {
-      round.conversationLease.release(now());
       round.queueRelease();
     }
   }
@@ -666,7 +527,6 @@ export function createLlmApproverNode(
       const calls = pendingCalls(step.state);
       if (calls.length === 0) return { decisions: [] };
       const linked = linkSignals(step.signal, lifetime.signal);
-      const failure: RoundRecovery = {};
       try {
         const initialStop = stopReason(linked.signal, step.deadlineAt);
         if (initialStop) throw new Error(initialStop);
@@ -679,7 +539,6 @@ export function createLlmApproverNode(
         }
         if (facts === undefined) throw new Error("session-context-unavailable");
         if (facts.mode !== "auto-review") return { decisions: [] };
-        failure.owner = facts.view.owner;
 
         const afterResolve = stopReason(linked.signal, step.deadlineAt);
         if (afterResolve) throw new Error(afterResolve);
@@ -720,8 +579,7 @@ export function createLlmApproverNode(
           }
         }
 
-        const fingerprint = compatibilityFingerprint(profile, projectRules);
-        const consumer = `${LLM_APPROVER_NODE_ID}\u0000${fingerprint}`;
+        const consumer = `${LLM_APPROVER_NODE_ID}\u0000${facts.view.sessionId}\u0000${facts.view.owner}`;
 
         return await runRound({
           step,
@@ -733,10 +591,7 @@ export function createLlmApproverNode(
           projectRules,
           consumer,
           revision: step.state.revision,
-        }, failure);
-      } catch (error) {
-        recoverFailure(failure);
-        throw error;
+        });
       } finally {
         linked.dispose();
       }
@@ -747,7 +602,6 @@ export function createLlmApproverNode(
       disposed = true;
       lifetime.abort();
       queue.dispose();
-      conversations.clear();
     },
   });
 }

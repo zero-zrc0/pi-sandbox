@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +6,6 @@ import { parseRuntimeCatalog, type RuntimeResourceEntry } from "#sandbox/service
 import { downloadRuntimeArchive } from "#sandbox/services/runtime/runtime-download";
 
 const temporaryDirectories: string[] = [];
-const hash = "c".repeat(64);
 
 function directory(): string {
   const path = mkdtempSync(join(tmpdir(), "runtime-download-test-"));
@@ -30,13 +28,13 @@ function release(bytes: Buffer): RuntimeResourceEntry {
       url: "https://github.com/sirzero/pi-sandbox/releases/download/v1.0.0/linux-x64.tar.gz",
       archiveFormat: "tar.gz",
       archiveSizeBytes: bytes.byteLength,
-      archiveSha256: createHash("sha256").update(bytes).digest("hex"),
+
       files: [
-        { role: "linuxLauncher", path: "linux-sandbox", sha256: hash, executable: true },
-        { role: "egressBridge", path: "linux-egress-bridge", sha256: hash, executable: true },
-        { role: "bubblewrap", path: "bwrap", sha256: hash, executable: true },
-        { role: "bubblewrapLicense", path: "bwrap.LICENSE", sha256: hash, executable: false },
-        { role: "runtimeManifest", path: "runtime.json", sha256: hash, executable: false },
+        { role: "linuxLauncher", path: "linux-sandbox", executable: true },
+        { role: "egressBridge", path: "linux-egress-bridge", executable: true },
+        { role: "bubblewrap", path: "bwrap", executable: true },
+        { role: "bubblewrapLicense", path: "bwrap.LICENSE", executable: false },
+        { role: "runtimeManifest", path: "runtime.json", executable: false },
       ],
     }],
   }).runtimes[0]!;
@@ -47,7 +45,7 @@ afterEach(() => {
 });
 
 describe("downloadRuntimeArchive", () => {
-  it("resumes a partial archive with Range and validates the completed digest", async () => {
+  it("resumes a partial archive with Range and validates its size", async () => {
     const bytes = Buffer.from("abcdef");
     const entry = release(bytes);
     const stagingDirectory = directory();
@@ -81,6 +79,27 @@ describe("downloadRuntimeArchive", () => {
       stagingDirectory: directory(),
       fetch: async () => new Response(null, { status: 302, headers: { location: "https://evil.example/runtime.tar.gz" } }),
     })).rejects.toThrow("trusted GitHub release host");
+  });
+
+  it("restarts a partial download when its HTTP validator changes", async () => {
+    const entry = release(Buffer.from("abcdef"));
+    const stagingDirectory = directory();
+    let calls = 0;
+    const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      calls += 1;
+      const headers = new Headers(init?.headers);
+      if (calls === 1) return new Response("abc", { headers: { etag: '"old"', "content-length": "6" } });
+      if (calls === 2) {
+        expect(headers.get("range")).toBe("bytes=3-");
+        return new Response("XYZ", { status: 206, headers: { etag: '"new"', "content-range": "bytes 3-5/6" } });
+      }
+      expect(headers.has("range")).toBe(false);
+      return new Response("uvwxyz", { headers: { etag: '"new"', "content-length": "6" } });
+    };
+    await expect(downloadRuntimeArchive({ entry, stagingDirectory, fetch })).rejects.toThrow("can be resumed");
+    const path = await downloadRuntimeArchive({ entry, stagingDirectory, fetch });
+    expect(readFileSync(path, "utf8")).toBe("uvwxyz");
+    expect(calls).toBe(3);
   });
 
   it("stops an oversized response before reporting progress or retaining its partial file", async () => {

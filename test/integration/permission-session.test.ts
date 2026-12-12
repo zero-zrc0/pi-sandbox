@@ -1,5 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,7 +16,7 @@ type TestMode = "default" | "read-only" | "full-access";
 
 async function openSession(
   layout: ReturnType<typeof createTestLayout>,
-  config: { readonly mode: TestMode | "auto-review"; readonly policy?: unknown; readonly sandboxTools?: readonly unknown[]; readonly execution?: unknown; readonly experimental?: { readonly sandboxEnabled: boolean }; readonly approver?: unknown; readonly approval?: unknown },
+  config: { readonly mode: TestMode | "auto-review"; readonly policy?: unknown; readonly sandboxTools?: readonly unknown[]; readonly execution?: unknown; readonly experimental?: { readonly sandboxEnabled: boolean }; readonly approver?: unknown; readonly approval?: unknown; readonly learning?: { readonly enabled: boolean } },
   extensionPaths: readonly string[] = [],
   sessionId?: string,
   agentDir = layout.agent,
@@ -323,10 +322,10 @@ it("reviews one Pi batch once and delivers each call's own result", { timeout: 3
     ], { stopReason: "toolUse" }),
     (context) => {
       const material = JSON.parse(context.messages.at(-1)?.content as string);
-      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string; actionDigest: string }>;
+      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string }>;
       batches.push(calls.map((call) => call.toolCallId));
       return fauxAssistantMessage(JSON.stringify({ results: calls.map((call) => ({
-        toolCallId: call.toolCallId, actionDigest: call.actionDigest,
+        toolCallId: call.toolCallId,
         verdict: call.toolCallId === "approved-call" ? "approve" : "deny",
       })) }));
     },
@@ -341,6 +340,307 @@ it("reviews one Pi batch once and delivers each call's own result", { timeout: 3
   ]);
   expect(readFileSync(allowed, "utf8")).toBe("approved");
   expect(existsSync(denied)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+it("learns an exact project rule in a Pi session and reuses it for a later batch", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-project-rule-session");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review", learning: { enabled: true },
+    policy: { tool: { write: "ask" } }, approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => session.dispose());
+  const path = join(layout.workspace, "notes.txt");
+  const quote = `以后允许写入 ${path}`;
+  const rulesFile = join(layout.root, "project-rules.json");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path, content: "same" }, { id: "learn-first" }), { stopReason: "toolUse" }),
+    context => {
+      const material = JSON.parse(context.messages.at(-1)?.content as string);
+      const authorization = material.authorization as Array<{ sourceEntryId: string; text: string }>;
+      const source = authorization.find(entry => entry.text.includes(quote));
+      if (source === undefined) throw new Error("user authorization was not sent to the reviewer");
+      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "learn-first", verdict: "approve",
+        learning: { create: [{ effect: "allow", scope: "exact_action", actionRef: "current-action",
+          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
+    },
+    async () => {
+      await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
+      return fauxAssistantMessage(fauxToolCall("write", { path, content: "same" }, { id: "learn-second" }), { stopReason: "toolUse" });
+    },
+    fauxAssistantMessage(fauxToolCall("write", { path, content: "different" }, { id: "learn-changed" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "learn-changed", verdict: "deny", reason: "different input" }] })),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt(quote);
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "learn-first", isError: false }, { toolCallId: "learn-second", isError: false },
+    { toolCallId: "learn-changed", isError: true },
+  ]);
+  expect(model.state.callCount).toBe(6);
+  expect(errors).toEqual([]);
+});
+
+it("does not reuse a learned Pi file rule after its symlink changes target", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-project-rule-symlink");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review", learning: { enabled: true },
+    policy: { tool: { read: "ask" } }, approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => session.dispose());
+  const first = join(layout.workspace, "first");
+  const second = join(layout.workspace, "second");
+  const link = join(layout.workspace, "link");
+  mkdirSync(first); mkdirSync(second);
+  writeFileSync(join(first, "file.txt"), "first target");
+  writeFileSync(join(second, "file.txt"), "second target");
+  symlinkSync(first, link, "dir");
+  const path = join(link, "file.txt");
+  const quote = `以后允许读取 ${path}`;
+  const rulesFile = join(layout.root, "project-rules.json");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("read", { path }, { id: "link-first" }), { stopReason: "toolUse" }),
+    context => {
+      const material = JSON.parse(context.messages.at(-1)?.content as string);
+      const source = (material.authorization as Array<{ sourceEntryId: string; text: string }>).find(entry => entry.text.includes(quote));
+      if (source === undefined) throw new Error("missing authorization");
+      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "link-first", verdict: "approve",
+        learning: { create: [{ effect: "allow", scope: "exact_action", actionRef: "current-action",
+          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
+    },
+    async () => {
+      await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
+      unlinkSync(link);
+      symlinkSync(second, link, "dir");
+      return fauxAssistantMessage(fauxToolCall("read", { path }, { id: "link-second" }), { stopReason: "toolUse" });
+    },
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "link-second", verdict: "deny", reason: "changed target" }] })),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt(quote);
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "link-first", isError: false, content: [{ text: "first target" }] },
+    { toolCallId: "link-second", isError: true },
+  ]);
+  expect(model.state.callCount).toBe(5);
+  expect(errors).toEqual([]);
+});
+
+it("does not reuse a learned Pi shell rule after its symlink changes target", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-project-rule-shell-symlink");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review", learning: { enabled: true },
+    policy: { tool: { bash: "ask" } }, approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => session.dispose());
+  const first = join(layout.workspace, "first");
+  const second = join(layout.workspace, "second");
+  const link = join(layout.workspace, "link");
+  mkdirSync(first); mkdirSync(second);
+  writeFileSync(join(first, "file.txt"), "first target");
+  writeFileSync(join(second, "file.txt"), "second target");
+  symlinkSync(first, link, "dir");
+  const path = join(link, "file.txt");
+  const quote = `以后允许读取 ${path}`;
+  const rulesFile = join(layout.root, "project-rules.json");
+  let sameAttempts = 0;
+  let lastSameReviewed = false;
+  let retargeted = false;
+  const followUp = (context: Parameters<Extract<Parameters<typeof model.setResponses>[0][number], (...args: any[]) => unknown>>[0]) => {
+    let material: any;
+    try { material = JSON.parse(context.messages.at(-1)?.content as string); } catch { material = undefined; }
+    if (Array.isArray(material?.rules) && Array.isArray(material?.authorization) && !material.pendingOriginalCalls) {
+      return fauxAssistantMessage(JSON.stringify({ outcome: "still-applicable", confidence: 1 }));
+    }
+    if (Array.isArray(material?.pendingOriginalCalls)) {
+      const id = material.pendingOriginalCalls[0].toolCallId as string;
+      if (id === "link-second") return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: id, verdict: "deny" }] }));
+      lastSameReviewed = true;
+      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: id, verdict: "approve" }] }));
+    }
+    if (retargeted) return fauxAssistantMessage("Done");
+    if (sameAttempts > 0 && !lastSameReviewed) {
+      unlinkSync(link); symlinkSync(second, link, "dir");
+      retargeted = true;
+      return fauxAssistantMessage(fauxToolCall("bash", { command: `cat ${path}` }, { id: "link-second" }), { stopReason: "toolUse" });
+    }
+    if (++sameAttempts > 10) throw new Error("learned rule never became applicable");
+    lastSameReviewed = false;
+    return fauxAssistantMessage(fauxToolCall("bash", { command: `cat ${path}` }, { id: `link-same-${sameAttempts}` }), { stopReason: "toolUse" });
+  };
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("bash", { command: `cat ${path}` }, { id: "link-first" }), { stopReason: "toolUse" }),
+    context => {
+      const material = JSON.parse(context.messages.at(-1)?.content as string);
+      const source = (material.authorization as Array<{ sourceEntryId: string; text: string }>).find(entry => entry.text.includes(quote));
+      if (source === undefined) throw new Error("missing authorization");
+      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "link-first", verdict: "approve",
+        learning: { create: [{ effect: "allow", scope: "exact_action", actionRef: "current-action",
+          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
+    },
+    async () => {
+      await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
+      sameAttempts = 1;
+      return fauxAssistantMessage(fauxToolCall("bash", { command: `cat ${path}` }, { id: "link-same-1" }), { stopReason: "toolUse" });
+    },
+    ...Array.from({ length: 30 }, () => followUp),
+  ]);
+  await session.prompt(quote);
+  const results = session.messages.filter(message => message.role === "toolResult");
+  expect(results[0]).toMatchObject({ toolCallId: "link-first", isError: false });
+  expect(results.at(-2)).toMatchObject({ toolCallId: `link-same-${sameAttempts}`, isError: false });
+  expect(results.at(-1)).toMatchObject({ toolCallId: "link-second", isError: true });
+  expect(retargeted).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+it("blocks a shell call when its target changes while approval is pending", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-shell-approval-target");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review", policy: { tool: { bash: "ask" } },
+    approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => session.dispose());
+  const first = join(layout.workspace, "first");
+  const second = join(layout.workspace, "second");
+  const link = join(layout.workspace, "link");
+  mkdirSync(first); mkdirSync(second);
+  writeFileSync(join(first, "file.txt"), "first");
+  writeFileSync(join(second, "file.txt"), "second");
+  symlinkSync(first, link, "dir");
+  const path = join(link, "file.txt");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("bash", { command: `cat ${path}` }, { id: "changing-shell" }), { stopReason: "toolUse" }),
+    () => {
+      unlinkSync(link); symlinkSync(second, link, "dir");
+      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "changing-shell", verdict: "approve" }] }));
+    },
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt(`读取 ${path}`);
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "changing-shell", isError: true },
+  ]);
+  expect(errors).toEqual([]);
+});
+
+it("learns an explicit project denial and applies it to the next Pi batch", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-project-rule-deny");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review", learning: { enabled: true },
+    policy: { tool: { read: "ask" } }, approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => session.dispose());
+  const path = join(layout.workspace, "protected.txt");
+  writeFileSync(path, "content");
+  const quote = `以后禁止读取 ${path}`;
+  const rulesFile = join(layout.root, "project-rules.json");
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("read", { path }, { id: "deny-first" }), { stopReason: "toolUse" }),
+    context => {
+      const material = JSON.parse(context.messages.at(-1)?.content as string);
+      const source = (material.authorization as Array<{ sourceEntryId: string; text: string }>).find(entry => entry.text.includes(quote));
+      if (source === undefined) throw new Error("user authorization was not sent to the reviewer");
+      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "deny-first", verdict: "deny", reason: "user prohibition",
+        learning: { create: [{ effect: "deny", scope: "exact_action", actionRef: "current-action",
+          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
+    },
+    async () => {
+      await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
+      return fauxAssistantMessage(fauxToolCall("read", { path }, { id: "deny-second" }), { stopReason: "toolUse" });
+    },
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt(quote);
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "deny-first", isError: true }, { toolCallId: "deny-second", isError: true },
+  ]);
+  expect(model.state.callCount).toBe(4);
+  expect(errors).toEqual([]);
+});
+
+it("finishes an approval already in progress when Pi reloads the session", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-permission-live-reload");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review", policy: { tool: { write: "ask" } },
+    approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => session.dispose());
+  const path = join(layout.workspace, "before-reload.txt");
+  const laterPath = join(layout.workspace, "after-reload.txt");
+  let release!: () => void;
+  let reviewStarted = false;
+  let reloading!: Promise<void>;
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path, content: "old batch" }, { id: "reload-old" }), { stopReason: "toolUse" }),
+    async () => {
+      reviewStarted = true;
+      await new Promise<void>(resolve => { release = resolve; });
+      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "reload-old", verdict: "approve" }] }));
+    },
+    () => {
+      return fauxAssistantMessage(fauxToolCall("write", { path: laterPath, content: "new batch" }, { id: "reload-new" }), { stopReason: "toolUse" });
+    },
+    fauxAssistantMessage("Done"),
+  ]);
+  const running = session.prompt("Write before-reload.txt.");
+  await vi.waitFor(() => expect(reviewStarted).toBe(true));
+  writeFileSync(join(layout.agent, "extensions", "pi-sandbox", "config.json"), JSON.stringify({ mode: "read-only" }));
+  reloading = session.reload();
+  release();
+  await Promise.all([running, reloading]);
+  expect(session.messages.find(message => message.role === "toolResult" && message.toolCallId === "reload-old"))
+    .toMatchObject({ isError: false });
+  expect(readFileSync(path, "utf8")).toBe("old batch");
+  expect(session.messages.find(message => message.role === "toolResult" && message.toolCallId === "reload-new"))
+    .toMatchObject({ isError: true, content: [{ text: "Read-only mode denied this call." }] });
+  expect(existsSync(laterPath)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+
+it("finishes an in-flight MCP request before Pi reloads the server configuration", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-mcp-live-reload");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const serverFile = fileURLToPath(new URL("../sandbox/fixtures/mcp-server.mjs", import.meta.url));
+  const marker = join(layout.workspace, "mcp-started");
+  const configFile = join(layout.agent, "mcp.json");
+  const writeServer = (version: string) => writeFileSync(configFile, JSON.stringify({ mcpServers: { fixture: {
+    command: process.execPath, args: [serverFile], exposure: "direct",
+    env: { PI_MCP_FIXTURE_VERSION: version, PI_MCP_START_MARKER: marker },
+  } } }));
+  writeServer("old");
+  const { session, model, errors } = await openSession(layout, { mode: "full-access" });
+  t.onTestFinished(() => session.dispose());
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("mcp__fixture__ping", { delayMs: 500 }, { id: "mcp-reload-old" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("mcp__fixture__ping", {}, { id: "mcp-reload-new" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("New request finished."),
+  ]);
+  const first = session.prompt("Call the fixture server.");
+  await vi.waitFor(() => expect(existsSync(marker)).toBe(true));
+  writeServer("new");
+  await Promise.all([first, session.reload()]);
+  const results = session.messages.filter(message => message.role === "toolResult");
+  expect(results.find(result => result.toolCallId === "mcp-reload-old")).toMatchObject({ isError: false,
+    content: [{ text: expect.stringContaining('"version":"old"') }] });
+  expect(results.find(result => result.toolCallId === "mcp-reload-new")).toMatchObject({ isError: false,
+    content: [{ text: expect.stringContaining('"version":"new"') }] });
+  for (const result of results) expect(JSON.stringify(result.content)).toContain('\\"calls\\":1');
   expect(errors).toEqual([]);
 });
 
@@ -375,10 +675,10 @@ it("excludes a call blocked by another extension before the Pi batch is reviewed
     ], { stopReason: "toolUse" }),
     (context) => {
       const material = JSON.parse(context.messages.at(-1)?.content as string);
-      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string; actionDigest: string }>;
+      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string }>;
       batches.push(calls.map((call) => call.toolCallId));
       return fauxAssistantMessage(JSON.stringify({ results: calls.map((call) => ({
-        toolCallId: call.toolCallId, actionDigest: call.actionDigest, verdict: "approve",
+        toolCallId: call.toolCallId, verdict: "approve",
       })) }));
     },
     fauxAssistantMessage("Done"),
@@ -418,10 +718,10 @@ it("reviews one Pi batch even when its calls contain more than 256 units", { tim
     ], { stopReason: "toolUse" }),
     (context) => {
       const material = JSON.parse(context.messages.at(-1)?.content as string);
-      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string; actionDigest: string }>;
+      const calls = material.pendingOriginalCalls as Array<{ toolCallId: string }>;
       batches.push(calls.map(call => call.toolCallId));
       return fauxAssistantMessage(JSON.stringify({ results: calls.map(call => ({ toolCallId: call.toolCallId,
-        actionDigest: call.actionDigest, verdict: call.toolCallId === "approved-call" ? "approve" : "deny" })) }));
+        verdict: call.toolCallId === "approved-call" ? "approve" : "deny" })) }));
     },
     fauxAssistantMessage("Done"),
   ]);
@@ -654,9 +954,7 @@ function installWindowsSessionRuntime(agentDir: string): void {
     const files = release.files.filter(file => file.role !== "runtimeManifest");
     const releaseManifest = JSON.stringify({ schemaVersion: 1, version: release.version, stable, platform, arch,
       protocolVersion, minPluginVersion, maxPluginVersionExclusive, backendId, files }, null, 2) + "\n";
-    const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
-    const matchesRelease = sha256(releaseManifest) === release.files.find(file => file.role === "runtimeManifest")?.sha256 &&
-      files.every(file => source.files[file.role] !== undefined && sha256(readFileSync(source.files[file.role]!)) === file.sha256);
+    const matchesRelease = files.every(file => source.files[file.role] !== undefined);
     if (matchesRelease) {
       manifest = releaseManifest;
       version = release.version;

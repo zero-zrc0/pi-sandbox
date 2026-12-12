@@ -77,8 +77,7 @@ function callOf(overrides: Partial<LearningCallFacts> = {}): LearningCallFacts {
     toolName: "bash",
     parentToolCallId: undefined,
     arguments: Object.freeze({ command: "ls" }),
-    argumentsDigest: "arguments-digest",
-    digest: "call-digest",
+
     units: Object.freeze([unitOf()]),
     ...overrides,
   };
@@ -435,18 +434,26 @@ describe("accept requirements", () => {
     expect(fixture.learning.pendingCount).toBe(0);
   });
 
-  it("rejects a verdict that is not allow", () => {
+  it("accepts a denial candidate and rejects a deferred verdict", () => {
     const deny = createFixture();
     const denyIds = deny.beginStaged();
     deny.accept(denyIds.attemptId, "call-1", { verdict: "deny" });
-    expect(acceptFailureReasons(deny)).toEqual(["invalid-verdict"]);
-    expect(deny.collector.discardedAttempts).toContain(denyIds.attemptId);
+    expect(acceptFailureReasons(deny)).toEqual([]);
+    expect(deny.learning.pendingCount).toBe(1);
 
     const ask = createFixture();
     const askIds = ask.beginStaged();
     ask.accept(askIds.attemptId, "call-1", { verdict: "ask" });
     expect(acceptFailureReasons(ask)).toEqual(["invalid-verdict"]);
     expect(ask.learning.pendingCount).toBe(0);
+  });
+
+  it("discards a denial candidate if the final decision becomes allow", async () => {
+    const fixture = createFixture();
+    const ids = fixture.beginStaged();
+    fixture.accept(ids.attemptId, "call-1", { verdict: "deny" });
+    expectReason(await fixture.finalize({ calls: [finalCallOf({ decision: "allow" })] }), "not-final-deny");
+    expect(fixture.commit.callCount).toBe(0);
   });
 
   it("rejects every mode except auto-review", () => {
@@ -1019,25 +1026,6 @@ describe("finalize validation", () => {
     expect(fixture.learning.pendingCount).toBe(0);
   });
 
-  it("rejects a digest mismatch against the accepted facts", async () => {
-    const fixture = createFixture();
-    fixture.acceptStaged("call-1");
-    expectReason(
-      await fixture.finalize({ calls: [finalCallOf({ digest: "different-digest" })] }),
-      "identity-mismatch",
-    );
-    expect(fixture.commit.callCount).toBe(0);
-  });
-
-  it("rejects an arguments digest mismatch against the accepted facts", async () => {
-    const fixture = createFixture();
-    fixture.acceptStaged("call-1");
-    expectReason(
-      await fixture.finalize({ calls: [finalCallOf({ argumentsDigest: "different-arguments" })] }),
-      "identity-mismatch",
-    );
-  });
-
   it("rejects a tool name mismatch against the accepted facts", async () => {
     const fixture = createFixture();
     fixture.acceptStaged("call-1");
@@ -1114,6 +1102,15 @@ describe("finalize validation", () => {
     const result = await fixture.finalize({ mode: "auto-review", revisions: revisionsOf() });
     expect(result.ok).toBe(true);
     expect(fixture.commit.callCount).toBe(1);
+  });
+
+  it("passes the finalization cancellation and deadline to the durable transaction", async () => {
+    const fixture = createFixture();
+    fixture.acceptStaged("call-1");
+    const signal = new AbortController().signal;
+    const deadline = T0 + 10_000;
+    expect((await fixture.finalize({ signal, deadline })).ok).toBe(true);
+    expect(fixture.commit.lastCall()).toMatchObject({ signal, deadline });
   });
 
   it("rejects a pending candidate that outlived its ttl", async () => {

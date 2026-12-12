@@ -9,7 +9,7 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getActiveAgentName } from "./active-agent";
-import { assembleModelNodes, type ApproverConfig } from "./model-nodes";
+import { assembleModelNodes, captureModelRegistry, type ApproverConfig } from "./model-nodes";
 import { notify } from "./permission-ui";
 import { reviewerThinking } from "./reviewer-thinking";
 import type { SessionRuntime } from "./session-runtime";
@@ -26,7 +26,8 @@ import { isReviewDebugEnabled } from "../review-debug";
 import { boundedDebugPayload } from "../review-debug";
 import { compileJudgmentInputs } from "#config/judgment-inputs";
 import type { ApprovalChainConfigOwner, ApprovalChainConfigSnapshot } from "#config/owner";
-import { jsonDigest } from "../json";
+import { canonicalJson } from "#approve-chain/policy/project-rules/types";
+import type { PolicyLoaderView } from "#config/policy-loader";
 
 
 export interface PublicationFactoryDeps {
@@ -35,16 +36,24 @@ export interface PublicationFactoryDeps {
   readonly agentDir: string;
   readonly reviewDebug: (event: Record<string, unknown>) => void;
   readonly isReviewDebugEnabledForSession: (sessionId: string) => boolean;
-  /** Release the sandbox bypass state of a session whose configuration moved. */
-  readonly clearSession: (sessionId: string) => void;
+}
+
+/** Assign a new revision when the effective policy for a session changes. */
+export function createPolicyIntentRevision(): (runtime: object, view: PolicyLoaderView) => number {
+  const revisions = new WeakMap<object, { readonly policy: string; readonly revision: number }>();
+  return (runtime, view) => {
+    const policy = canonicalJson({ scopes: view.scopes, mcpServerNames: view.mcpServerNames });
+    const previous = revisions.get(runtime);
+    if (previous?.policy === policy) return previous.revision;
+    const revision = (previous?.revision ?? 0) + 1;
+    revisions.set(runtime, { policy, revision });
+    return revision;
+  };
 }
 
 export function createPublicationFactory(deps: PublicationFactoryDeps): PublicationFactoryPort {
   const runtimeFor = (ctx: ExtensionContext): SessionRuntime => deps.resolveRuntime(ctx);
-
-function intentRevision(stamp: string): number {
-  return Number.parseInt(jsonDigest(stamp).slice(0, 8), 16);
-}
+  const intentRevision = createPolicyIntentRevision();
 function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>["config"]["approver"]): ApproverConfig {
   const judge = config.judge;
   return {
@@ -102,7 +111,6 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
       const runtime = runtimeFor(ctx);
       runtime.reportConfig.report();
       runtime.reportPolicy.report(getActiveAgentName(ctx) ?? "");
-      deps.clearSession(runtime.id);
     },
     async publish(input: PublicationFactoryInput): Promise<PermissionPublication> {
       const runtime = runtimeFor(input.ctx);
@@ -112,18 +120,30 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
       const debugEnabled = isReviewDebugEnabled(snapshot.nodeConfig.nodes);
       const agent = getActiveAgentName(input.ctx);
       const policy = runtime.policyLoader.load(agent);
+      const configuredJudge = snapshot.config.approver.judge;
+      const modelPair = configuredJudge?.type === "pi-model" && configuredJudge.provider && configuredJudge.model
+        ? { provider: configuredJudge.provider, id: configuredJudge.model }
+        : snapshot.config.approver.provider && snapshot.config.approver.model
+          ? { provider: snapshot.config.approver.provider, id: snapshot.config.approver.model }
+          : input.model === undefined ? undefined : { provider: input.model.provider, id: input.model.id };
+      const classifierPair = configuredJudge?.type === "pi-classifier"
+        ? { provider: configuredJudge.provider, modelId: configuredJudge.model } : undefined;
+      const modelRegistry = captureModelRegistry({
+        find: (provider, modelId) => input.ctx.modelRegistry.find(provider, modelId),
+        findClassifier: (provider, modelId) => input.ctx.modelRegistry.findOfType("classifier", provider, modelId),
+      }, modelPair === undefined ? undefined : { provider: modelPair.provider, modelId: modelPair.id }, classifierPair);
+      const learningModel = !snapshot.config.learning.enabled || modelPair === undefined
+        ? undefined : modelRegistry.find(modelPair.provider, modelPair.id);
       const modelNodes = assembleModelNodes({
         generation: input.generation,
         effectiveNodes: snapshot.nodeConfig.nodes,
         approver: modelApprover(snapshot.config.approver),
-        registry: {
-          find: (provider, modelId) => input.ctx.modelRegistry.find(provider, modelId),
-          findClassifier: (provider, modelId) => input.ctx.modelRegistry.findOfType("classifier", provider, modelId),
-        },
+        registry: modelRegistry,
         context: input.session.context,
         resolveSession: input.session.resolveSession,
         verifyFacts: input.session.verifyFacts,
-        ...(input.session.learning === undefined ? {} : { learning: input.session.learning }),
+        ...(snapshot.config.learning.enabled && input.session.learning !== undefined ? { learning: input.session.learning } : {}),
+        ...(snapshot.config.learning.enabled && input.session.projectRules !== undefined ? { projectRules: input.session.projectRules } : {}),
         complete: async (model, context, options) => {
           const reasoning = reviewerThinking(model);
           const startedAt = new Date().toISOString();
@@ -183,9 +203,9 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         now: Date.now,
         createLlmNode: createLlmApproverNode,
         createClassifierNode: createClassifierApproverNode,
-        ...(input.ctx.model === undefined
+        ...(input.model === undefined
           ? {}
-          : { currentModel: { provider: input.ctx.model.provider, modelId: input.ctx.model.id } }),
+          : { currentModel: { provider: input.model.provider, modelId: input.model.id } }),
       });
       // A classifier judge is authenticated per request, and Pi reports a
       // missing credential as a failed classifier result instead of rejecting.
@@ -209,7 +229,6 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
           plan: {
             effectiveNodes: snapshot.nodeConfig.nodes,
             nodeConfig: snapshot.nodeConfig,
-            configDigest: snapshot.nodeConfig.digest,
             globalConfigDir: snapshot.paths.globalConfigDir,
             projectConfigDir: snapshot.paths.projectConfigDir,
             projectTrusted: snapshot.projectTrusted,
@@ -288,8 +307,9 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         judgmentInputs,
         mode: snapshot.config.mode,
         rulesRevision: snapshot.revision,
-        intentRevision: intentRevision(policy.stamp),
+        intentRevision: intentRevision(runtime, policy),
         learningEnabled: snapshot.config.learning.enabled,
+        ...(learningModel === undefined ? {} : { learningModel }),
         commit() {
           committed = nodeCandidate.commit();
           return committed;

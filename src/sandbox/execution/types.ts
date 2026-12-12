@@ -174,8 +174,6 @@ export interface ExecutionPlan {
   readonly filesystem: readonly ExecutionFilesystemRule[];
   readonly network: NetworkScope;
   readonly metadataRead: "none" | "all";
-  /** Digest of the permission rules only; callers may reuse backend translations by this value. */
-  readonly digest: string;
 }
 
 export interface ExecutionStartParameters {
@@ -191,7 +189,6 @@ export interface SandboxExecutionRequest {
   readonly plan: ExecutionPlan;
   readonly requestId: string;
   readonly toolCallId: string;
-  readonly actionDigest: string;
   readonly sessionId: string;
   readonly toolName: string;
   readonly mode: PermissionMode;
@@ -233,8 +230,6 @@ export interface ExecutionRecord {
   readonly executionMode?: "sandbox" | "host";
   readonly requestId: string;
   readonly toolCallId: string;
-  readonly actionDigest: string;
-  readonly planDigest: string;
   readonly generation: number;
   readonly toolName: string;
   readonly started: ExecutionStarted;

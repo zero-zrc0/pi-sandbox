@@ -206,19 +206,11 @@ describe("one-time sandbox bypass tool", () => {
     expect(test.targetExecute).not.toHaveBeenCalled();
   });
 
-  it("does not execute after a denied or invalidated approval", async () => {
+  it("does not execute after a denied or failed approval", async () => {
     const denied = setup();
     denied.bypass.setReviewer(async () => ({ block: true, reason: "Human denied." }));
     await expect(denied.execute()).rejects.toThrow("Human denied.");
     expect(denied.targetExecute).not.toHaveBeenCalled();
-
-    const invalidated = setup();
-    invalidated.bypass.setReviewer(async () => {
-      invalidated.setPolicyRevision("policy-2");
-      return undefined;
-    });
-    await expect(invalidated.execute()).rejects.toThrow("Host check failed.");
-    expect(invalidated.targetExecute).not.toHaveBeenCalled();
 
     const failedReview = setup();
     failedReview.bypass.setReviewer(async () => { throw new Error("reviewer-timeout"); });

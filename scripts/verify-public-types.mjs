@@ -1,5 +1,4 @@
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -119,10 +118,9 @@ getPermissionsService();
     const nativePath = path.join(runtimeDirectory, "pi-sandbox-windows-mxc.exe");
     const mxcManifestPath = path.join(runtimeDirectory, "mxc-runtime.json");
     copyFileSync(nativeSource, nativePath);
-    const sha256 = file => createHash("sha256").update(readFileSync(file)).digest("hex");
     if (process.env.PI_SANDBOX_TEST_MXC_EXECUTABLE) {
       writeFileSync(mxcManifestPath, JSON.stringify({ schemaVersion: 1, backend: "windows-mxc", version: "1.0.0",
-        sdkRevision: "b21120168d70befe12356411423266bfef168446", sha256: sha256(nativePath) }));
+        sdkRevision: "b21120168d70befe12356411423266bfef168446" }));
     } else {
       copyFileSync(mxcManifestSource, mxcManifestPath);
     }
@@ -137,8 +135,8 @@ getPermissionsService();
       maxPluginVersionExclusive: "2.0.0",
       backendId: "windows-mxc",
       files: [
-        { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", sha256: sha256(nativePath), executable: true },
-        { role: "mxcManifest", path: "mxc-runtime.json", sha256: sha256(mxcManifestPath), executable: false },
+        { role: "windowsExecutable", path: "pi-sandbox-windows-mxc.exe", executable: true },
+        { role: "mxcManifest", path: "mxc-runtime.json", executable: false },
       ],
     }));
     const workspace = path.join(work, "native-workspace");

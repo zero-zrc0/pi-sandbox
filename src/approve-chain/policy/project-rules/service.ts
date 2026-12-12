@@ -13,7 +13,7 @@
  * {@link ProjectRulesServiceOptions.revisionRetries} (default 2), and every
  * retry reloads the file and re-validates the target before committing again.
  */
-import { exactMatchDigest, matchExactAction } from "./match";
+import { matchExactAction } from "./match";
 import { redactSensitiveReason } from "./sensitive";
 import {
   PROJECT_RULES_LIMITS,
@@ -148,6 +148,14 @@ export type ProjectRulesEvaluation =
     }
   | { readonly kind: "deny"; readonly revision: number; readonly intentRevision: number; readonly ruleIds: readonly string[]; readonly needsReviewRuleIds: readonly string[] };
 
+/** Rule decisions fixed at one batch's start. */
+export interface CapturedProjectRules {
+  readonly revision: number;
+  readonly intentRevision: number;
+  evaluate(action: ExactAction): ProjectRulesEvaluation;
+  snapshot(): ProjectRulesSnapshot | undefined;
+}
+
 export interface ProjectRulesRevokeRequest {
   readonly ruleId: string;
   /** Persisted revocation actor; never model-supplied without host verification. */
@@ -206,7 +214,7 @@ export interface ProjectRulesSnapshotRule {
   readonly status: RuleStatus;
   /** Active, intent gate open and not write-failed suspended. */
   readonly applicable: boolean;
-  /** Frozen match facts; the environment appears only as a digest. */
+  /** Frozen match facts; host environment variables are excluded. */
   readonly match: ExactActionMatch;
 }
 
@@ -229,9 +237,53 @@ interface BarrierState {
   readonly gateOpen: boolean;
 }
 
+function evaluateCapturedRules(
+  action: ExactAction,
+  revision: number,
+  state: BarrierState,
+  rules: readonly StoredProjectRule[] | undefined,
+  suspended: ReadonlySet<string>,
+): ProjectRulesEvaluation {
+  const intentRevision = state.intentRevision;
+  if (action.hardDeny === true || rules === undefined) {
+    return { kind: "none", revision, intentRevision, needsReviewRuleIds: [] };
+  }
+  if (state.needsReconciliation) return { kind: "needs-reconciliation", revision, intentRevision };
+  if (state.currentTaskPaused || state.learningDisabled || action.scopes.length === 0) {
+    return { kind: "none", revision, intentRevision, needsReviewRuleIds: [] };
+  }
+  const allowRuleIds: string[] = [];
+  const denyRuleIds: string[] = [];
+  const covered = new Set<string>();
+  const needsReviewRuleIds: string[] = [];
+  for (const rule of rules) {
+    if (rule.status !== "active" || suspended.has(rule.id)) continue;
+    // A prohibition on the same exact invocation remains in force when a
+    // target moved or cannot be resolved. Only allowances need proof that the
+    // selected target is unchanged.
+    const denyAction = rule.effect === "deny" ? { ...action, resolvedFileTarget: rule.match.resolvedFileTarget,
+      scopes: [...action.scopes, ...rule.match.requiredScopes.map((scope, index) => ({ ...scope, id: `deny:${index}` }))] } : action;
+    const result = matchExactAction(rule, denyAction);
+    if (result.kind === "definition-changed" || result.kind === "environment-changed") {
+      needsReviewRuleIds.push(rule.id);
+      continue;
+    }
+    if (result.kind !== "match") continue;
+    if (rule.effect === "deny") denyRuleIds.push(rule.id);
+    else {
+      allowRuleIds.push(rule.id);
+      for (const scopeId of result.coveredScopeIds) covered.add(scopeId);
+    }
+  }
+  if (denyRuleIds.length > 0) return { kind: "deny", revision, intentRevision, ruleIds: denyRuleIds, needsReviewRuleIds };
+  if (allowRuleIds.length === 0) return { kind: "none", revision, intentRevision, needsReviewRuleIds };
+  const coveredScopeIds = action.scopes.map(scope => scope.id).filter(id => covered.has(id));
+  const remainingAskScopeIds = action.scopes.map(scope => scope.id).filter(id => !covered.has(id));
+  return { kind: "allow", revision, intentRevision, ruleIds: allowRuleIds, coveredScopeIds, remainingAskScopeIds, needsReviewRuleIds };
+}
+
 function sameIdentity(left: ProjectIdentity, right: ProjectIdentity): boolean {
-  return left.rootPath === right.rootPath && left.displayName === right.displayName &&
-    left.slug === right.slug && left.identityHash === right.identityHash;
+  return left.rootPath === right.rootPath;
 }
 
 function compareSummaries(left: ProjectRulesRuleSummary, right: ProjectRulesRuleSummary): number {
@@ -331,6 +383,9 @@ function cloneJsonFreeze(value: unknown, ancestors: Set<object>): CloneResult {
 function freezeSnapshotMatch(match: ExactActionMatch): ExactActionMatch | undefined {
   const argumentsResult = cloneJsonFreeze(match.arguments, new Set());
   if (!argumentsResult.ok) return undefined;
+  const definitionResult = cloneJsonFreeze(match.definition, new Set());
+  const executionResult = cloneJsonFreeze(match.execution, new Set());
+  if (!definitionResult.ok || !executionResult.ok) return undefined;
   if (!Array.isArray(match.requiredScopes)) return undefined;
   const requiredScopes: RuleScope[] = [];
   for (const scope of match.requiredScopes) {
@@ -341,12 +396,13 @@ function freezeSnapshotMatch(match: ExactActionMatch): ExactActionMatch | undefi
   return Object.freeze({
     contractVersion: match.contractVersion,
     type: match.type,
-    tool: Object.freeze({ name: tool.name, origin: tool.origin, definitionRevision: tool.definitionRevision }),
-    definitionDigest: match.definitionDigest,
+    tool: Object.freeze({ name: tool.name, origin: tool.origin,
+      ...(tool.definitionRevision === undefined ? {} : { definitionRevision: tool.definitionRevision }) }),
+    definition: definitionResult.value as ExactActionMatch["definition"],
     arguments: argumentsResult.value,
-    argumentsDigest: match.argumentsDigest,
     cwd: match.cwd,
-    environmentDigest: match.environmentDigest,
+    ...(match.resolvedFileTarget === undefined ? {} : { resolvedFileTarget: match.resolvedFileTarget }),
+    execution: executionResult.value as ExactActionMatch["execution"],
     requiredScopes: Object.freeze(requiredScopes) as readonly RuleScope[],
   });
 }
@@ -436,62 +492,36 @@ export class ProjectRulesService {
     return { kind: "available", revision: loaded.file.revision, rules };
   }
 
-  /** Exact-action evaluation in the order fixed by spec §6. */
-  async evaluate(action: ExactAction): Promise<ProjectRulesEvaluation> {
+  /** Capture one rule file and barrier state for all calls of a batch. */
+  async capture(): Promise<CapturedProjectRules> {
     const loaded = await this.store.load();
+    const state = this.barrierState();
     if (loaded.kind === "unavailable") {
       await this.emit({ kind: "rules-unavailable", reason: loaded.category });
-      return { kind: "defer", revision: 0, intentRevision: this.barrier.revision, category: loaded.category };
+      return { revision: 0, intentRevision: state.intentRevision,
+        evaluate: () => ({ kind: "defer", revision: 0, intentRevision: state.intentRevision, category: loaded.category }),
+        snapshot: () => undefined };
     }
-
     const revision = loaded.kind === "missing" ? 0 : loaded.file.revision;
-    const intentRevision = this.barrier.revision;
-    if (action.hardDeny === true) {
-      return { kind: "none", revision, intentRevision, needsReviewRuleIds: [] };
+    const rules = loaded.kind === "missing" ? undefined : structuredClone(loaded.file.rules);
+    const suspended = new Set(this.suspended);
+    const snapshotRules: ProjectRulesSnapshotRule[] = [];
+    for (const rule of rules ?? []) {
+      const match = freezeSnapshotMatch(rule.match);
+      if (match === undefined) throw new Error("project rule snapshot is invalid");
+      snapshotRules.push(Object.freeze({ id: rule.id, effect: rule.effect, status: rule.status,
+        applicable: rule.status === "active" && state.gateOpen && !suspended.has(rule.id), match }));
     }
-    if (loaded.kind === "missing") {
-      return { kind: "none", revision: 0, intentRevision, needsReviewRuleIds: [] };
-    }
-    if (this.barrier.needsReconciliation()) {
-      return { kind: "needs-reconciliation", revision, intentRevision };
-    }
-    if (this.barrier.currentTaskPaused() || this.barrier.learningDisabled()) {
-      return { kind: "none", revision, intentRevision, needsReviewRuleIds: [] };
-    }
-    if (action.scopes.length === 0) {
-      return { kind: "none", revision, intentRevision, needsReviewRuleIds: [] };
-    }
+    const snapshot: ProjectRulesSnapshot = Object.freeze({ revision, intentRevision: state.intentRevision,
+      rules: Object.freeze(snapshotRules) });
+    return Object.freeze({ revision, intentRevision: state.intentRevision,
+      evaluate: (action: ExactAction) => evaluateCapturedRules(action, revision, state, rules, suspended),
+      snapshot: () => snapshot });
+  }
 
-    const allowRuleIds: string[] = [];
-    const denyRuleIds: string[] = [];
-    const covered = new Set<string>();
-    const needsReviewRuleIds: string[] = [];
-    for (const rule of loaded.file.rules) {
-      if (rule.status !== "active" || this.suspended.has(rule.id)) continue;
-      const result = matchExactAction(rule, action);
-      if (result.kind === "definition-changed" || result.kind === "environment-changed") {
-        needsReviewRuleIds.push(rule.id);
-        continue;
-      }
-      if (result.kind !== "match") continue;
-      if (rule.effect === "deny") {
-        denyRuleIds.push(rule.id);
-        continue;
-      }
-      allowRuleIds.push(rule.id);
-      for (const scopeId of result.coveredScopeIds) covered.add(scopeId);
-    }
-
-    if (denyRuleIds.length > 0) {
-      return { kind: "deny", revision, intentRevision, ruleIds: denyRuleIds, needsReviewRuleIds };
-    }
-    if (allowRuleIds.length === 0) {
-      return { kind: "none", revision, intentRevision, needsReviewRuleIds };
-    }
-    // Keep coverage in action order so callers see the same scope list they sent.
-    const coveredScopeIds = action.scopes.map((scope) => scope.id).filter((id) => covered.has(id));
-    const remainingAskScopeIds = action.scopes.map((scope) => scope.id).filter((id) => !covered.has(id));
-    return { kind: "allow", revision, intentRevision, ruleIds: allowRuleIds, coveredScopeIds, remainingAskScopeIds, needsReviewRuleIds };
+  /** Exact-action evaluation in the order fixed by spec §6. */
+  async evaluate(action: ExactAction): Promise<ProjectRulesEvaluation> {
+    return (await this.capture()).evaluate(action);
   }
 
   /** Durable revoke; the only operation that appends a tombstone (spec §7). */
@@ -711,7 +741,6 @@ export class ProjectRulesService {
     const tombstone: RuleTombstone = {
       ruleId: rule.id,
       effect: rule.effect,
-      matchDigest: exactMatchDigest(rule.match),
       revokedAt,
       // The store stamps this change as the next revision of the file.
       revision: input.revision + 1,

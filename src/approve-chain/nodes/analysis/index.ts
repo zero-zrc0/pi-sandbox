@@ -19,7 +19,6 @@ import {
 import { powerShellUnitId } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import { PathNormalizer } from "#approve-chain/path/path-normalizer";
 import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
-import { jsonDigest } from "../../../json";
 
 /**
  * Structure analysis.
@@ -75,7 +74,7 @@ export type BashProgramProvider = (
 
 export type PowerShellProgramRequest = Pick<
   CapturedDirectCall,
-  "toolCallId" | "toolName" | "arguments" | "digest"
+  "toolCallId" | "toolName" | "arguments"
 >;
 
 export type PowerShellProgramProvider = (
@@ -111,10 +110,8 @@ function clip(text: string): string {
 function analysisUnitId(
   toolCallId: string,
   index: number,
-  text: string,
 ): string {
-  const digest = jsonDigest({ toolCallId, index, text }).slice(0, 16);
-  return `${toolCallId}:u${index}:${digest}`;
+  return `${toolCallId}:u${index}`;
 }
 
 function wholeUnit(
@@ -124,7 +121,6 @@ function wholeUnit(
   return Object.freeze({
     toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}:whole`,
-    actionDigest: call.digest,
     reason: clip(reason),
   });
 }
@@ -206,7 +202,7 @@ async function bashFragments(
   }
 
   const fragments: CallFragment[] = texts.map((text, index) => Object.freeze({
-    unitId: analysisUnitId(call.toolCallId, index, text),
+    unitId: analysisUnitId(call.toolCallId, index),
     text,
     whole: false,
   }));
@@ -242,7 +238,7 @@ async function powerShellFragments(
     if (extents.length === 0) return fallback("no-units");
     if (extents.length > MAX_UNITS_PER_CALL) return fallback("unit-limit");
     const fragments = extents.map(({ start, end }) => Object.freeze({
-      unitId: powerShellUnitId(call.toolCallId, call.digest, { start, end }),
+      unitId: powerShellUnitId(call.toolCallId, { start, end }),
       text: command.slice(start, end),
       whole: false,
     }));
@@ -258,7 +254,7 @@ async function powerShellFragments(
  * instead of inventing a second unit registry.
  */
 export async function fragmentsForCall(
-  call: Pick<CapturedDirectCall, "toolCallId" | "toolName" | "arguments" | "digest">,
+  call: Pick<CapturedDirectCall, "toolCallId" | "toolName" | "arguments">,
   options: StructureAnalysisOptions = {},
 ): Promise<readonly CallFragment[]> {
   const powershellCommand = powerShellCommandOf(call);
@@ -286,7 +282,6 @@ async function unitsForCall(
     return parsed.fragments.map((fragment, index) => Object.freeze({
       toolCallId: call.toolCallId,
       unitId: fragment.unitId,
-      actionDigest: call.digest,
       reason: clip(fragment.whole
         ? `structure:analysis-incomplete:${parsed.incomplete ?? "whole-call"}`
         : `structure:powershell:${index}:${fragment.text}`),
@@ -300,7 +295,6 @@ async function unitsForCall(
   return parsed.fragments.map((fragment, index) => Object.freeze({
     toolCallId: call.toolCallId,
     unitId: fragment.unitId,
-    actionDigest: call.digest,
     reason: clip(fragment.whole
       ? `structure:analysis-incomplete:${parsed.incomplete ?? "whole-call"}`
       : `structure:bash:${index}:${fragment.text}`),
@@ -378,10 +372,10 @@ export function createPowerShellProgramProvider(
     readonly signal?: AbortSignal;
   },
 ): PowerShellProgramProvider {
-  const captured = new Map<string, { readonly digest: string; readonly command: string }>();
+  const captured = new Map<string, { readonly command: string }>();
   for (const call of calls) {
     const command = powerShellCommandOf(call);
-    if (command !== undefined) captured.set(call.toolCallId, { digest: call.digest, command });
+    if (command !== undefined) captured.set(call.toolCallId, { command });
   }
   const results = new Map<string, Promise<PowerShellParseResult>>();
   const limits = {
@@ -392,7 +386,7 @@ export function createPowerShellProgramProvider(
   return (call) => {
     const source = captured.get(call.toolCallId);
     const command = powerShellCommandOf(call);
-    if (source === undefined || source.digest !== call.digest || source.command !== command) {
+    if (source === undefined || source.command !== command) {
       return Promise.resolve(undefined);
     }
     let result = results.get(call.toolCallId);

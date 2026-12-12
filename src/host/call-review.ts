@@ -1,12 +1,12 @@
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { Reason, StepCapture } from "#approve-chain/contracts";
-import type { ReviewCaptureResult, ReviewToolEvent } from "#approve-chain/context";
+import type { ReviewCaptureResult } from "#approve-chain/context";
 import type {
   ExecutionBaselinePort,
   SessionReviewPort,
   SessionReviewRequest,
 } from "#approve-chain/step/run-step-chain";
-import { reviewDigest } from "#approve-chain/context/types";
+import { canonicalJson } from "#approve-chain/policy/project-rules/types";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import type { ToolElevationRequest } from "../approve-chain";
 import { createPermissionRequestId } from "./permission-request-id";
@@ -41,6 +41,14 @@ export interface SandboxPort {
     ctx: ExtensionContext,
     review: (input?: SandboxReviewInput) => Promise<ReviewAnswer>,
   ): Promise<ReviewAnswer>;
+  /** Pin every call in a captured batch to the execution resources of its first call. */
+  bindBatch?(event: ToolCallEvent, capture: StepCapture, ctx: ExtensionContext): void;
+  /** Wait for this session's already captured calls to finish execution. */
+  drainSession?(sessionId: string): Promise<void>;
+  /** Refresh file-backed MCP configuration after a Pi reload starts. */
+  refreshMcp?(ctx: ExtensionContext): void;
+  /** Prevent new MCP batches from binding before a server-change event is installed. */
+  beginMcpChange?(): void;
   selectFileTargets?(calls: StepCapture["directCalls"], ctx: ExtensionContext): Readonly<Record<string, HumanPromptTarget>>;
   effectiveBaseline?(
     event: ToolCallEvent,
@@ -58,8 +66,8 @@ export interface SandboxPort {
 }
 
 export interface CallReviewOptions {
+  readonly publication?: PermissionPublication;
   readonly hostExecutionRequest?: ToolElevationRequest;
-  readonly recordCallInMemory?: boolean;
   readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
 }
 
@@ -83,28 +91,13 @@ export function createSessionReviewPort(
   input: CallReviewOptions,
   ports: {
     readonly audit: (event: SessionReviewAudit) => void;
-    readonly recordToolEvent: (session: HostSession, event: ReviewToolEvent) => void;
   },
 ): SessionReviewPort {
-  const parentToolCallId = nonEmpty((event as { parentToolCallId?: unknown }).parentToolCallId);
-  const recordCall = (request: SessionReviewRequest): void => {
-    if (request.toolCallId !== event.toolCallId) return;
-    if (input.recordCallInMemory === false) return;
-    ports.recordToolEvent(session, {
-      kind: "call",
-      sessionId: session.id,
-      toolCallId: event.toolCallId,
-      toolName: event.toolName,
-      input: event.input,
-      ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
-    });
-  };
   return async (request) => {
     const remembered = PATH_SESSION_TOOLS.has(request.toolName)
       ? undefined
       : session.askDecisions.lookup(request.toolName, request.arguments);
     if (remembered !== undefined) {
-      recordCall(request);
       ports.audit({
         kind: "session-decision",
         sessionId: session.id,
@@ -129,7 +122,6 @@ export function createSessionReviewPort(
       if (typeof command === "string" && command.trim().length > 0) {
         const units = await sessionCommandUnits(command, ctx.cwd);
         if (units !== undefined && session.commandGrants.matches(command, units)) {
-          recordCall(request);
           ports.audit({
             kind: "session-decision",
             sessionId: session.id,
@@ -168,14 +160,13 @@ export function capturedCallMatches(
   event: ToolCallEvent,
   parentToolCallId: string | undefined,
   hostExecutionRequest: ToolElevationRequest | undefined,
-  digest: (value: unknown) => string,
 ): boolean {
   const call = capture.directCalls.find((item) => item.toolCallId === event.toolCallId);
   try {
     return call !== undefined && call.toolName === event.toolName &&
       call.parentToolCallId === parentToolCallId &&
-      call.argumentsDigest === digest(event.input) &&
-      digest(call.hostExecutionRequest ?? null) === digest(hostExecutionRequest ?? null);
+      canonicalJson(call.arguments) === canonicalJson(event.input) &&
+      canonicalJson(call.hostExecutionRequest ?? null) === canonicalJson(hostExecutionRequest ?? null);
   } catch {
     return false;
   }
@@ -196,7 +187,6 @@ export interface CallReviewResolverDependencies {
     force: boolean,
   ) => Promise<PermissionPublication | undefined>;
   readonly audit: (event: SessionReviewAudit) => void;
-  readonly recordToolEvent: (session: HostSession, event: ReviewToolEvent) => void;
   readonly resolveOwner: (session: HostSession) => string;
   readonly safeToolNames: () => readonly string[] | undefined;
   readonly startPreparation: (
@@ -216,7 +206,7 @@ export interface CallReviewResolverDependencies {
   readonly auditStep: (
     session: HostSession,
     requestId: string,
-    prepared: Pick<PreparedStep, "stepKey" | "captureDigest" | "generation">,
+    prepared: Pick<PreparedStep, "stepKey" | "generation">,
     event: ToolCallEvent,
     outcome: StepOutcome,
   ) => void;
@@ -240,7 +230,6 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
     blockedAnswer,
     ensurePublication,
     audit,
-    recordToolEvent,
     resolveOwner,
     safeToolNames,
     startPreparation,
@@ -255,12 +244,6 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
   ): Promise<ReviewAnswer> {
     const requestId = createPermissionRequestId();
     session.ctx = ctx;
-    if (session.publication === undefined) {
-      await ensurePublication(ctx, session, false);
-    }
-    const publication = session.publication;
-    if (publication === undefined) return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
-    const mode = effectiveMode(session) ?? publication.mode;
     const parentToolCallId = nonEmpty((event as { parentToolCallId?: unknown }).parentToolCallId);
     const deliverPrepared = async (prepared: PreparedStep): Promise<ReviewAnswer> => {
       try {
@@ -273,37 +256,28 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
     };
     const fixed = session.preparedByCall.get(event.toolCallId);
     if (fixed !== undefined) {
-      if (fixed.cwd !== ctx.cwd || fixed.generation !== publication.generation) {
+      if (fixed.cwd !== ctx.cwd) {
         releasePreparedCall(session, fixed, event.toolCallId);
         return blockedAnswer("HOST_CHECK_FAILED");
       }
-      if (!capturedCallMatches(fixed.capture, event, parentToolCallId, input.hostExecutionRequest, reviewDigest)) {
-        const original = fixed.capture.directCalls.find((call) => call.toolCallId === event.toolCallId);
-        let sanctioned = false;
-        try {
-          sanctioned = original !== undefined && original.toolName === event.toolName &&
-            original.parentToolCallId === parentToolCallId &&
-            reviewDigest(original.hostExecutionRequest ?? null) === reviewDigest(input.hostExecutionRequest ?? null) &&
-            options.sandbox?.sanctionedArgumentRewrite?.(event.toolName, original.arguments, event.input, ctx) === true;
-        } catch {
-          sanctioned = false;
-        }
-        releasePreparedCall(session, fixed, event.toolCallId);
-        if (!sanctioned) return blockedAnswer("HOST_CHECK_FAILED");
-      } else {
-        if (input.recordCallInMemory !== false) {
-          recordToolEvent(session, {
-            kind: "call",
-            sessionId: session.id,
-            toolCallId: event.toolCallId,
-            toolName: event.toolName,
-            input: event.input,
-            ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
-          });
-        }
-        return deliverPrepared(fixed);
-      }
+      return deliverPrepared(fixed);
     }
+
+    // A failed reload can block new batches while an older batch is still
+    // preparing. Its sibling calls must continue joining that preparation.
+    const pending = [...session.preparing.values()].find((item) =>
+      item.capture.directCalls.some((call) => call.toolCallId === event.toolCallId));
+    if (pending !== undefined && pending.cwd === ctx.cwd) {
+      const result = await pending.promise;
+      return result.kind === "prepared" ? deliverPrepared(result.value) : blockedAnswer("HOST_CHECK_FAILED");
+    }
+
+    if (input.publication === undefined && session.publication === undefined) {
+      await ensurePublication(ctx, session, false);
+    }
+    const publication = input.publication ?? session.publication;
+    if (publication === undefined) return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
+    const mode = effectiveMode(session) ?? publication.mode;
 
     let effectiveBaseline: ChainEffectiveBaseline | undefined;
     const baselineProvider = options.sandbox?.effectiveBaseline;
@@ -316,7 +290,7 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
     }
     const sessionReviews = mode === "full-access"
       ? undefined
-      : createSessionReviewPort(session, ctx, event, input, { audit, recordToolEvent });
+      : createSessionReviewPort(session, ctx, event, input, { audit });
 
     const executionBaseline = mode === "full-access" || baselineProvider === undefined
       ? undefined
@@ -334,16 +308,6 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
         });
 
     const owner = resolveOwner(session);
-    if (input.recordCallInMemory !== false) {
-      recordToolEvent(session, {
-        kind: "call",
-        sessionId: session.id,
-        toolCallId: event.toolCallId,
-        toolName: event.toolName,
-        input: event.input,
-        ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
-      });
-    }
     const captured = session.memory.capture(owner);
     if (!captured.ok) {
       return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
@@ -370,9 +334,10 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
       return blockedAnswer("HOST_CHECK_FAILED");
     }
     const capture = facts.capture;
-    if (!capturedCallMatches(capture, event, parentToolCallId, input.hostExecutionRequest, reviewDigest)) {
+    if (!capturedCallMatches(capture, event, parentToolCallId, input.hostExecutionRequest)) {
       return blockedAnswer("HOST_CHECK_FAILED");
     }
+    options.sandbox?.bindBatch?.(event, capture, ctx);
 
     const deliver = async (result: PreparationResult): Promise<ReviewAnswer> => {
       if (result.kind === "prepared") {
@@ -383,24 +348,12 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
 
     const prepared = session.prepared.get(capture.stepKey);
     if (prepared !== undefined) {
-      if (prepared.captureDigest !== capture.digest) {
-        return blockedAnswer("HOST_CHECK_FAILED");
-      }
-      if (prepared.generation !== publication.generation) {
-        return blockedAnswer("HOST_CHECK_FAILED");
-      }
       if (prepared.cwd !== ctx.cwd) return blockedAnswer("HOST_CHECK_FAILED");
       return deliver({ kind: "prepared", value: prepared });
     }
 
     const existing = session.preparing.get(capture.stepKey);
     if (existing !== undefined) {
-      if (existing.captureDigest !== capture.digest) {
-        return blockedAnswer("HOST_CHECK_FAILED");
-      }
-      if (existing.generation !== publication.generation) {
-        return blockedAnswer("HOST_CHECK_FAILED");
-      }
       if (existing.cwd !== ctx.cwd) return blockedAnswer("HOST_CHECK_FAILED");
       return deliver(await existing.promise);
     }

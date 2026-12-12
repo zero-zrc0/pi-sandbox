@@ -93,13 +93,12 @@ describe("effective approval nodes", () => {
     expect(Object.isFrozen(options)).toBe(false);
   });
 
-  it("keeps the existing digest for the same effective node data", () => {
+  it("produces equal effective node data for equal declarations", () => {
     const result = describeEffectiveNodes([{ id: "node", path: "/node.mjs" }]);
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.configuration.digest)
-      .toBe("230539f98da80f77efb750a2dc7464b789bbc4252b75fcb9681fa2d3843afd3e");
+    expect(result).toEqual(describeEffectiveNodes([{ id: "node", path: "/node.mjs" }]));
   });
 
   it("propagates a custom node description into the effective node", () => {

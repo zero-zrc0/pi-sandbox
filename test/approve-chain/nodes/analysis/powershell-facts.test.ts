@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import { captureStep } from "#approve-chain/contracts";
 import { collectStepPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
 import type { PowerShellProgramProvider } from "#approve-chain/nodes/analysis";
 
 describe("PowerShell fact projection", () => {
-  it("collects the same cached parse and binds it to the captured call digest", async () => {
+  it("collects the same cached parse and binds it to the captured call ID", async () => {
     const commandText = "__pi_missing_external__ status";
     const args = { command: commandText };
     const captured = captureStep({
@@ -18,7 +17,7 @@ describe("PowerShell fact projection", () => {
         toolCallId: "call-1",
         toolName: "powershell",
         arguments: args,
-        argumentsDigest: reviewDigest(args),
+
       }],
     });
     if (!captured.ok) throw new Error("valid PowerShell call was rejected");
@@ -54,7 +53,7 @@ describe("PowerShell fact projection", () => {
     expect(provider).toHaveBeenCalledTimes(1);
     expect(views && Object.getPrototypeOf(views)).toBeNull();
     expect(views?.["call-1"]).toMatchObject({
-      callDigest: captured.capture.directCalls[0]!.digest,
+      toolCallId: "call-1",
       commandText,
       cwd: "C:/workspace",
       result,

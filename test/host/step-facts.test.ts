@@ -5,10 +5,8 @@
  * a per-call capture. The injected capture port is a recording fake: every
  * assertion compares the exact input object the resolver handed it against a
  * worked example from the spec, never against a re-implementation. Manifest
- * digests are the public `reviewDigest` identity from the reviewer context.
  */
 import { describe, expect, it } from "vitest";
-import { reviewDigest } from "#approve-chain/context/types";
 import type { ReviewStepManifest } from "#approve-chain/context/types";
 import type {
   CaptureStepResult,
@@ -28,9 +26,7 @@ import {
 
 const SESSION_ID = "sess-1";
 const LS_ARGS = { command: "ls -la" };
-const LS_DIGEST = reviewDigest(LS_ARGS);
 const READ_ARGS = { path: "/tmp/x" };
-const READ_DIGEST = reviewDigest(READ_ARGS);
 const PWD_ARGS = { command: "pwd" };
 const HOST_REQUEST = { reason: "needs root", elevation: { tier: "host" as const } };
 
@@ -41,7 +37,6 @@ const WORKED_CAPTURE: StepCapture = {
   manifestRevision: 4,
   complete: true,
   directCalls: [],
-  digest: "capture-digest",
 };
 
 function buildManifest(overrides: Partial<ReviewStepManifest> = {}): ReviewStepManifest {
@@ -51,12 +46,11 @@ function buildManifest(overrides: Partial<ReviewStepManifest> = {}): ReviewStepM
     revision: 4,
     complete: true,
     directCalls: [
-      { toolCallId: "call-ls", toolName: "bash", arguments: LS_ARGS, argumentsDigest: LS_DIGEST },
+      { toolCallId: "call-ls", toolName: "bash", arguments: LS_ARGS },
       {
         toolCallId: "call-read",
         toolName: "read",
         arguments: READ_ARGS,
-        argumentsDigest: READ_DIGEST,
         parentToolCallId: "parent-2",
       },
     ],
@@ -118,14 +112,14 @@ describe("createStepFacts manifest path", () => {
           toolCallId: "call-ls",
           toolName: "bash",
           arguments: LS_ARGS,
-          argumentsDigest: LS_DIGEST,
+
           hostExecutionRequest: HOST_REQUEST,
         },
         {
           toolCallId: "call-read",
           toolName: "read",
           arguments: READ_ARGS,
-          argumentsDigest: READ_DIGEST,
+
           parentToolCallId: "parent-2",
         },
       ],
@@ -146,7 +140,7 @@ describe("createStepFacts manifest path", () => {
       toolCallId: "call-ls",
       toolName: "bash",
       arguments: LS_ARGS,
-      argumentsDigest: LS_DIGEST,
+
     });
   });
 
@@ -180,7 +174,7 @@ describe("createStepFacts manifest path", () => {
     expect(recording.inputs).toHaveLength(0);
   });
 
-  it("rejects tampered arguments by digest mismatch instead of falling back", () => {
+  it("rejects different arguments instead of falling back", () => {
     const recording = recordingPort();
     const resolver = createStepFacts({ capture: recording.port });
 
@@ -194,6 +188,18 @@ describe("createStepFacts manifest path", () => {
     expect(recording.inputs).toHaveLength(0);
   });
 
+  it("matches equivalent object arguments regardless of key order", () => {
+    const recording = recordingPort();
+    const resolver = createStepFacts({ capture: recording.port });
+    const manifest = buildManifest({ directCalls: [{ toolCallId: "call-ls", toolName: "bash", arguments: { first: 1, nested: { x: 2, y: 3 } } }] });
+    const result = resolver.capture({
+      event: directEvent({ input: { nested: { y: 3, x: 2 }, first: 1 } }),
+      manifest,
+      registeredTools: ["bash"],
+    });
+    expect(result).toMatchObject({ ok: true, source: "manifest" });
+  });
+
   it("falls back per-call for a host-certified sanctioned rewrite", () => {
     const recording = recordingPort();
     const resolver = createStepFacts({ capture: recording.port });
@@ -203,7 +209,7 @@ describe("createStepFacts manifest path", () => {
       event: directEvent({ input: rewritten }),
       manifest: buildManifest(),
       registeredTools: ["bash", "read"],
-      sanctionedArgumentRewrite: (manifestCall) => manifestCall.argumentsDigest === LS_DIGEST,
+      sanctionedArgumentRewrite: (manifestCall) => manifestCall.arguments.command === "ls -la",
     });
 
     expect(result).toMatchObject({ ok: true, source: "per-call" });
@@ -213,11 +219,11 @@ describe("createStepFacts manifest path", () => {
       toolCallId: "call-ls",
       toolName: "bash",
       arguments: rewritten,
-      argumentsDigest: reviewDigest(rewritten),
+
     });
   });
 
-  it("still rejects a digest mismatch the host does not certify", () => {
+  it("still rejects different arguments the host does not certify", () => {
     const recording = recordingPort();
     const resolver = createStepFacts({ capture: recording.port });
 
@@ -290,7 +296,7 @@ describe("createStepFacts per-call path", () => {
           toolCallId: "call-new",
           toolName: "bash",
           arguments: PWD_ARGS,
-          argumentsDigest: reviewDigest(PWD_ARGS),
+
         },
       ],
     });
@@ -318,7 +324,7 @@ describe("createStepFacts per-call path", () => {
           toolCallId: "call-read",
           toolName: "read",
           arguments: READ_ARGS,
-          argumentsDigest: READ_DIGEST,
+
           parentToolCallId: "parent-9",
         },
       ],

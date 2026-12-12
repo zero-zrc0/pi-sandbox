@@ -4,6 +4,7 @@ import {
   decisionBudget,
   estimateJsonStringContentTokenQuarters,
   estimateTextTokens,
+  IMAGE_BUDGET_TOKENS,
   hasUnpairedToolResults,
   historySelectableEvidence,
   measureRequestTokens,
@@ -20,7 +21,7 @@ import { renderMaterial, serializeMaterialEvidenceEntry } from "#approve-chain/n
 import { prepareDecisionMaterial } from "#approve-chain/nodes/classifier-approver/material";
 
 function evidence(id: string, overrides: Partial<ApprovalEvidence> = {}): ApprovalEvidence {
-  return { id, source: "summary", text: `text:${id}`, digest: `digest:${id}`, ...overrides };
+  return { id, source: "summary", text: `text:${id}`, ...overrides };
 }
 
 function userEvidence(id: string): ApprovalEvidence {
@@ -138,6 +139,13 @@ describe("estimateTextTokens", () => {
 });
 
 describe("measureRequestTokens", () => {
+  it("reserves image capacity independently of base64 payload length", () => {
+    const context = (data: string) => ({ images: [{ type: "image", mimeType: "image/png", data }] });
+    expect(measureRequestTokens(context("a"))).toBe(measureRequestTokens(context("a".repeat(500_000))));
+    expect(measureRequestTokens(context("a"))).toBeGreaterThan(IMAGE_BUDGET_TOKENS);
+    expect(checkProviderBudget({ ...providerBase, context: context("a".repeat(500_000)), contextWindowTokens: 4_000 }).ok).toBe(true);
+    expect(checkProviderBudget({ ...providerBase, context: context("a"), contextWindowTokens: 1_000 }).ok).toBe(false);
+  });
   it("measures the complete rendered request JSON, including JSON punctuation", () => {
     expect(measureRequestTokens({ hello: "world" })).toBe(5);
     expect(measureRequestTokens([1, 2, 3])).toBe(2);
@@ -332,7 +340,7 @@ describe("selectBudgetedEvidence", () => {
     expect(selectBudgetedEvidence([], () => true)).toEqual({ evidence: [], omitted: false });
   });
 
-  it("omits a standalone assistant group while keeping every mandatory entry", () => {
+  it("keeps the most recent optional history", () => {
     const list = [
       evidence("summary-1"),
       assistantEvidence("a-1"),
@@ -341,7 +349,7 @@ describe("selectBudgetedEvidence", () => {
 
     const result = selectBudgetedEvidence(list, fitsWithin(2));
 
-    expect(evidenceIds(result)).toEqual(["summary-1", "environment-1"]);
+    expect(evidenceIds(result)).toEqual(["a-1", "environment-1"]);
     expect(result?.omitted).toBe(true);
   });
 
@@ -389,28 +397,27 @@ describe("selectBudgetedEvidence", () => {
     expect(result?.omitted).toBe(true);
   });
 
-  it("returns undefined when the mandatory entries alone do not fit", () => {
+  it("returns undefined when user evidence alone does not fit", () => {
     const list = [
       assistantEvidence("a-1"),
-      evidence("summary-1"),
-      evidence("environment-1", { source: "environment" }),
+      userEvidence("user-1"),
+      userEvidence("user-2"),
     ];
 
     expect(selectBudgetedEvidence(list, fitsWithin(1))).toBeUndefined();
   });
 
-  it("returns undefined when the history has no droppable group at all", () => {
-    // A result before its call is not a complete pair, so nothing may be dropped.
+  it("keeps out-of-order call and result together when they fit", () => {
     const list = [
       toolResultEvidence("result-1", "call-1"),
       toolCallEvidence("call-1", "call-1"),
       evidence("summary-1"),
     ];
 
-    expect(selectBudgetedEvidence(list, fitsWithin(3))).toBeUndefined();
+    expect(evidenceIds(selectBudgetedEvidence(list, fitsWithin(3)))).toEqual(["result-1", "call-1", "summary-1"]);
   });
 
-  it("keeps duplicated and out-of-order tool identities mandatory", () => {
+  it("groups duplicated and out-of-order tool identities when selecting history", () => {
     // The same call id appears with two results, so neither pair is complete.
     const duplicated = [
       assistantEvidence("a-1"),
@@ -418,7 +425,7 @@ describe("selectBudgetedEvidence", () => {
       toolResultEvidence("result-1", "call-1"),
       toolResultEvidence("result-2", "call-1"),
     ];
-    expect(selectBudgetedEvidence(duplicated, fitsWithin(2))).toBeUndefined();
+    expect(evidenceIds(selectBudgetedEvidence(duplicated, fitsWithin(2)))).toEqual(["a-1"]);
 
     // A result that precedes its call is not a pair either; only the assistant
     // is droppable, and both tool entries stay in their original order.
@@ -480,7 +487,7 @@ describe("selectBudgetedEvidence", () => {
     expect(result?.omitted).toBe(true);
   });
 
-  it("keeps a parallel batch mandatory when one call has no result", () => {
+  it("keeps a completed pair together when another call has no result", () => {
     const list = [
       assistantEvidence("a-1"),
       toolCallEvidence("call-1", "call-1"),
@@ -489,9 +496,7 @@ describe("selectBudgetedEvidence", () => {
       evidence("summary-1"),
     ];
 
-    // call-2 is unanswered, so the batch is not self-contained and every tool
-    // entry stays mandatory; the assistant alone is droppable.
-    expect(selectBudgetedEvidence(list, fitsWithin(3))).toBeUndefined();
+    expect(evidenceIds(selectBudgetedEvidence(list, fitsWithin(3)))).toEqual(["call-1", "result-1", "summary-1"]);
     expect(evidenceIds(selectBudgetedEvidence(list, fitsWithin(4)))).toEqual([
       "call-1",
       "call-2",
@@ -600,8 +605,7 @@ describe("selectBudgetedEvidence", () => {
       toolCallId: "call-1",
       toolName: "bash",
       arguments: { command: "echo" },
-      argumentsDigest: "digest",
-      digest: "digest",
+
       decision: "ask" as const,
       source: "builtin/policy",
       history: [],
@@ -654,8 +658,7 @@ describe("selectBudgetedEvidence", () => {
       toolCallId: "call-elevation",
       toolName: "write",
       arguments: { path: "/session/tmp/output.txt", content: "x" },
-      argumentsDigest: "digest",
-      digest: "digest",
+
       decision: "escalate" as const,
       source: "builtin/policy",
       history: [],
@@ -723,8 +726,7 @@ describe("selectBudgetedEvidence", () => {
         toolCallId: "call-photo",
         toolName: "read",
         arguments: { path },
-        argumentsDigest: "digest",
-        digest: "digest",
+
         decision: "escalate",
         source: "builtin/policy",
         history: [],

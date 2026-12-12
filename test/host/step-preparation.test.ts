@@ -20,7 +20,6 @@ import type { BashProgramProvider, PowerShellProgramProvider } from "#approve-ch
 import type { PowerShellParseResult } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
 import { createRuleEvaluator } from "#approve-chain/policy/rule";
 import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
-import { jsonDigest } from "../../src/json";
 
 const STEP_CWD = "/workspace/project";
 const SESSION_ID = "session-1";
@@ -40,8 +39,7 @@ function makeCall(
     toolCallId,
     toolName,
     arguments: args,
-    argumentsDigest: jsonDigest(args),
-    digest: `digest-${toolCallId}`,
+
     ...extra,
   };
 }
@@ -54,7 +52,6 @@ function makeCapture(calls: readonly Record<string, unknown>[]): StepCapture {
     manifestRevision: 1,
     complete: true,
     directCalls: calls,
-    digest: "capture-digest-1",
   } as unknown as StepCapture;
 }
 
@@ -137,7 +134,7 @@ function recordingAnalysis(options: {
         return [{
           toolCallId: capture.directCalls[0]!.toolCallId,
           unitId: `${capture.directCalls[0]!.toolCallId}:whole`,
-          actionDigest: capture.directCalls[0]!.digest,
+
           reason: "structure:whole-call",
         }] as never;
       },

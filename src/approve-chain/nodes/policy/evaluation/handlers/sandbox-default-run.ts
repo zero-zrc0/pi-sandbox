@@ -2,7 +2,7 @@
  * `sandbox-default-run` — C2, the sandbox unknown resolver (v4 §2, priority 60).
  *
  * This base link resolves an `unknown` verdict only when the execution layer
- * issued a valid receipt for this frozen call. It cannot change an existing
+ * reports valid sandbox capabilities. It cannot change an existing
  * allow, ask or deny, and it does not authorize execution outside the sandbox.
  * A proven risk, sensitive target, external write or review-marked shape keeps
  * its own verdict and is never resolved by this receipt.
@@ -15,7 +15,7 @@
  *    selected tier and never uses this receipt);
  * 3. the accumulated verdict is `unknown`; allow, ask and deny are left intact;
  * 4. the call carries no one-time elevation request;
- * 5. the receipt verifies against this call, session, workspace and clock;
+ * 5. the receipt is current for the session, workspace and clock;
  * 6. the unit is clean: no danger hits, no sensitive references, and every
  *    access fact is either local read/write, all-unknown (opaque but clean), or
  *    network behind a proxied policy with no external write.
@@ -25,7 +25,7 @@
  * command safe — {@link SandboxReceipt} only proves what the sandbox stops.
  */
 import type { ApprovalContext, ChainUnitFacts, UnitAccessFact } from "../facts";
-import { chainCallDigest, receiptAllows, type SandboxReceipt } from "../receipt";
+import { receiptAllows, type SandboxReceipt } from "../receipt";
 import type { Handler } from "../run";
 import type { HandlerResult } from "../verdict";
 
@@ -35,7 +35,7 @@ export const SANDBOX_DEFAULT_RUN_PRIORITY = 60;
 
 /** The host-supplied facts this link reads. Everything else is in the context. */
 export interface SandboxDefaultRunOptions {
-  /** The receipt issued for the current frozen call, if the host issued one. */
+  /** The sandbox capabilities reported by the host, if available. */
   readonly receipt?: SandboxReceipt;
   /** Clock; defaults to `Date.now`. A throwing clock fails closed. */
   readonly nowMs?: () => number;
@@ -86,7 +86,6 @@ function sandboxDefaultRun(
   const shell = shellOf(unit.toolName);
   if (shell === undefined) return PASS;
   const check = receiptAllows(receipt, {
-    callDigest: chainCallDigest(context.call),
     nowMs: nowOf(options.nowMs),
     sessionId,
     workspaceRoot,

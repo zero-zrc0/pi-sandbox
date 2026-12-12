@@ -122,7 +122,7 @@ describe("review debug audit observer", () => {
       sessionId: "s1",
       generation: 1,
       stepKey: "step-1",
-      captureDigest: "digest",
+
       changes: [
         {
           toolCallId: "c1",
@@ -145,7 +145,7 @@ describe("review debug audit observer", () => {
       sessionId: "s1",
       generation: 1,
       stepKey: "step-1",
-      captureDigest: "digest",
+
       changes: [{ toolCallId: "c2", nodeId: "builtin/llm-approver", revision: 6, decision: "deny", reason: { code: "RULE_DENIED" } }],
     });
 
@@ -156,7 +156,7 @@ describe("review debug audit observer", () => {
         sessionId: "s1",
         generation: 1,
         stepKey: "step-1",
-        captureDigest: "digest",
+
         toolCallId: "c1",
         nodeId: "builtin/policy",
         revision: 4,
@@ -170,7 +170,7 @@ describe("review debug audit observer", () => {
         sessionId: "s1",
         generation: 1,
         stepKey: "step-1",
-        captureDigest: "digest",
+
         toolCallId: "c2",
         nodeId: "builtin/policy",
         revision: 5,
@@ -183,7 +183,7 @@ describe("review debug audit observer", () => {
         sessionId: "s1",
         generation: 1,
         stepKey: "step-1",
-        captureDigest: "digest",
+
         toolCallId: "c2",
         nodeId: "builtin/llm-approver",
         revision: 6,
@@ -196,7 +196,7 @@ describe("review debug audit observer", () => {
   it("keeps the most recent denial entries bounded per call", () => {
     const received: Record<string, unknown>[] = [];
     const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
-    const identity = { sessionId: "s1", generation: 1, stepKey: "step", captureDigest: "digest" };
+    const identity = { sessionId: "s1", generation: 1, stepKey: "step"};
     observer.write({ ...identity, kind: "call-change", changes: Array.from({ length: 32 }, (_, index) => ({
       toolCallId: "call", nodeId: `earlier-${index}`, revision: index, decision: "ask" as const,
     })) });
@@ -210,7 +210,7 @@ describe("review debug audit observer", () => {
     const received: Record<string, unknown>[] = [];
     const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
     for (const [sessionId, nodeId] of [["s1", "node-a"], ["s2", "node-b"]] as const) {
-      observer.write({ kind: "call-change", sessionId, generation: 1, stepKey: `step-${sessionId}`, captureDigest: "digest",
+      observer.write({ kind: "call-change", sessionId, generation: 1, stepKey: `step-${sessionId}`,
         changes: [{ toolCallId: "same-call", nodeId, revision: 1, decision: "deny", reason: { code: "RULE_DENIED" } }] });
     }
     for (const sessionId of ["s1", "s2"]) {
@@ -226,10 +226,10 @@ describe("review debug audit observer", () => {
     const received: Record<string, unknown>[] = [];
     const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
     for (let index = 0; index < 513; index += 1) {
-      observer.write({ kind: "call-change", sessionId: "s1", generation: 1, stepKey: `step-${index}`, captureDigest: "digest",
+      observer.write({ kind: "call-change", sessionId: "s1", generation: 1, stepKey: `step-${index}`,
         changes: [{ toolCallId: `call-${index}`, nodeId: "builtin/policy", revision: 1, decision: "deny", reason: { code: "RULE_DENIED" } }] });
     }
-    observer.write({ kind: "step", sessionId: "s1", requestId: "r1", generation: 1, stepKey: "step-0", captureDigest: "digest",
+    observer.write({ kind: "step", sessionId: "s1", requestId: "r1", generation: 1, stepKey: "step-0",
       toolCallId: "call-0", toolName: "bash", decision: "deny",
       denials: [{ nodeId: "builtin/policy", reason: { code: "RULE_DENIED" } }] });
     observer.write({ kind: "deny", sessionId: "s1", toolCallId: "call-0", toolName: "bash", reason: { code: "RULE_DENIED" } });
@@ -245,7 +245,7 @@ describe("review debug audit observer", () => {
       sessionId: "s1",
       generation: 1,
       stepKey: "step-1",
-      captureDigest: "digest",
+
       changes: [{ toolCallId: "c1", nodeId: "builtin/policy", revision: 1, decision: "deny", reason: { code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" } }],
     });
     observer.write({
@@ -281,7 +281,7 @@ describe("review debug audit observer", () => {
       sessionId: "s1",
       generation: 1,
       stepKey: "step-2",
-      captureDigest: "digest",
+
       changes: [{ toolCallId: "c6", nodeId: "builtin/human", revision: 2, decision: "deny", reason: { code: "HUMAN_DENIED" } }],
     });
     observer.write({
@@ -340,7 +340,7 @@ describe("review debug audit observer", () => {
       sessionId: "s1",
       generation: 1,
       stepKey: "step-1",
-      captureDigest: "digest",
+
       nodeId: "builtin/llm-approver",
       outcome: "timeout",
       reason: { code: "APPROVAL_TIMEOUT", detail: "builtin/llm-approver: timeout" },
@@ -350,7 +350,7 @@ describe("review debug audit observer", () => {
       sessionId: "s1",
       requestId: "perm-1",
       stepKey: "step-1",
-      captureDigest: "d",
+
       generation: 1,
       toolCallId: "c3",
       toolName: "bash",

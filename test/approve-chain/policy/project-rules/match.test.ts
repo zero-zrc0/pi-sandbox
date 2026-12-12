@@ -1,17 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   EXACT_ACTION_CONTRACT_VERSION,
-  canonicalJson,
-  sha256Hex,
   type ActionScope,
   type ExactAction,
   type ProjectIdentity,
   type RuleToolIdentity,
   type StoredProjectRule,
 } from "#approve-chain/policy/project-rules/types";
-import { buildExactMatch, exactMatchDigest, matchExactAction } from "#approve-chain/policy/project-rules/match";
+import { buildExactMatch, matchExactAction, sameExactMatch } from "#approve-chain/policy/project-rules/match";
 
-const identity: ProjectIdentity = { rootPath: "/work/project", displayName: "project", slug: "project", identityHash: "0123456789abcdef" };
+const identity: ProjectIdentity = { rootPath: "/work/project", displayName: "project", slug: "project" };
 const tool: RuleToolIdentity = { name: "bash", origin: "builtin", definitionRevision: "7" };
 
 function scope(id: string, surface: string, target: string, access: ActionScope["access"]): ActionScope {
@@ -22,11 +20,11 @@ function action(overrides: Partial<ExactAction> = {}): ExactAction {
   return {
     requestId: "req-1",
     tool,
-    definitionDigest: "def-1",
+    definition: { revision: "def-1" },
     arguments: { command: "cat file.txt" },
-    argumentsDigest: sha256Hex(canonicalJson({ command: "cat file.txt" })),
+
     cwd: "/work/project",
-    environmentDigest: "env-1",
+    execution: { platform: "linux", sandbox: { enabled: true, backend: "env-1", configuration: {} } },
     scopes: [scope("s1", "bash", "cat file.txt", "other")],
     ...overrides,
   };
@@ -75,9 +73,9 @@ describe("exact action match construction", () => {
       contractVersion: EXACT_ACTION_CONTRACT_VERSION,
       type: "exact_action",
       tool,
-      definitionDigest: "def-1",
+      definition: { revision: "def-1" },
       cwd: "/work/project",
-      environmentDigest: "env-1",
+      execution: { platform: "linux", sandbox: { enabled: true, backend: "env-1", configuration: {} } },
     });
   });
 
@@ -106,28 +104,33 @@ describe("exact action match construction", () => {
     expect(buildExactMatch(action({ arguments: { when: () => 1 } }))).toBeUndefined();
   });
 
-  it("computes a digest over the exact action semantics only", () => {
+  it("compares the exact action semantics only", () => {
     const first = buildExactMatch(action());
     const second = buildExactMatch(action({ requestId: "req-2" }));
-    expect(exactMatchDigest(first!)).toBe(exactMatchDigest(second!));
+    expect(sameExactMatch(first!, second!)).toBe(true);
     const otherArguments = { command: "cat other.txt" };
     const variants = [
-      buildExactMatch(action({ definitionDigest: "def-2" }))!,
+      buildExactMatch(action({ definition: { revision: "def-2" } }))!,
       buildExactMatch(action({ tool: { ...tool, definitionRevision: "8" } }))!,
-      buildExactMatch(action({ arguments: otherArguments, argumentsDigest: sha256Hex(canonicalJson(otherArguments)) }))!,
+      buildExactMatch(action({ arguments: otherArguments }))!,
       buildExactMatch(action({ cwd: "/work" }))!,
-      buildExactMatch(action({ environmentDigest: "env-2" }))!,
+      buildExactMatch(action({ execution: { platform: "linux", sandbox: { enabled: true, backend: "env-2", configuration: {} } } }))!,
       buildExactMatch(action({ scopes: [scope("s1", "bash", "other", "other")] }))!,
     ];
-    for (const variant of variants) expect(exactMatchDigest(variant)).not.toBe(exactMatchDigest(first!));
+    for (const variant of variants) expect(sameExactMatch(variant, first!)).toBe(false);
   });
 
-  it("preserves the host argument digest on the stored match", () => {
-    expect(buildExactMatch(action({ argumentsDigest: "host-digest" }))?.argumentsDigest).toBe("host-digest");
-  });
 });
 
 describe("exact action rule matching", () => {
+  it("compares the actual definition when the host supplies no content revision", () => {
+    const target = action({ tool: { name: "bash", origin: "builtin" },
+      definition: { description: "read files", parameters: { type: "object" } } });
+    const rule = ruleFor(target);
+    expect(matchExactAction(rule, target).kind).toBe("match");
+    expect(matchExactAction(rule, { ...target, definition: { ...target.definition, description: "write files" } }).kind)
+      .toBe("definition-changed");
+  });
   it("returns the match and the covered scope IDs for a matching action", () => {
     const target = action({
       scopes: [
@@ -171,17 +174,35 @@ describe("exact action rule matching", () => {
 
   it("reports a changed tool definition before comparing the environment", () => {
     const rule = ruleFor(action());
-    expect(matchExactAction(rule, action({ definitionDigest: "def-2", environmentDigest: "env-2" }))).toEqual({ kind: "definition-changed" });
-    expect(matchExactAction(rule, action({ environmentDigest: "env-2" }))).toEqual({ kind: "environment-changed" });
+    expect(matchExactAction(rule, action({ definition: { revision: "def-2" }, execution: { platform: "linux", sandbox: { enabled: true, backend: "env-2", configuration: {} } } }))).toEqual({ kind: "definition-changed" });
+    expect(matchExactAction(rule, action({ execution: { platform: "linux", sandbox: { enabled: true, backend: "env-2", configuration: {} } } }))).toEqual({ kind: "environment-changed" });
   });
 
-  it("treats a different tool identity, cwd or argument digest as no match", () => {
+  it("does not reuse an allow after its platform, sandbox or public tool definition changes", () => {
+    const target = action({ definition: { description: "read", parameters: { type: "object" } } });
+    const rule = ruleFor(target);
+    expect(matchExactAction(rule, { ...target, definition: { description: "write", parameters: { type: "object" } } }).kind).toBe("definition-changed");
+    expect(matchExactAction(rule, { ...target, execution: { ...target.execution, platform: "win32" } }).kind).toBe("environment-changed");
+    expect(matchExactAction(rule, { ...target, execution: { ...target.execution, sandbox: { ...target.execution.sandbox, configuration: { network: { mode: "none" } } } } }).kind).toBe("environment-changed");
+  });
+
+  it("treats a different tool identity, cwd or arguments as no match", () => {
     const rule = ruleFor(action());
     expect(matchExactAction(rule, action({ tool: { ...tool, definitionRevision: "8" } }))).toEqual({ kind: "no-match" });
     expect(matchExactAction(rule, action({ tool: { ...tool, origin: "sdk" } }))).toEqual({ kind: "no-match" });
     expect(matchExactAction(rule, action({ tool: { ...tool, name: "write" } }))).toEqual({ kind: "no-match" });
     expect(matchExactAction(rule, action({ cwd: "/work" }))).toEqual({ kind: "no-match" });
-    expect(matchExactAction(rule, action({ argumentsDigest: "different" }))).toEqual({ kind: "no-match" });
+    expect(matchExactAction(rule, action({ arguments: { command: "rm file.txt" } }))).toEqual({ kind: "no-match" });
+  });
+
+  it("compares argument objects independently of key order, but preserves array order", () => {
+    const target = action({ arguments: { command: "cat", options: { a: 1, b: 2 }, paths: ["x", "y"] } });
+    const rule = ruleFor(target);
+    expect(matchExactAction(rule, action({ arguments: { paths: ["x", "y"], options: { b: 2, a: 1 }, command: "cat" } })).kind).toBe("match");
+    expect(matchExactAction(rule, action({ arguments: { paths: ["y", "x"], options: { b: 2, a: 1 }, command: "cat" } })).kind).toBe("no-match");
+    const reordered = buildExactMatch(action({ arguments: { paths: ["x", "y"], options: { b: 2, a: 1 }, command: "cat" } }))!;
+    expect(sameExactMatch(rule.match, reordered)).toBe(true);
+    expect(sameExactMatch(rule.match, buildExactMatch(action({ arguments: { paths: ["y", "x"], options: { a: 1, b: 2 }, command: "cat" } }))!)).toBe(false);
   });
 
   it("does not apply a learned allow when the action has a hard deny", () => {
@@ -189,7 +210,7 @@ describe("exact action rule matching", () => {
     expect(matchExactAction(rule, action({ hardDeny: true }))).toEqual({ kind: "no-match" });
   });
 
-  it("rejects a stored rule whose saved arguments do not match their own digest", () => {
+  it("rejects a stored rule whose saved arguments differ from the current call", () => {
     const rule = ruleFor(action());
     const tampered = { ...rule, match: { ...rule.match, arguments: { command: "rm -rf /" } } };
     expect(matchExactAction(tampered, action())).toEqual({ kind: "no-match" });

@@ -17,9 +17,7 @@ import type { PermissionMode } from "../../../contracts";
  * decision and at most one review. Authorization is rendered once in its own
  * section; the history region never re-projects the same user words and an
  * omission notice is included whenever budget selection dropped optional
- * history groups. Under the experimental `llm` acquisition a delta read carries
- * only the history appended since the committed read, and the section header
- * states which representation this request used.
+ * history groups. Each request uses the current full session view.
  */
 
 const DEFAULT_PACKING_CONTRACT_VERSION = 2;
@@ -37,17 +35,6 @@ function renderGuidance(guidance: DecisionGuidanceSelection): string {
   }).join("\n\n");
 }
 
-/**
- * The CURRENT CALL document of the classifier request. It is the shared
- * call-material projection plus the `actionDigest` alias this protocol has
- * always shown; the projection itself adds no per-unit decision and no
- * pending-unit list.
- */
-function callDocument(call: CallState): Record<string, unknown> {
-  const { digest, ...material } = projectCallMaterial(call);
-  return { ...material, actionDigest: digest };
-}
-
 function authorizationText(selection: Pick<ContextSelection, "authorization">): string {
   return selection.authorization
     .map((evidence) => `[user] [${evidence.sourceEntryId}] ${evidence.text}`)
@@ -62,7 +49,9 @@ export function prepareDecisionMaterial(input: {
   readonly guidance: DecisionGuidanceSelection;
   readonly historyEvidence: readonly ApprovalEvidence[];
   readonly historyOmitted: boolean;
+  readonly authorizationOmitted?: boolean;
   readonly packingContractVersion?: number;
+  readonly imageSourceEntryIds?: readonly string[];
 }): string {
   const { selection, call } = input;
   const packed = input.packingContractVersion ?? DEFAULT_PACKING_CONTRACT_VERSION;
@@ -81,7 +70,7 @@ export function prepareDecisionMaterial(input: {
       : "## REVIEW TARGET: ALLOW\nThis call is asking for managed execution under the configured sandbox. Approve means approve this exact call; it does not change the target.",
   );
   sections.push(
-    `## CURRENT CALL (verbatim; packing contract ${packed})\n${JSON.stringify(callDocument(call))}`,
+    `## CURRENT CALL (verbatim; packing contract ${packed})\n${JSON.stringify(projectCallMaterial(call))}`,
   );
   if (input.shellTargetReview !== undefined) {
     const paths = input.shellTargetReview.targets.map((target) =>
@@ -117,8 +106,14 @@ export function prepareDecisionMaterial(input: {
     `## CURRENT GUIDANCE (verbatim; provenance and trust label retained)\n${renderGuidance(input.guidance) || "(none)"}`,
   );
   sections.push(
-    `## AUTHORIZATION (verbatim user-sourced)\n${authorizationText(selection) || "(none)"}`,
+    `## AUTHORIZATION (verbatim user-sourced)\n${input.authorizationOmitted === true
+      ? "Some earlier user messages were omitted to fit the request budget. The authorization shown may be incomplete; do not assume omitted user instructions do not exist.\n"
+      : ""}${authorizationText(selection) || "(none)"}`,
   );
+  if (input.imageSourceEntryIds !== undefined && input.imageSourceEntryIds.length > 0) {
+    sections.push("## ATTACHED IMAGES\nImages follow the 【image】 markers in authorization order. " +
+      `Their source entry IDs in attachment order are: ${JSON.stringify(input.imageSourceEntryIds)}.`);
+  }
   sections.push(
     `## HISTORY EVIDENCE (verbatim; oldest to newest; representation ${selection.mode})${
       input.historyOmitted ? `\n${OMISSION_NOTICE}` : ""

@@ -108,7 +108,7 @@ MCP servers use host stdio and HTTP transports. Their tool calls remain under ap
 
 ## OS sandbox runtime
 
-The OS sandbox is disabled by default. Installing or loading the extension and opening Settings do not download or start a native sandbox. Open `/permission settings` → `Experiments` and enable **OS Sandbox**. macOS uses the system `/usr/bin/sandbox-exec` (Seatbelt) directly and downloads no runtime package. The extension checks the fixed runtime directory and selects the newest compatible entry in its bundled catalog. It asks before downloading a missing runtime. It updates an installed runtime in the background after validating and probing the staged files. Manually placed resources are checked for their fixed path, file layout, platform, architecture, protocol, and system capabilities. If a compatible catalog entry exists, its file hashes must also match before a manual runtime is reused.
+The OS sandbox is disabled by default. Installing or loading the extension and opening Settings do not download or start a native sandbox. Open `/permission settings` → `Experiments` and enable **OS Sandbox**. macOS uses the system `/usr/bin/sandbox-exec` (Seatbelt) directly and downloads no runtime package. The extension checks the fixed runtime directory and selects the newest compatible entry in its bundled catalog. It asks before downloading a missing runtime. It updates an installed runtime in the background after validating and probing the staged files. Resources are checked for archive size, fixed paths, file layout, platform, architecture, protocol, and system capabilities; these checks cannot detect every file modification or corruption.
 
 ```json
 {

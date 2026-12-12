@@ -1,13 +1,13 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   lstatSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -74,42 +74,48 @@ function prepareQuickJsFile(storageRoot: string, workerSource: string): string {
   const wasmSource = fileURLToPath(import.meta.resolve("quickjs-wasi/quickjs.wasm"));
   const packagePath = fileURLToPath(import.meta.resolve("quickjs-wasi/package.json"));
   const packageData = JSON.parse(readFileSync(packagePath, "utf8")) as { version?: unknown };
-  if (typeof packageData.version !== "string" || packageData.version.length === 0) {
+  if (typeof packageData.version !== "string") {
     throw new Error("sandbox-unavailable: QuickJS package version is invalid");
   }
-  const wasmBytes = readFileSync(wasmSource);
-  const wasmHash = createHash("sha256").update(wasmBytes).digest("hex");
-  const workerHash = createHash("sha256").update(workerSource).digest("hex");
+  return prepareQuickJsCache(storageRoot, packageData.version, readFileSync(wasmSource), workerSource);
+}
+
+export function prepareQuickJsCache(storageRoot: string, version: string, wasmBytes: Buffer, workerSource: string): string {
+  if (!/^[0-9A-Za-z._-]+$/u.test(version)) throw new Error("sandbox-unavailable: QuickJS package version is invalid");
   const root = realpathSync(storageRoot);
   const codemodeRoot = ensureCodemodeDirectory(root, join(root, "codemode"));
-  const versionDirectory = ensureCodemodeDirectory(codemodeRoot,
-    join(codemodeRoot, `${workerHash}-${packageData.version}-${wasmHash}`));
-  const wasmPath = join(versionDirectory, "quickjs.wasm");
-  if (!existsSync(wasmPath)) {
-    const staged = join(versionDirectory, `.quickjs-${process.pid}-${randomUUID()}.tmp`);
-    writeFileSync(staged, wasmBytes, { flag: "wx", mode: 0o600 });
+  const prefix = `quickjs-${version}-`;
+  for (const name of readdirSync(codemodeRoot)) {
+    if (!name.startsWith(prefix)) continue;
     try {
-      renameSync(staged, wasmPath);
-    } catch (error) {
-      rmSync(staged, { force: true });
-      if (!existsSync(wasmPath)) throw error;
-    }
+      const directory = ensureCodemodeDirectory(codemodeRoot, join(codemodeRoot, name));
+      const wasm = join(directory, "quickjs.wasm");
+      const worker = join(directory, "worker.js");
+      const wasmStat = lstatSync(wasm);
+      const workerStat = lstatSync(worker);
+      if (wasmStat.isFile() && !wasmStat.isSymbolicLink() && wasmStat.nlink === 1 &&
+          workerStat.isFile() && !workerStat.isSymbolicLink() && workerStat.nlink === 1 &&
+          readFileSync(wasm).equals(wasmBytes) && readFileSync(worker, "utf8") === workerSource) {
+        return realpathSync(wasm);
+      }
+    } catch { /* An incomplete or invalid cache entry is not reusable. */ }
   }
+  const versionDirectory = ensureCodemodeDirectory(codemodeRoot, join(codemodeRoot, `${prefix}${randomUUID()}`));
+  const wasmPath = join(versionDirectory, "quickjs.wasm");
+  writeFileSync(wasmPath, wasmBytes, { flag: "wx", mode: 0o600 });
+  writeFileSync(join(versionDirectory, "worker.js"), workerSource, { flag: "wx", mode: 0o600 });
   const metadata = lstatSync(wasmPath);
   if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink > 1 ||
-      createHash("sha256").update(readFileSync(wasmPath)).digest("hex") !== wasmHash) {
+      !readFileSync(wasmPath).equals(wasmBytes)) {
     throw new Error("sandbox-unavailable: selected QuickJS WASM file is invalid");
   }
   return realpathSync(wasmPath);
 }
 
-function runtimeFile(path: string, expectedHash?: string): string {
+function runtimeFile(path: string): string {
   try {
     const resolved = realpathSync(path);
     if (!statSync(resolved).isFile()) throw new Error("Codemode Runtime file is unavailable");
-    if (expectedHash && createHash("sha256").update(readFileSync(resolved)).digest("hex") !== expectedHash) {
-      throw new Error("Codemode Runtime file hash does not match its selected manifest");
-    }
     return resolved;
   } catch {
     throw new Error("Codemode Runtime file is unavailable");
@@ -124,7 +130,7 @@ function resolveRuntimeFiles(runtime: ResolvedRuntimeFiles): WindowsCodemodeRunt
   if (!runtime.files.windowsExecutable || !runtime.files.mxcManifest || !executableEntry || !manifestEntry) {
     throw new Error("sandbox-unavailable: Windows Codemode runtime files are incomplete");
   }
-  const mxc = runtimeFile(runtime.files.windowsExecutable, executableEntry.sha256);
+  const mxc = runtimeFile(runtime.files.windowsExecutable);
   const probe = spawnSync(mxc, ["probe"], { encoding: "utf8", timeout: 6_000, windowsHide: true });
   let capabilities: unknown;
   try { capabilities = JSON.parse(probe.stdout); } catch { throw new Error("sandbox-unavailable: Windows runtime probe failed"); }
@@ -133,14 +139,13 @@ function resolveRuntimeFiles(runtime: ResolvedRuntimeFiles): WindowsCodemodeRunt
       (capabilities as { planVersion?: unknown }).planVersion !== EXECUTION_PLAN_VERSION) {
     throw new Error("sandbox-unavailable: Windows runtime does not support this execution plan version");
   }
-  const mxcManifest = runtimeFile(runtime.files.mxcManifest, manifestEntry.sha256);
+  const mxcManifest = runtimeFile(runtime.files.mxcManifest);
   if (!isPathWithin(runtime.directory, mxc) || !isPathWithin(runtime.directory, mxcManifest)) {
     throw new Error("sandbox-unavailable: Windows Codemode runtime path is outside its fixed directory");
   }
   const nativeManifest = JSON.parse(readFileSync(mxcManifest, "utf8")) as Record<string, unknown>;
   if (nativeManifest.schemaVersion !== 1 || nativeManifest.backend !== "windows-mxc" ||
-      nativeManifest.version !== "1.0.0" || nativeManifest.sdkRevision !== "b21120168d70befe12356411423266bfef168446" ||
-      nativeManifest.sha256 !== executableEntry.sha256) {
+      nativeManifest.version !== "1.0.0" || nativeManifest.sdkRevision !== "b21120168d70befe12356411423266bfef168446") {
     throw new Error("sandbox-unavailable: Windows Codemode runtime manifest is invalid");
   }
   const workerSource = readFileSync(new URL("./worker.bundle.cjs", import.meta.url), "utf8");

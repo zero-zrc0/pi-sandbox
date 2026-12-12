@@ -5,7 +5,8 @@
  * identity. The types here are the frozen persisted shape; validation and
  * construction live in `schema.ts`, `match.ts` and the evidence modules.
  */
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import type { ExecutionConfig } from "#config/execution-source-schema";
 
 export const PROJECT_RULES_SCHEMA_VERSION = 1 as const;
 export const EXACT_ACTION_CONTRACT_VERSION = 1 as const;
@@ -29,7 +30,6 @@ export const PROJECT_RULES_LIMITS = Object.freeze({
 
 export const RULE_ID_PATTERN = /^rule-[0-9a-f]{16,64}$/;
 export const DEFAULT_RULE_ID_HEX = 24;
-export const IDENTITY_HASH_HEX = 16;
 
 export type RuleEffect = "allow" | "deny";
 export type RuleStatus = "active" | "needs_review" | "revoked";
@@ -53,22 +53,24 @@ export interface RuleScope {
 export interface RuleToolIdentity {
   readonly name: string;
   readonly origin: string;
-  readonly definitionRevision: string;
+  /** A host-provided content version, when the tool actually exposes one. */
+  readonly definitionRevision?: string;
 }
 
 export interface ExactActionMatch {
   readonly contractVersion: typeof EXACT_ACTION_CONTRACT_VERSION;
   readonly type: "exact_action";
   readonly tool: RuleToolIdentity;
-  /** Digest over the captured tool definition; never the definition itself. */
-  readonly definitionDigest: string;
+  /** Public tool definition captured when the rule was learned. */
+  readonly definition: Readonly<Record<string, unknown>>;
   /** Full effective arguments, frozen as JSON. */
   readonly arguments: unknown;
-  readonly argumentsDigest: string;
   /** Best-effort canonical working directory at capture time. */
   readonly cwd: string;
-  /** Digest only: environment values are never persisted. */
-  readonly environmentDigest: string;
+  /** Host-selected real target for a controlled file tool. */
+  readonly resolvedFileTarget?: string;
+  /** Platform and effective sandbox settings; host environment variables are excluded. */
+  readonly execution: RuleExecutionContext;
   readonly requiredScopes: readonly RuleScope[];
 }
 
@@ -83,6 +85,18 @@ export interface RuleProvenance {
   readonly judge?: string;
   readonly actor: string;
 }
+
+export interface RuleExecutionContext {
+  readonly platform: string;
+  /** Effective permission mode for the batch, when provided by the host. */
+  readonly mode?: "read-only" | "default" | "auto-review" | "full-access";
+  readonly sandbox: {
+    readonly enabled: boolean;
+    readonly backend: string;
+    readonly configuration: ExecutionConfig;
+  };
+}
+
 
 export interface RuleRevocation {
   readonly revokedAt: string;
@@ -104,7 +118,6 @@ export interface StoredProjectRule {
 export interface RuleTombstone {
   readonly ruleId: string;
   readonly effect: RuleEffect;
-  readonly matchDigest: string;
   readonly revokedAt: string;
   /** File revision the revocation was committed in. */
   readonly revision: number;
@@ -115,7 +128,6 @@ export interface ProjectIdentity {
   readonly rootPath: string;
   readonly displayName: string;
   readonly slug: string;
-  readonly identityHash: string;
 }
 
 export interface ProjectRulesFile {
@@ -130,11 +142,11 @@ export interface ProjectRulesFile {
 export interface ExactAction {
   readonly requestId: string;
   readonly tool: RuleToolIdentity;
-  readonly definitionDigest: string;
+  readonly definition: Readonly<Record<string, unknown>>;
   readonly arguments: unknown;
-  readonly argumentsDigest: string;
   readonly cwd: string;
-  readonly environmentDigest: string;
+  readonly resolvedFileTarget?: string;
+  readonly execution: RuleExecutionContext;
   readonly scopes: readonly ActionScope[];
   /** True when policy already holds a hard deny for this action. */
   readonly hardDeny?: boolean;
@@ -180,7 +192,7 @@ export interface EvidenceProposal {
   readonly actor: string;
 }
 
-/** Deterministic canonical JSON used by every digest in this domain. */
+/** Deterministic JSON serialization with sorted object keys. */
 export function canonicalJson(value: unknown): string {
   if (value === null) return "null";
   if (typeof value === "string") return JSON.stringify(value);
@@ -196,25 +208,9 @@ export function canonicalJson(value: unknown): string {
   return "null";
 }
 
-export function sha256Hex(input: string): string {
-  return createHash("sha256").update(input, "utf8").digest("hex");
-}
-
 /** Host-generated rule ID; the model can never choose it. */
-export function ruleIdFor(input: {
-  readonly effect: RuleEffect;
-  readonly matchDigest: string;
-  readonly sourceEntryId: string;
-  readonly sessionId: string;
-}): string {
-  const digest = sha256Hex(canonicalJson([
-    "project-rule",
-    input.effect,
-    input.matchDigest,
-    input.sourceEntryId,
-    input.sessionId,
-  ]));
-  return `rule-${digest.slice(0, DEFAULT_RULE_ID_HEX)}`;
+export function ruleIdFor(): string {
+  return `rule-${randomBytes(DEFAULT_RULE_ID_HEX / 2).toString("hex")}`;
 }
 
 export function isRuleId(value: unknown): value is string {

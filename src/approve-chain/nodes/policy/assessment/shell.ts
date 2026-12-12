@@ -19,12 +19,11 @@ export interface ShellAssessmentInput {
    * chain's ask on the prompt path.
    */
   readonly defaultPolicyEligible: boolean;
-  /** The actual language and exact invocation digest the host capability covers. */
+  /** The actual shell language. */
   readonly language: "bash" | "unknown";
   readonly toolName: string;
   /** Registration revision the host execution binding must cover. */
   readonly registrationRevision: string;
-  readonly actionDigest: string;
   /**
    * The other gates' checks for the same call — path, external_directory, and
    * their bash-specific siblings. A shell program's file effects are judged
@@ -113,7 +112,6 @@ export function assessShellCommand(
 
   const sandbox = validateShellSandboxCapability(
     input.sandbox,
-    input.actionDigest,
     input.toolName,
     input.registrationRevision,
   );

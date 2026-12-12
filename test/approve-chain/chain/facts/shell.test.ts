@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { BashProgramFactsView, CallState } from "#approve-chain/contracts";
 import { projectShellFacts, type ShellFactsProjection } from "#approve-chain/nodes/policy/facts/shell";
+import { analyzeBashProgramCalls } from "#approve-chain/nodes/policy/shell-policy";
 import type { UnitAccessFact } from "#approve-chain/nodes/policy/evaluation/facts";
 import { bashProgramFactsView } from "#approve-chain/nodes/analysis/bash-facts";
 import { createBashProgramProvider, type BashProgramRequest } from "#approve-chain/nodes/analysis";
@@ -24,9 +25,21 @@ import type { ExecutionFilesystemPermissions } from "#config/execution-source-sc
 import type { ShellPolicy } from "#config/shell-policy-schema";
 
 const CALL_ID = "call-1";
-const CALL_DIGEST = "call-digest";
 const POSIX_CWD = "/ws/project";
 const WINDOWS_CWD = "C:\\workspace";
+
+describe("shell operation identities", () => {
+  it("distinguishes a program and multiple redirections in one fragment", async () => {
+    const fixture = await bashFixture("echo hi > first.txt 2> second.txt");
+    const analysis = analyzeBashProgramCalls(fixture);
+    const ids = analysis.operations.map(operation => operation.operationId);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain("call-1:op:program:0:0");
+    expect(ids).toContain("call-1:op:redirect:0:0");
+    expect(ids).toContain("call-1:op:redirect:0:1");
+  });
+});
 
 /* ------------------------------------------------------------------ */
 /* fixtures                                                            */
@@ -41,8 +54,7 @@ function callState(
     toolCallId: CALL_ID,
     toolName,
     arguments: { command },
-    argumentsDigest: "arguments-digest",
-    digest: CALL_DIGEST,
+
     decision: "unknown",
     source: "",
     history: [],
@@ -130,7 +142,7 @@ function powerShellFixture(
   };
   const result: PowerShellParseResult = { ok: true, summary };
   const analysis = analyzePowerShellParse({
-    call: { toolCallId: CALL_ID, digest: CALL_DIGEST },
+    call: { toolCallId: CALL_ID },
     commandText: command,
     cwd,
     result,
@@ -138,7 +150,7 @@ function powerShellFixture(
   });
   return {
     call: callState("powershell", command, analysis.units.map((unit) => unit.unitId)),
-    view: { callDigest: CALL_DIGEST, commandText: command, cwd, result, analysis },
+    view: { toolCallId: CALL_ID, commandText: command, cwd, result, analysis },
   };
 }
 
@@ -236,22 +248,8 @@ describe("call and view selection", () => {
     expect(projection).toBeUndefined();
   });
 
-  it("returns undefined when the bash view is stamped with another call digest", async () => {
+  it("accepts a bash view keyed by call ID", async () => {
     const fixture = await bashFixture("ls");
-    const view = { ...fixture.view, callDigest: "another-digest" };
-
-    const projection = await projectShellFacts({
-      call: fixture.call,
-      bashView: view,
-      options: { platform: "linux", cwd: POSIX_CWD },
-    });
-
-    expect(projection).toBeUndefined();
-  });
-
-  it("accepts a bash view that carries no call digest", async () => {
-    const fixture = await bashFixture("ls");
-    expect("callDigest" in fixture.view).toBe(false);
 
     const projection = await projectShellFacts({
       call: fixture.call,
@@ -314,9 +312,9 @@ describe("call and view selection", () => {
     expect(projection).toBeUndefined();
   });
 
-  it("returns undefined when the PowerShell view is stamped with another call digest", async () => {
+  it("returns undefined when the PowerShell view belongs to another call", async () => {
     const fixture = powerShellFixture("Get-ChildItem");
-    const view = { ...fixture.view, callDigest: "another-digest" };
+    const view = { ...fixture.view, toolCallId: "another-call" };
 
     const projection = await projectShellFacts({
       call: fixture.call,
