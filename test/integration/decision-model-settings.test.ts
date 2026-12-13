@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, SessionManager, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { createTestLayout, removeTestLayout } from "../sandbox/fixtures/harness";
@@ -41,6 +42,7 @@ it("adds, selects, and reselects decision models in a Pi session", { timeout: 30
     custom: async (factory: (tui: unknown, theme: unknown, keys: unknown, done: (value: unknown) => void) =>
       { render(width: number): string[]; handleInput(data: string): void }) => new Promise(resolve => {
       const component = factory({ requestRender: () => undefined }, theme, keys, resolve);
+      expect(component.render(40).every(line => visibleWidth(line) <= 40)).toBe(true);
       const screen = component.render(200).join("\n");
       screens.push(screen);
       const action = actions.shift() ?? "\u001b";
@@ -79,6 +81,7 @@ it("adds, selects, and reselects decision models in a Pi session", { timeout: 30
   });
   await session.prompt("/permission settings");
   expect(errors).toEqual([]);
+  expect(screens[0]).toContain("OS Sandbox  off");
   const pickers = screens.filter(screen => screen.includes("Decision classifier"));
   expect(pickers[0]).toContain("Add model");
   expect(pickers[0]).not.toContain("Add provider");

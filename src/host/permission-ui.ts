@@ -13,6 +13,7 @@ import {
   getAgentDir,
   getSelectListTheme,
   type ExtensionContext,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Input, SelectList, Spacer, Text } from "@earendil-works/pi-tui";
 import { describeNode } from "#approve-chain/contracts";
@@ -24,6 +25,24 @@ import type { RuntimeResourceEntry } from "#sandbox/services/runtime/runtime-cat
 import type { RuntimeDownloadProgress } from "#sandbox/services/runtime/runtime-download";
 import type { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
 import { formatPiSandboxError } from "../error-format";
+
+function addHeading(panel: Container, theme: Theme, title: string): void {
+  const [heading, ...details] = title.split("\n");
+  panel.addChild(new DynamicBorder());
+  panel.addChild(new Text(theme.fg("accent", theme.bold("◆  " + heading)), 1, 0));
+  for (const line of details) panel.addChild(new Text(theme.fg("muted", line), 1, 0));
+  panel.addChild(new Spacer(1));
+}
+
+function addHelp(panel: Container, theme: Theme, hint: string): void {
+  const keys = hint.split("  ").map(item => {
+    const [key, ...action] = item.split(" ");
+    return theme.fg("accent", key!) + theme.fg("muted", " " + action.join(" "));
+  });
+  panel.addChild(new Spacer(1));
+  panel.addChild(new Text(keys.join("   "), 1, 0));
+  panel.addChild(new DynamicBorder());
+}
 
 export function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" = "warning"): void {
   try {
@@ -100,15 +119,11 @@ function showRuntimeDownloadProgress(
       private renderProgress(): void {
         const width = 20;
         const filled = Math.floor(this.percent * width / 100);
-        const bar = `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
+        const bar = theme.fg("accent", "█".repeat(filled)) + theme.fg("dim", "░".repeat(width - filled));
         this.clear();
-        this.addChild(new DynamicBorder());
-        this.addChild(new Spacer(1));
-        this.addChild(new Text(theme.fg("text", "OS Sandbox runtime"), 1, 0));
-        this.addChild(new Text(theme.fg("muted", `${release.platform}/${release.arch} · ${release.version}`), 1, 0));
-        this.addChild(new Spacer(1));
+        addHeading(this, theme, `OS Sandbox runtime\n${release.platform}/${release.arch} · ${release.version}`);
         this.addChild(new Text(theme.fg("text", this.message), 1, 0));
-        this.addChild(new Text(theme.fg("accent", `${bar} ${this.percent}%`), 1, 0));
+        this.addChild(new Text(bar + theme.bold(`  ${this.percent}%`), 1, 0));
         this.addChild(new Text(theme.fg("muted", `${formatRuntimeBytes(progress.receivedBytes)} / ${formatRuntimeBytes(progress.totalBytes)}`), 1, 0));
         this.addChild(new Spacer(1));
         this.addChild(new DynamicBorder());
@@ -194,7 +209,7 @@ export function selectPermissionOption(
       listContainer.clear();
       if (matches.length === 0) {
         list = undefined;
-        listContainer.addChild(new Text(theme.fg("muted", "No matching models"), 1, 0));
+        if (searchable) listContainer.addChild(new Text(theme.fg("warning", "No matches. Clear the search to see all models."), 1, 0));
         return;
       }
       list = new SelectList(
@@ -219,10 +234,7 @@ export function selectPermissionOption(
     class PermissionOptionSelector extends Container {
       constructor() {
         super();
-        this.addChild(new DynamicBorder());
-        this.addChild(new Spacer(1));
-        for (const line of title.split("\n")) this.addChild(new Text(theme.fg("text", line), 1, 0));
-        this.addChild(new Spacer(1));
+        addHeading(this, theme, title);
         if (search !== undefined) {
           this.addChild(search);
           this.addChild(new Spacer(1));
@@ -230,10 +242,7 @@ export function selectPermissionOption(
         this.addChild(listContainer);
         if (footer.length > 0) this.addChild(new Spacer(1));
         for (const line of footer) this.addChild(new Text(theme.fg("muted", line), 1, 0));
-        this.addChild(new Spacer(1));
-        this.addChild(new Text(theme.fg("muted", hint), 1, 0));
-        this.addChild(new Spacer(1));
-        this.addChild(new DynamicBorder());
+        addHelp(this, theme, hint);
       }
 
       handleInput(keyData: string): void {
@@ -281,10 +290,7 @@ export async function promptLine(
         this.addChild(new DynamicBorder());
         this.addChild(new Spacer(1));
         this.addChild(input);
-        this.addChild(new Spacer(1));
-        this.addChild(new Text(theme.fg("muted", "Enter submit  Esc cancel"), 1, 0));
-        this.addChild(new Spacer(1));
-        this.addChild(new DynamicBorder());
+        addHelp(this, theme, "Enter submit  Esc cancel");
       }
 
       handleInput(keyData: string): void {
@@ -490,13 +496,15 @@ export function showStatusView(ctx: ExtensionContext, text: string): Promise<voi
     class StatusView extends Container {
       constructor() {
         super();
-        this.addChild(new DynamicBorder());
-        this.addChild(new Spacer(1));
-        for (const line of text.split("\n")) this.addChild(new Text(theme.fg("text", line), 1, 0));
-        this.addChild(new Spacer(1));
-        this.addChild(new Text(theme.fg("muted", "Esc close"), 1, 0));
-        this.addChild(new Spacer(1));
-        this.addChild(new DynamicBorder());
+        const [heading, ...lines] = text.split("\n");
+        addHeading(this, theme, heading!);
+        for (const line of lines) {
+          const split = line.indexOf(": ");
+          const row = split < 0 ? theme.fg("text", line)
+            : theme.fg("muted", line.slice(0, split + 1).padEnd(14)) + theme.fg("text", line.slice(split + 2));
+          this.addChild(new Text(row, 1, 0));
+        }
+        addHelp(this, theme, "Esc close");
       }
 
       handleInput(_keyData: string): void {
@@ -537,15 +545,9 @@ export function selectExperiments(
 
       constructor() {
         super();
-        this.addChild(new DynamicBorder());
-        this.addChild(new Spacer(1));
-        for (const line of title.split("\n")) this.addChild(new Text(theme.fg("text", line), 1, 0));
-        this.addChild(new Spacer(1));
+        addHeading(this, theme, title);
         this.addChild(this.listContainer);
-        this.addChild(new Spacer(1));
-        this.addChild(new Text(theme.fg("muted", "Space toggle  Enter apply  Esc cancel"), 1, 0));
-        this.addChild(new Spacer(1));
-        this.addChild(new DynamicBorder());
+        addHelp(this, theme, "↑↓ move  Space toggle  Enter apply  Esc cancel");
         this.rebuild();
       }
 
@@ -553,8 +555,8 @@ export function selectExperiments(
         this.listContainer.clear();
         items.forEach((item, itemIndex) => {
           const cursor = itemIndex === index ? theme.fg("accent", "❯") : " ";
-          const box = checked.has(item.id) ? "[x]" : "[ ]";
-          const label = itemIndex === index ? theme.fg("accent", item.label) : theme.fg("text", item.label);
+          const box = checked.has(item.id) ? theme.fg("success", "[✓]") : theme.fg("dim", "[ ]");
+          const label = itemIndex === index ? theme.fg("accent", theme.bold(item.label)) : theme.fg("text", item.label);
           this.listContainer.addChild(new Text(`${cursor} ${box} ${label}`, 1, 0));
         });
         const highlighted = items[index];

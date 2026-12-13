@@ -296,9 +296,8 @@ export class HumanApprovalSelectorComponent extends Container {
   ) {
     super();
     this.addChild(new DynamicBorder());
-    this.addChild(new Spacer(1));
     const [heading, ...details] = titleLines;
-    if (heading !== undefined) this.addChild(new Text(this.theme.fg("accent", this.theme.bold(heading)), 0, 0));
+    if (heading !== undefined) this.addChild(new Text(this.theme.fg("accent", this.theme.bold("◆  " + heading)), 0, 0));
     if (details.length > 0) this.addChild(new Spacer(1));
     for (const line of details) {
       const split = line.indexOf("  ");
@@ -315,29 +314,20 @@ export class HumanApprovalSelectorComponent extends Container {
     this.updateList();
     this.addChild(new Spacer(1));
     this.addChild(new Text(this.theme.fg("muted", text.help), 0, 0));
-    this.addChild(new Spacer(1));
     this.addChild(new DynamicBorder());
   }
 
   private addPreview(lines: readonly DiffLine[], title: string): void {
     this.addChild(new Spacer(1));
-    const box = new Box(1, 1, value => this.parameterBackground(value));
-    box.addChild(new Text(this.theme.fg("muted", title), 0, 0));
-    box.addChild(new Spacer(1));
+    const box = new Box(1, 0, value => this.theme.bg("customMessageBg", value));
+    box.addChild(new Text(this.theme.fg("accent", this.theme.bold(title)), 0, 0));
     for (const line of lines) {
       const prefix = line.lineNumber === undefined ? "" : String(line.lineNumber).padStart(4, " ") + " │ ";
       const color = line.kind === "add" ? "success" : line.kind === "remove" ? "error" : "text";
-      box.addChild(new Text(this.theme.fg("muted", prefix) + this.theme.fg(color, line.text), 0, 0));
+      const marker = line.lineNumber !== undefined ? "" : line.kind === "add" ? "+ " : line.kind === "remove" ? "- " : "";
+      box.addChild(new Text(this.theme.fg("muted", prefix) + this.theme.fg(color, marker + line.text), 0, 0));
     }
     this.addChild(box);
-  }
-
-  private parameterBackground(text: string): string {
-    const light = this.theme.appearance === "light";
-    const color = this.theme.getColorMode?.() === "truecolor"
-      ? light ? "\u001b[48;2;233;234;236m" : "\u001b[48;2;37;39;43m"
-      : light ? "\u001b[48;5;254m" : "\u001b[48;5;236m";
-    return color + text.replace(/\u001b\[(0|49)m/g, (match, code) => code === "0" ? match + color : color) + "\u001b[49m";
   }
 
   private updateList(): void {
@@ -346,7 +336,8 @@ export class HumanApprovalSelectorComponent extends Container {
       const active = i === this.selectedIndex;
       const label = this.options[i]!;
       const line = this.theme.fg(active ? "accent" : "text", active ? this.theme.bold(label) : label);
-      this.listContainer.addChild(new Text(line, 0, 0, active ? value => this.parameterBackground(value) : undefined));
+      this.listContainer.addChild(new Text((active ? this.theme.fg("accent", "❯ ") : "  ") + line, 0, 0,
+        active ? value => this.theme.bg("selectedBg", value) : undefined));
     }
   }
 

@@ -2578,6 +2578,9 @@ describe("session-scoped ask decisions (§5.6)", () => {
     expect(output).toContain("elevation host");
     expect(output).toContain("outside the OS sandbox");
     expect(output).toContain("Path  /tmp/external.txt");
+    expect(output).not.toContain("❯");
+    driver.pending[0]!.input("j");
+    expect(driver.pending[0]!.render(40).join("\n")).toContain("❯");
     await driver.cancel();
     expect(await review).toMatchObject({ block: true });
   });

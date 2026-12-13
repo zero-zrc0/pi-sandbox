@@ -76,13 +76,18 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
           const projectRequiresStrictApproval = (approvalMode === "default" || approvalMode === "auto-review") &&
             snapshot.config.policy?.shell?.modes?.[approvalMode]?.defaultPolicy === "ask" &&
             snapshot.globalConfig.policy?.shell?.modes?.[approvalMode]?.defaultPolicy !== "ask";
+          const sandboxStatus = sandboxEnabled ? sandboxState.status : "off";
           const mainOptions: PermissionOption[] = [
-            { value: "approver-model", label: "Select approver model" },
-            { value: "view-nodes", label: "Approval nodes" },
-            { value: "view-status", label: "Status" },
-            { value: "experiments", label: "Experiments" },
+            { value: "approver-model", label: "Select approver model", description: decision ? "Choose a classifier" : "Choose an LLM reviewer" },
+            { value: "view-nodes", label: "Approval nodes", description: "Inspect the approval chain" },
+            { value: "view-status", label: "Status", description: "Mode source and configuration file" },
+            { value: "experiments", label: "Experiments", description: "Sandbox and review options" },
           ];
-          const action = await selectPermissionOption(ctx, "Permission settings", mainOptions, [], false, "↑↓ move  Enter select  Esc close");
+          const action = await selectPermissionOption(
+            ctx,
+            `Permission settings\nMode  ${approvalMode}    ·    OS Sandbox  ${sandboxStatus}`,
+            mainOptions, [], false, "↑↓ move  Enter select  Esc close",
+          );
           if (action === undefined) return;
 
           try {
