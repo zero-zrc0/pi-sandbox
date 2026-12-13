@@ -10,15 +10,15 @@ import {
   type RuleTombstone,
   type RuleToolIdentity,
   type StoredProjectRule,
-} from "#approve-chain/policy/project-rules/types";
-import { buildExactMatch } from "#approve-chain/policy/project-rules/match";
-import { SENSITIVE_REASON_PLACEHOLDER } from "#approve-chain/policy/project-rules/sensitive";
+} from "#approve-chain/services/policy/project-rules/types";
+import { buildExactMatch } from "#approve-chain/services/policy/project-rules/match";
+import { SENSITIVE_REASON_PLACEHOLDER } from "#approve-chain/services/policy/project-rules/sensitive";
 import {
   ProjectRulesService,
   type ProjectRulesAuditEvent,
   type ProjectRulesIntentBarrier,
   type ProjectRulesServiceOptions,
-} from "#approve-chain/policy/project-rules/service";
+} from "#approve-chain/services/policy/project-rules/service";
 import type {
   ProjectRulesChange,
   ProjectRulesCommitGuard,
@@ -26,7 +26,7 @@ import type {
   ProjectRulesLoadResult,
   ProjectRulesStore,
   ProjectRulesUnavailableCategory,
-} from "#approve-chain/policy/project-rules/storage";
+} from "#approve-chain/services/policy/project-rules/storage";
 
 // ---------------------------------------------------------------------------
 // Fixtures

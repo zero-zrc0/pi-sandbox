@@ -6,8 +6,8 @@ import {
   type SyntaxParser,
   type SyntaxTree,
 } from "#approve-chain/services/tool-analysis/access-intent/bash/parser";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import { syntax, treeOf } from "./fake-syntax";
 
 function normalizer(cwd = "/work"): PathNormalizer {

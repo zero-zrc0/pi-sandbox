@@ -7,12 +7,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
-import type { HumanApprover, HumanRequest, HumanResponse } from "#approve-chain/step/run-step-chain";
-import type { AskSessionMemory } from "#approve-chain/policy/ask-session-memory";
+import type { HumanApprover, HumanRequest, HumanResponse } from "#approve-chain/runtime/run-step-chain";
+import type { AskSessionMemory } from "#approve-chain/services/policy/ask-session-memory";
 import {
   suggestSessionCommandGrants,
   type SessionCommandGrants,
-} from "#approve-chain/policy/session-command-grants";
+} from "#approve-chain/services/policy/session-command-grants";
 import { hasHostExecutionRequest } from "#approve-chain/contracts/shared";
 import { createPermissionRequestId } from "./permission-request-id";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";

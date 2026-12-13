@@ -5,8 +5,8 @@ import {
   type ProjectIdentity,
   type ProjectRulesFile,
   type StoredProjectRule,
-} from "#approve-chain/policy/project-rules/types";
-import { validateProjectRulesFile } from "#approve-chain/policy/project-rules/schema";
+} from "#approve-chain/services/policy/project-rules/types";
+import { validateProjectRulesFile } from "#approve-chain/services/policy/project-rules/schema";
 
 const identity: ProjectIdentity = {
   rootPath: "/work/project",

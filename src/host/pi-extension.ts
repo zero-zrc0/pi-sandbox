@@ -1,3 +1,4 @@
+import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import type { ToolElevationRequest } from "../approve-chain";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
 ﻿/**
@@ -36,15 +37,15 @@ import type {
   HumanApprover,
   SessionReviewPort,
   StepContext,
-} from "#approve-chain/step/run-step-chain";
+} from "#approve-chain/runtime/run-step-chain";
 import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
 import type {
   ReviewerSessionFacts,
   ReviewCaptureResult,
-} from "#approve-chain/context";
+} from "#approve-chain/services/context";
 import { modeReminderText } from "./mode-reminder";
 import { getActiveAgentName } from "./active-agent";
-import type { ShellTargetReview } from "#approve-chain/context/types";
+import type { ShellTargetReview } from "#approve-chain/services/context/types";
 import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 import {
   createHumanApprover,
@@ -56,8 +57,8 @@ import { createStepFacts } from "./step-facts";
 import { createStepPreparation } from "./step-preparation";
 import { ApprovalNodeLoadError } from "#approve-chain/services/node-loader/loader";
 import type { StepBlockedReason, StepOutcome } from "#approve-chain/index";
-import { sanitizeAuditReason } from "#approve-chain/step/step-runner";
-import { effectiveMode, releasePreparedCall } from "./session-state";
+import { sanitizeAuditReason } from "#approve-chain/runtime/step-runner";
+import { effectiveMode, releasePreparedCall } from "./session/state";
 import type {
   HostSession,
   PermissionMode,
@@ -66,7 +67,7 @@ import type {
   PreparationResult,
   PreparedStep,
   PinnedPublication,
-} from "./session-state";
+} from "./session/state";
 import {
   createHostSession,
   currentBranch,
@@ -75,7 +76,7 @@ import {
   disposeHostSession,
   hostState,
   setHostSessionMode,
-} from "./session-lifecycle";
+} from "./session/lifecycle";
 import { createCallReviewResolver } from "./call-review";
 import type { ReviewAnswer, SandboxReviewInput } from "./call-review";
 import { createSandboxBypassReviewer } from "./sandbox-bypass-review";
@@ -537,7 +538,9 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   function blockedWithReason(reason: Reason): { block: true; reason: string; reasonCode: Reason["code"]; reasonDetail?: string } {
     return {
       block: true,
-      reason: sentenceFor(reason.code),
+      reason: reason.code === "AUTO_REVIEW_DENIED" && reason.detail
+        ? `Auto-review denied.\n${reason.detail.startsWith("Reason:") ? reason.detail : `Reason: ${reason.detail}`}`
+        : sentenceFor(reason.code),
       reasonCode: reason.code,
       ...(reason.detail === undefined || reason.detail.length === 0 ? {} : { reasonDetail: reason.detail }),
     };
@@ -661,6 +664,14 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       const projectRules = await session.learning.policyForStep?.({ ctx, capture: preparing.capture,
         publication: preparing.publication, mode: preparing.mode, view: preparing.captured.view });
       abandonProjectRules = projectRules?.dispose;
+      // Reuse exactly the per-call reach read by policy, without querying the live sandbox again.
+      const baselines = new Map<string, ChainEffectiveBaseline>();
+      const readBaseline = preparing.executionBaseline;
+      const executionBaseline: ExecutionBaselinePort = request => {
+        const baseline = readBaseline?.(request);
+        if (baseline) baselines.set(request.toolCallId, baseline);
+        return baseline;
+      };
       const facts = await stepPreparation.prepare({
         sessionId: session.id,
         capture: preparing.capture,
@@ -671,9 +682,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         tempDir: paths.tempDir,
         signal,
         ...(preparing.sessionReviews === undefined ? {} : { sessionReviews: preparing.sessionReviews }),
-        ...(preparing.executionBaseline === undefined
-          ? {}
-          : { executionBaseline: preparing.executionBaseline }),
+        ...(readBaseline === undefined ? {} : { executionBaseline }),
         ...(projectRules?.policy === undefined ? {} : { projectRules: projectRules.policy }),
         cancelled: () => preparing.controller.signal.aborted,
         isCurrent: () => preparationIsCurrent(session, preparing),
@@ -699,6 +708,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
           intent: projectRules?.intentRevision ?? preparing.publication.intentRevision,
         },
         mode: preparing.mode,
+        execution: { cwd: preparing.cwd, workspace: paths.workspaceDir, baselines },
       };
       pin = {
         publication: preparing.publication,

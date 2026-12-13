@@ -7,7 +7,7 @@
  */
 import type { Reason } from "#approve-chain/contracts";
 import type { CallState } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
 
 const BASH_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", "shell"]);

@@ -3,7 +3,7 @@ import {
   ACTION_RANK,
   moreRestrictive,
   pickMostRestrictive,
-} from "#approve-chain/policy/restrictiveness";
+} from "#approve-chain/services/policy/restrictiveness";
 
 describe("restrictiveness ordering", () => {
   it("ranks deny above ask above allow", () => {

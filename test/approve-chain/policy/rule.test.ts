@@ -4,12 +4,12 @@ import {
   representativeValueOf,
   type Rule,
   type RuleAction,
-} from "#approve-chain/policy/rule";
-import { compileWildcard } from "#approve-chain/policy/wildcard-matcher";
+} from "#approve-chain/services/policy/rule";
+import { compileWildcard } from "#approve-chain/services/policy/wildcard-matcher";
 import {
   POSIX_PATH_FLAVOR as POSIX,
   WIN32_PATH_FLAVOR as WIN32,
-} from "#approve-chain/path/path-flavor";
+} from "#approve-chain/services/path/path-flavor";
 
 function rule(
   surface: string,

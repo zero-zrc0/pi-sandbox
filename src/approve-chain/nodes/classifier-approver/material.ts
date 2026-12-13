@@ -5,7 +5,7 @@ import {
   type ApprovalEvidence,
   type ContextSelection,
   type ShellTargetReview,
-} from "#approve-chain/context";
+} from "#approve-chain/services/context";
 import type { DecisionGuidanceSelection } from "#approve-chain/nodes/classifier-approver/types";
 import type { PermissionMode } from "../../../contracts";
 

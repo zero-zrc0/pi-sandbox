@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/services/path/path-flavor";
 
 interface Deps {
   realpathMap?: Record<string, string>;

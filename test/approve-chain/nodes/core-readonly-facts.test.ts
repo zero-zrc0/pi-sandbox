@@ -10,8 +10,8 @@ import { analyzeStep, createBashProgramProvider } from "#approve-chain/nodes/ana
 import { createPolicyNode } from "#approve-chain/nodes/policy";
 import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
 import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
 
 const CWD = "/work/project";
 

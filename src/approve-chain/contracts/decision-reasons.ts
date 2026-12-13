@@ -8,6 +8,7 @@ const REASON_SENTENCES = {
   SANDBOX_DENIED: "Sandbox denied: this call is outside the sandbox scope.",
   HOST_CHECK_FAILED: "Host check failed.",
   HUMAN_DENIED: "Human denied.",
+  AUTO_REVIEW_DENIED: "Auto-review denied.",
   APPROVAL_CHANNEL_UNAVAILABLE: "Approval channel unavailable.",
   APPROVAL_ERROR: "The approval check failed.",
   APPROVAL_TIMEOUT: "Waiting for approval timed out.",

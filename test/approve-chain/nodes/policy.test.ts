@@ -9,14 +9,14 @@ import {
 import { analyzeStep, createBashProgramProvider, createPowerShellProgramProvider } from "#approve-chain/nodes/analysis";
 import { createPolicyNode, type PolicyNodeOptions, type SandboxRunCapability } from "#approve-chain/nodes/policy";
 import { collectStepPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
-import type { ExecutionBaselinePort } from "#approve-chain/step/run-step-chain";
+import type { ExecutionBaselinePort } from "#approve-chain/runtime/run-step-chain";
 import type { ToolElevationRequest } from "../../../src/approve-chain";
 import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { createDefaultAssessmentResolver, type AssessmentResolver } from "#approve-chain/nodes/policy/assessment";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform, POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform, POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
 import { PowerShellParser, resolveTrustedPowerShellEngine } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
-import type { Rule } from "#approve-chain/policy/rule";
+import type { Rule } from "#approve-chain/services/policy/rule";
 import * as shellPolicyModule from "#approve-chain/nodes/policy/shell-policy";
 import * as shellFactsModule from "#approve-chain/nodes/policy/facts/shell";
 

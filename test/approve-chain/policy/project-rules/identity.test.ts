@@ -6,8 +6,8 @@ import {
   slugifyProjectName,
   type PiRootInputs,
   type ProjectIdentityInputs,
-} from "#approve-chain/policy/project-rules/identity";
-import type { ProjectIdentity } from "#approve-chain/policy/project-rules/types";
+} from "#approve-chain/services/policy/project-rules/identity";
+import type { ProjectIdentity } from "#approve-chain/services/policy/project-rules/types";
 
 /** A realpath stand-in for a directory that does not exist: best-effort use fails. */
 const missing = (): string => {

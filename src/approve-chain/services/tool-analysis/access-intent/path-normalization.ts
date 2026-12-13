@@ -5,7 +5,7 @@
  * and at most one trailing quote (no pairing required), remove one leading
  * `@`, then expand a supported home prefix.
  */
-import { expandHome } from "../../../path/expand-home";
+import { expandHome } from "../../path/expand-home";
 
 const QUOTE_PAIRS: readonly (readonly [string, string])[] = [
   ['"', '"'],

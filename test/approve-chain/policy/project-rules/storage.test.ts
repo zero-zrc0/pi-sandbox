@@ -7,7 +7,7 @@ import {
   createDefaultProjectRulesFs,
   type ProjectRulesChange,
   type ProjectRulesStoreDeps,
-} from "#approve-chain/policy/project-rules/storage";
+} from "#approve-chain/services/policy/project-rules/storage";
 import {
   PROJECT_RULES_SCHEMA_VERSION,
   type ExactAction,
@@ -15,9 +15,9 @@ import {
   type ProjectRulesFile,
   type RuleTombstone,
   type StoredProjectRule,
-} from "#approve-chain/policy/project-rules/types";
-import { buildExactMatch } from "#approve-chain/policy/project-rules/match";
-import { ProjectRulesService, type ProjectRulesIntentBarrier } from "#approve-chain/policy/project-rules/service";
+} from "#approve-chain/services/policy/project-rules/types";
+import { buildExactMatch } from "#approve-chain/services/policy/project-rules/match";
+import { ProjectRulesService, type ProjectRulesIntentBarrier } from "#approve-chain/services/policy/project-rules/service";
 
 const identity: ProjectIdentity = {
   rootPath: "/work/project",

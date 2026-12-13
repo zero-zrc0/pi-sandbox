@@ -11,7 +11,7 @@
  * callers that already hold an older one keep its whole view, never a mix.
  */
 import type { PathFlavor } from "../path/path-flavor";
-import { splitPathSurface } from "../services/tool-analysis/access-intent/path-surfaces";
+import { splitPathSurface } from "../tool-analysis/access-intent/path-surfaces";
 import {
   compileWildcard,
   type CompiledWildcard,

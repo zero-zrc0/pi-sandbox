@@ -10,7 +10,7 @@ import type { CallState } from "#approve-chain/contracts";
 import type { ChainUnitFacts } from "#approve-chain/nodes/policy/evaluation/facts";
 import type { UnitOpinion } from "#approve-chain/nodes/policy/evaluation/handlers/opinions";
 import type { BashProgramAnalysis } from "#approve-chain/nodes/policy/shell-policy";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { PermissionMode } from "../../../contracts";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
 import { shellPolicyUnitDecisions, type ShellPolicyUnitOpinion } from "#approve-chain/nodes/policy/shell-policy";

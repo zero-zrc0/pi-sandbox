@@ -10,7 +10,7 @@
 import type { BashCommand } from "./access-intent/bash/command-enumeration";
 import { executionAnalysisOf } from "./access-intent/bash/command-enumeration";
 import type { AskingBashUnit, PermissionCheckResult } from "#approve-chain/contracts";
-import { pickMostRestrictive } from "#approve-chain/policy/restrictiveness";
+import { pickMostRestrictive } from "#approve-chain/services/policy/restrictiveness";
 
 export type BashFloorKind = "parse" | "salvage" | "wrapper" | "unparseable";
 

@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_SCOPE_RULES,
   matchesPiMcpToolName,
-} from "#approve-chain/policy/normalize";
-import type { RuleOrigin } from "#approve-chain/policy/rule";
-import { synthesizePolicy } from "#approve-chain/policy/synthesize";
+} from "#approve-chain/services/policy/normalize";
+import type { RuleOrigin } from "#approve-chain/services/policy/rule";
+import { synthesizePolicy } from "#approve-chain/services/policy/synthesize";
 
 function synthesizeScope(permission: unknown, origin: RuleOrigin) {
   return synthesizePolicy({ scopes: { [origin]: { permission } } });

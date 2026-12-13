@@ -6,8 +6,8 @@ import {
   type ProjectIdentity,
   type RuleToolIdentity,
   type StoredProjectRule,
-} from "#approve-chain/policy/project-rules/types";
-import { buildExactMatch, matchExactAction, sameExactMatch } from "#approve-chain/policy/project-rules/match";
+} from "#approve-chain/services/policy/project-rules/types";
+import { buildExactMatch, matchExactAction, sameExactMatch } from "#approve-chain/services/policy/project-rules/match";
 
 const identity: ProjectIdentity = { rootPath: "/work/project", displayName: "project", slug: "project" };
 const tool: RuleToolIdentity = { name: "bash", origin: "builtin", definitionRevision: "7" };

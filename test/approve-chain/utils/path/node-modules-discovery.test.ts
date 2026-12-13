@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findGlobalNodeModules } from "#approve-chain/path/node-modules-discovery";
+import { findGlobalNodeModules } from "#approve-chain/services/path/node-modules-discovery";
 
 const MODULE_URL = "file:///repo/sub/node_modules/pkg/index.js";
 

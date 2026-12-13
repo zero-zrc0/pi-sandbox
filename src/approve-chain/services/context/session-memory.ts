@@ -258,9 +258,11 @@ interface PublishFacts {
   readonly branchRootId: string;
   readonly historyVersion: number;
   readonly captureSeq: number;
+  readonly previousCaptureSeq?: number;
   readonly manifest: ReviewStepManifest | undefined;
   readonly transcript: readonly ReviewTranscriptEntry[];
   readonly authorization: readonly ReviewAuthorizationEntry[];
+  readonly preCompactionUserPositions?: Readonly<Record<string, number>>;
   readonly degraded: boolean;
 }
 
@@ -276,6 +278,7 @@ function publishFactsOf(view: ReviewView): PublishFacts {
     manifest: view.manifest,
     transcript: view.transcript,
     authorization: view.authorization,
+    ...(view.preCompactionUserPositions === undefined ? {} : { preCompactionUserPositions: view.preCompactionUserPositions }),
     degraded: view.degraded,
   };
 }
@@ -581,9 +584,9 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
         if (disposition === "fatal") return { failure: "fatal" };
         if (disposition === "transcript") transcript.push(...projectEntryTranscript(entry));
         if (disposition === "authorization") {
-          // §4: suffix user text contributes authorization, not transcript entries.
           const added = buildAuthorization([entry]);
           authorization.push(...added);
+          transcript.push(...projectEntryTranscript(entry));
           if (added.length > 0) observedUsers += added.length;
         }
       }
@@ -597,9 +600,11 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
           branchRootId: current.branchRootId,
           historyVersion: current.historyVersion,
           captureSeq: current.captureSeq + 1,
+          previousCaptureSeq: current.captureSeq,
           manifest: suffixManifest ?? current.manifest,
           transcript,
           authorization,
+          ...(current.preCompactionUserPositions === undefined ? {} : { preCompactionUserPositions: current.preCompactionUserPositions }),
           degraded: false,
         },
       };
@@ -656,6 +661,7 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
           manifest: rebuilt.manifest,
           transcript: rebuilt.transcript,
           authorization: rebuilt.authorization,
+          ...(rebuilt.preCompactionUserPositions === undefined ? {} : { preCompactionUserPositions: rebuilt.preCompactionUserPositions }),
           degraded: rebuilt.degraded,
         },
       };
@@ -676,11 +682,13 @@ class ReviewerSessionMemoryImpl implements ReviewerSessionMemory {
       sessionId: facts.sessionId,
       historyVersion: facts.historyVersion,
       captureSeq: facts.captureSeq,
+      ...(facts.previousCaptureSeq === undefined ? {} : { previousCaptureSeq: facts.previousCaptureSeq }),
       leafId: facts.leafId,
       branchRootId: facts.branchRootId,
       ...(facts.manifest === undefined ? {} : { manifest: facts.manifest }),
       transcript,
       authorization: [...facts.authorization],
+      ...(facts.preCompactionUserPositions === undefined ? {} : { preCompactionUserPositions: facts.preCompactionUserPositions }),
       degraded: facts.degraded,
     });
 

@@ -5,7 +5,7 @@
  * object shape (display / match / boundary / redirect note) is defined by
  * the path normalizer; this module is the access-intent domain's door to it.
  */
-import type { PathNormalizer, ResolvedPathValue } from "../../../path/path-normalizer";
+import type { PathNormalizer, ResolvedPathValue } from "../../path/path-normalizer";
 
 export type AccessPath = ResolvedPathValue;
 

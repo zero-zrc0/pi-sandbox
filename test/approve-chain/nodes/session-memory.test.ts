@@ -11,7 +11,7 @@ import {
   type StepState,
 } from "#approve-chain/contracts";
 import { createSessionMemoryNode } from "#approve-chain/nodes/session-memory";
-import type { SessionReviewPort } from "#approve-chain/step/run-step-chain";
+import type { SessionReviewPort } from "#approve-chain/runtime/run-step-chain";
 import { BUILTIN_SESSION_MEMORY_NODE } from "#approve-chain/nodes/ids";
 
 const ARGS = { command: "example" };

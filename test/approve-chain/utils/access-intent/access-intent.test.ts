@@ -6,8 +6,8 @@ import {
   pathValuesIntent,
   rawToolIntent,
 } from "#approve-chain/services/tool-analysis/access-intent/access-intent";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
 
 describe("intent builders", () => {
   it("carries the agent only between calls, never inferred from input", () => {

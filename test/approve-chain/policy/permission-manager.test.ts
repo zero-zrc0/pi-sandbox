@@ -3,15 +3,15 @@ import {
   PermissionManager,
   type PolicyScopeView,
 } from "#approve-chain/services/permission-query/permission-manager";
-import { SessionRuleStore } from "#approve-chain/policy/session-rules";
+import { SessionRuleStore } from "#approve-chain/services/policy/session-rules";
 import {
   bashCommandIntent,
   pathValuesIntent,
   rawToolIntent,
 } from "#approve-chain/services/tool-analysis/access-intent/access-intent";
-import { compileWildcard } from "#approve-chain/policy/wildcard-matcher";
-import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
-import type { RuleOrigin } from "#approve-chain/policy/rule";
+import { compileWildcard } from "#approve-chain/services/policy/wildcard-matcher";
+import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
+import type { RuleOrigin } from "#approve-chain/services/policy/rule";
 
 interface HarnessOptions {
   readonly permission?: unknown;

@@ -3,7 +3,7 @@ import {
   ASK_SESSION_LIMIT,
   askSessionKey,
   createAskSessionMemory,
-} from "#approve-chain/policy/ask-session-memory";
+} from "#approve-chain/services/policy/ask-session-memory";
 
 describe("ask session memory", () => {
   it("keys by tool name and canonical arguments", () => {

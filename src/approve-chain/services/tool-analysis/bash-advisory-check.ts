@@ -17,7 +17,7 @@ import {
   type BashCommandVerdict,
   type BashUnitResolver,
 } from "./bash-command-check";
-import type { PathNormalizer } from "../../path/path-normalizer";
+import type { PathNormalizer } from "../path/path-normalizer";
 
 export interface BashAdvisoryCheckOptions {
   readonly command: string;

@@ -80,8 +80,8 @@ describe("applyExperiments", () => {
       model: "m",
       timeoutMs: 15000,
       contextBudgetTokens: 32768,
-      allowThreshold: 0.9,
-      denyThreshold: 0.8,
+      allowThreshold: 0.8,
+      denyThreshold: 0.7,
     });
   });
 

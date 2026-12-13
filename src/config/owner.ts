@@ -23,7 +23,7 @@ import {
   describeEffectiveNodes as composeEffectiveNodes,
   type EffectiveNodeConfiguration,
 } from "#approve-chain/nodes/effective-nodes";
-import { wildcardMatch } from "#approve-chain/policy/wildcard-matcher";
+import { wildcardMatch } from "#approve-chain/services/policy/wildcard-matcher";
 import {
   createConfigFileReader,
   extractRuntimeFields,
@@ -49,7 +49,7 @@ import type {
   NetworkScope,
 } from "#config/execution-source-schema";
 import type { SandboxToolDeclaration } from "#config/sandbox-tool-schema";
-import { mergeShellPolicies } from "#approve-chain/policy/shell-policy/merge";
+import { mergeShellPolicies } from "#approve-chain/services/policy/shell-policy/merge";
 import {
   PERMISSION_MODES,
   parseApprovalChainConfig,

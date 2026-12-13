@@ -485,13 +485,13 @@
                   "maximum": 9007199254740991
                 },
                 "allowThreshold": {
-                  "default": 0.9,
+                  "default": 0.8,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
                 },
                 "denyThreshold": {
-                  "default": 0.8,
+                  "default": 0.7,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
@@ -539,13 +539,13 @@
                   "maximum": 9007199254740991
                 },
                 "allowThreshold": {
-                  "default": 0.9,
+                  "default": 0.8,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
                 },
                 "denyThreshold": {
-                  "default": 0.8,
+                  "default": 0.7,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1

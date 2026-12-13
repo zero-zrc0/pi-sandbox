@@ -157,9 +157,9 @@ it("uses the full Decision URL and records why a Pi approval defers", { timeout:
     const body = JSON.parse(String(init.body));
     requests.push({ url: String(url), rubric: body.state.rubric });
     const confidence = requests.length === 1 ? 0.7 : 0.99;
-    return new Response(JSON.stringify({ answers: { verdict: {
-      type: "choice", choice: "approve", confidence, probabilities: { approve: confidence },
-    } } }));
+    return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(body.questions).map(id => [id, {
+      type: "choice", choice: id.startsWith("v_") ? "approve" : "none", confidence, probabilities: {},
+    }])) }));
   });
   const loader = new DefaultResourceLoader({
     cwd: layout.workspace, agentDir: layout.agent, noExtensions: true,
@@ -200,6 +200,61 @@ it("uses the full Decision URL and records why a Pi approval defers", { timeout:
   expect(errors).toEqual([]);
 });
 
+it("reviews three Pi calls in one classifier request with independent outcomes", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("classifier-batch-review");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+  const configDir = join(layout.agent, "extensions", "pi-sandbox");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({
+    mode: "auto-review", policy: { tool: { write: "ask" } }, experimental: { sandboxEnabled: false },
+    approver: { judge: { type: "custom", model: "decision-model", url: "https://classifier.example/decisions" } },
+    approval: { nodes: { "builtin/llm-approver": { enabled: false }, "builtin/classifier-approver": { enabled: true } } },
+  }));
+  const requests: any[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    return new Response(JSON.stringify({ answers: {
+      v_c0: { type: "choice", choice: "approve", confidence: 0.99, probabilities: {} },
+      r_c0: { type: "choice", choice: "none", confidence: 1, probabilities: {} },
+      v_c1: { type: "choice", choice: "deny", confidence: 0.99, probabilities: {} },
+      r_c1: { type: "choice", choice: "unauthorized", confidence: 1, probabilities: {} },
+      v_c2: { type: "choice", choice: "approve", confidence: 0.6, probabilities: {} },
+      r_c2: { type: "choice", choice: "none", confidence: 1, probabilities: {} },
+    } }));
+  });
+  const loader = new DefaultResourceLoader({ cwd: layout.workspace, agentDir: layout.agent, noExtensions: true,
+    noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
+    additionalExtensionPaths: [fileURLToPath(new URL("../../src/index.ts", import.meta.url))] });
+  await loader.reload();
+  const modelRuntime = await ModelRuntime.create({ authPath: join(layout.agent, "auth.json"), modelsPath: null });
+  const model = fauxProvider();
+  modelRuntime.registerNativeProvider(model.provider);
+  const { session, extensionsResult } = await createAgentSession({ cwd: layout.workspace, agentDir: layout.agent,
+    resourceLoader: loader, sessionManager: SessionManager.inMemory(layout.workspace), modelRuntime, model: model.getModel() });
+  t.onTestFinished(() => session.dispose());
+  expect(extensionsResult.errors).toEqual([]);
+  const errors: string[] = [];
+  await session.bindExtensions({ onError: error => errors.push(error.error) });
+  const paths = ["approved.txt", "denied.txt", "deferred.txt"].map(name => join(layout.workspace, name));
+  model.setResponses([
+    fauxAssistantMessage(paths.map((path, index) => fauxToolCall("write", { path, content: "data" }, { id: `batch-${index}` })),
+      { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write the three project files.");
+  expect(requests).toHaveLength(1);
+  expect(Object.keys(requests[0].questions)).toEqual(["v_c0", "r_c0", "v_c1", "r_c1", "v_c2", "r_c2"]);
+  expect(requests[0].state.pendingCalls.map((call: { toolCallId: string }) => call.toolCallId))
+    .toEqual(["batch-0", "batch-1", "batch-2"]);
+  expect(paths.map(path => existsSync(path))).toEqual([true, false, false]);
+  const denied = session.messages.find(message => message.role === "toolResult" && message.toolCallId === "batch-1");
+  expect(JSON.stringify(denied)).toContain("Reason: UNAUTHORIZED");
+  expect(errors).toEqual([]);
+});
+
 it("reviews and executes one Host shell request through the approval chain", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("decision-host-shell-elevation");
   t.onTestFinished(() => removeTestLayout(layout));
@@ -209,10 +264,10 @@ it("reviews and executes one Host shell request through the approval chain", { t
   const requests: Array<{ url: string; review: string }> = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
-    requests.push({ url: String(url), review: body.state.permissionReview });
-    return new Response(JSON.stringify({ answers: { verdict: {
-      type: "choice", choice: "approve", confidence: 0.99, probabilities: { approve: 0.99 },
-    } } }));
+    requests.push({ url: String(url), review: JSON.stringify(body.state) });
+    return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(body.questions).map(id => [id, {
+      type: "choice", choice: id.startsWith("v_") ? "approve" : "none", confidence: 0.99, probabilities: {},
+    }])) }));
   });
   const configDir = join(layout.agent, "extensions", "pi-sandbox");
   mkdirSync(configDir, { recursive: true });
@@ -260,7 +315,7 @@ it("reviews and executes one Host shell request through the approval chain", { t
   expect(requests[0]?.url).toBe(endpoint);
   expect(requests[0]?.review).toContain(command);
   expect(requests[0]?.review).toContain(`show the current date with ${command}`);
-  expect(requests[0]?.review).toContain("current task authorizes routine low- and medium-risk actions");
+  expect(requests[0]?.review).toContain("任务相关的常规读写");
   expect(requests[0]?.review).not.toContain('"scope":');
   const executions = session.sessionManager.getEntries().filter(entry =>
     entry.type === "custom" && entry.customType === "permission:execution");

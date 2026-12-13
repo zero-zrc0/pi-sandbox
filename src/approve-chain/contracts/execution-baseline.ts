@@ -13,6 +13,7 @@ export interface EffectiveBaselineRestriction extends EffectiveBaselineGrant {
 
 /** Host-derived file reach; the chain compares it with already-projected access facts. */
 export interface ChainEffectiveBaseline {
+  readonly network?: "all" | "none" | "destinations";
   readonly filesystem: readonly EffectiveBaselineGrant[];
   readonly restrictions?: readonly EffectiveBaselineRestriction[];
 }

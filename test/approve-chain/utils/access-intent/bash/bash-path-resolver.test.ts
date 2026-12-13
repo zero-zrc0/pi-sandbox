@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectPathTokens } from "#approve-chain/services/tool-analysis/access-intent/bash/bash-path-resolver";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR, WIN32_PATH_FLAVOR } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR, WIN32_PATH_FLAVOR } from "#approve-chain/services/path/path-flavor";
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
 import { bashPathFacts } from "#approve-chain/services/tool-analysis/access-intent/bash/bash-path-resolver";
 import { syntax, token, treeOf } from "./fake-syntax";

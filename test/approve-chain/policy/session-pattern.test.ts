@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { suggestSessionPattern } from "#approve-chain/policy/session-pattern";
+import { suggestSessionPattern } from "#approve-chain/services/policy/session-pattern";
 
 describe("plain commands", () => {
   it("returns nothing for blank or all-comment input", () => {

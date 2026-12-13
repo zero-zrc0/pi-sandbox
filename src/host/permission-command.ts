@@ -20,7 +20,7 @@ import {
   type PermissionOption,
 } from "./permission-ui";
 import type { PermissionExtension } from "./extension-ports";
-import { runtimeFor, type SessionRuntime } from "./session-runtime";
+import { runtimeFor, type SessionRuntime } from "./session/runtime";
 import { formatPermissionStatus, handlePermissionCommand, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
 import type { ApprovalChainConfigOwner } from "#config/owner";

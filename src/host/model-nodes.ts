@@ -19,14 +19,14 @@ import type {
   ModelsClassifierOptions,
 } from "@earendil-works/pi-ai";
 import type { EffectiveNode } from "#approve-chain/contracts";
-import type { ChainNode, NodeBinding } from "#approve-chain/step/run-step-chain";
+import type { ChainNode, NodeBinding } from "#approve-chain/runtime/run-step-chain";
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
   ReviewerMode,
   ReviewRevisions,
   ReviewView,
-} from "#approve-chain/context";
+} from "#approve-chain/services/context";
 import type {
   LlmApproverNodeDependencies,
   LlmCompleteFn,
@@ -58,8 +58,8 @@ const MAX_RESERVED_OUTPUT_TOKENS = 4_096;
 /** Classifier defaults the config schema documents for a pi-classifier judge. */
 const DEFAULT_CLASSIFIER_TIMEOUT_MS = 15_000;
 const DEFAULT_CLASSIFIER_CONTEXT_BUDGET_TOKENS = 32_768;
-const DEFAULT_CLASSIFIER_ALLOW_THRESHOLD = 0.9;
-const DEFAULT_CLASSIFIER_DENY_THRESHOLD = 0.8;
+const DEFAULT_CLASSIFIER_ALLOW_THRESHOLD = 0.8;
+const DEFAULT_CLASSIFIER_DENY_THRESHOLD = 0.7;
 
 /** Read-only model registry slice a publication generation can consult. */
 export interface ModelRegistryPort {
@@ -346,6 +346,12 @@ function classifierDependencies(
     classify: input.classify,
     verifyFacts: input.verifyFacts,
     rubric: input.rubric ?? REVIEW_PROMPT,
+    resolveGuidance: () => ({ included: (input.guidance ?? []).map(entry => ({
+      path: entry.path, content: entry.content, isGlobal: false, trusted: entry.trusted,
+    })) }),
+    ...(input.projectRules === undefined
+      ? {}
+      : { resolveProjectRules: (request) => input.projectRules?.snapshot(request) }),
     ...(input.approver.decisionContextAcquisition === undefined
       ? {}
       : { contextAcquisition: input.approver.decisionContextAcquisition }),

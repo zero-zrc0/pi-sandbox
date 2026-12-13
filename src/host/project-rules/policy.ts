@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { StepCapture } from "#approve-chain/contracts";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
-import type { ProjectRulesService, ProjectRulesSnapshot } from "#approve-chain/policy/project-rules/service";
-import type { ExactAction, RuleExecutionContext } from "#approve-chain/policy/project-rules/types";
-import { captureProjectRuleAction, captureProjectRuleTools } from "./project-rule-action";
+import type { ProjectRulesService, ProjectRulesSnapshot } from "#approve-chain/services/policy/project-rules/service";
+import type { ExactAction, RuleExecutionContext } from "#approve-chain/services/policy/project-rules/types";
+import { captureProjectRuleAction, captureProjectRuleTools } from "./action";
 
 /** Capture rule, registration and execution facts once for the entire batch. */
 export async function captureProjectRulePolicy(input: {

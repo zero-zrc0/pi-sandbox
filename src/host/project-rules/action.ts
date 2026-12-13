@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
-import { isRuleExecutionContext } from "#approve-chain/policy/project-rules/execution-context";
-import { buildExactMatch } from "#approve-chain/policy/project-rules/match";
-import { canonicalJson, type ActionScope, type ExactAction, type RuleExecutionContext } from "#approve-chain/policy/project-rules/types";
+import { isRuleExecutionContext } from "#approve-chain/services/policy/project-rules/execution-context";
+import { buildExactMatch } from "#approve-chain/services/policy/project-rules/match";
+import { canonicalJson, type ActionScope, type ExactAction, type RuleExecutionContext } from "#approve-chain/services/policy/project-rules/types";
 import { cloneFrozenJson } from "#approve-chain/services/tool-analysis/tool-access/tool-definition";
 
 type RegisteredTool = ReturnType<ExtensionAPI["getAllTools"]>[number];

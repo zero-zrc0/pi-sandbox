@@ -9,17 +9,17 @@
  */
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getActiveAgentName } from "./active-agent";
-import { notify } from "./permission-ui";
-import type { PermissionCheckResult, PermissionsService } from "../service";
-import { publishPermissionsService } from "../service";
+import { getActiveAgentName } from "../active-agent";
+import { notify } from "../permission-ui";
+import type { PermissionCheckResult, PermissionsService } from "../../service";
+import { publishPermissionsService } from "../../service";
 import { createApprovalNodeHost } from "#approve-chain/services/node-loader/manager";
 import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
 import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
 import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
-import { SessionRuleStore } from "#approve-chain/policy/session-rules";
-import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import { SessionRuleStore } from "#approve-chain/services/policy/session-rules";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/services/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { isMcpAdapterTool, isMcpDiscoveryCall } from "#approve-chain/services/tool-analysis/access-intent/mcp-targets";
 import {
   createApprovalChainConfigOwner,

@@ -5,14 +5,14 @@ import type {
   Model,
 } from "@earendil-works/pi-ai";
 import type { CallState } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { PermissionMode, ReviewRevisions, ReviewView } from "../../../contracts";
 import type {
   ChainCallMaterial,
   ReviewerContextStore,
   ReviewerLearningLifecycle,
   ReviewerSessionFacts,
-} from "#approve-chain/context";
+} from "#approve-chain/services/context";
 import { type JsonObject } from "../../../json";
 
 /**
@@ -83,7 +83,26 @@ export interface LlmTransportEvent {
   readonly outcome: "sent" | "failed";
 }
 
-export type LlmNodeEvent = LlmTransportEvent;
+export type LlmNodeEvent = LlmTransportEvent | {
+  readonly kind: "llm-context";
+  readonly nodeId: "builtin/llm-approver";
+  readonly owner: string;
+  readonly pendingCalls: number;
+  readonly budgetTokens: number;
+  readonly inputTokens: number;
+  readonly contextUpdate: "full" | "append" | "reuse";
+  readonly trimmed: boolean;
+  readonly historyOmitted: boolean;
+  readonly supplementaryCount: number;
+} | {
+  readonly kind: "llm-verdict";
+  readonly nodeId: "builtin/llm-approver";
+  readonly owner: string;
+  readonly stepKey: string;
+  readonly toolCallId: string;
+  readonly verdict: "approve" | "deny" | "defer";
+  readonly reason?: string;
+};
 
 export interface LlmApproverNodeDependencies {
   readonly context: ReviewerContextStore;

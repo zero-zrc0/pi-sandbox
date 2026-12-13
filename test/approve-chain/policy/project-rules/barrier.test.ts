@@ -5,9 +5,9 @@ import {
   type LearningBarrierOutcome,
   type LearningBarrierRunContext,
   type LearningBarrierTicket,
-} from "#approve-chain/policy/project-rules/barrier";
-import type { ProjectRulesIntentBarrier } from "#approve-chain/policy/project-rules/service";
-import type { ProjectRulesCommitGuard } from "#approve-chain/policy/project-rules/storage";
+} from "#approve-chain/services/policy/project-rules/barrier";
+import type { ProjectRulesIntentBarrier } from "#approve-chain/services/policy/project-rules/service";
+import type { ProjectRulesCommitGuard } from "#approve-chain/services/policy/project-rules/storage";
 
 // The initial revision is an implementation detail that the service only ever
 // compares for equality; fix it here so the contract stays observable.

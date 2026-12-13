@@ -1,6 +1,6 @@
 import type { BashProgramFactsView } from "#approve-chain/contracts";
 import type { CallState } from "#approve-chain/contracts";
-import type { ShellTargetReview } from "#approve-chain/context/types";
+import type { ShellTargetReview } from "#approve-chain/services/context/types";
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 import { resolve } from "node:path";

@@ -1,9 +1,9 @@
-import type { PathNormalizer } from "../../../../path/path-normalizer";
+import type { PathNormalizer } from "../../../path/path-normalizer";
 import type { BashPathFacts, BashPathFactsInput, PathRuleCandidate } from "./program";
 import { collectPathTokens, type PathToken } from "./token-collection";
 import { classifyPathToken } from "./token-classification";
-import { isSafeDevice } from "../../../../path/safe-system-paths";
-import { isOutsideCanonicalCwd } from "../../../../path/path-containment";
+import { isSafeDevice } from "../../../path/safe-system-paths";
+import { isOutsideCanonicalCwd } from "../../../path/path-containment";
 import { trackWorkingDirectories } from "./cwd-tracking";
 import type { EffectDeclarations } from "./declared-command-effects";
 

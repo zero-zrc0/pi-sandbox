@@ -14,7 +14,7 @@
  * human, the LLM approver or the classifier approver.
  */
 import type { CallReviewEntry } from "#approve-chain/contracts";
-import type { ChainNode, SessionReviewPort, StepContext } from "#approve-chain/step/run-step-chain";
+import type { ChainNode, SessionReviewPort, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import type { PermissionMode } from "../../../contracts";
 import { BUILTIN_SESSION_MEMORY_NODE } from "#approve-chain/nodes/ids";

@@ -5,13 +5,13 @@ import {
   type RuleEvaluator,
   type RuleMatch,
   type RuleOrigin,
-} from "#approve-chain/policy/rule";
-import { wildcardMatch } from "#approve-chain/policy/wildcard-matcher";
+} from "#approve-chain/services/policy/rule";
+import { wildcardMatch } from "#approve-chain/services/policy/wildcard-matcher";
 import { classifyToolKind } from "#approve-chain/services/tool-analysis/access-intent/tool-kind";
 import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/access-intent/input-normalizer";
-import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/services/path/path-flavor";
 import type { CallState, Reason } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import {
   fragmentsForCall,
   type StructureAnalysisOptions,

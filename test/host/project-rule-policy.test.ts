@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { captureStep, type CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
-import type { ProjectRulesEvaluation } from "#approve-chain/policy/project-rules/service";
-import { captureProjectRulePolicy } from "../../src/host/project-rule-policy";
+import type { ProjectRulesEvaluation } from "#approve-chain/services/policy/project-rules/service";
+import { captureProjectRulePolicy } from "../../src/host/project-rules/policy";
 
 const tool = { name: "read", description: "Read", parameters: { type: "object" }, exposure: "direct",
   sourceInfo: { path: "builtin:read", source: "builtin", scope: "user", origin: "top-level" } } as ReturnType<ExtensionAPI["getAllTools"]>[number];

@@ -5,10 +5,10 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
-import { buildExactMatch, matchExactAction } from "#approve-chain/policy/project-rules/match";
-import type { StoredProjectRule } from "#approve-chain/policy/project-rules/types";
-import { validateProjectRulesFile } from "#approve-chain/policy/project-rules/schema";
-import { captureProjectRuleAction, captureProjectRuleTools } from "../../src/host/project-rule-action";
+import { buildExactMatch, matchExactAction } from "#approve-chain/services/policy/project-rules/match";
+import type { StoredProjectRule } from "#approve-chain/services/policy/project-rules/types";
+import { validateProjectRulesFile } from "#approve-chain/services/policy/project-rules/schema";
+import { captureProjectRuleAction, captureProjectRuleTools } from "../../src/host/project-rules/action";
 
 const tool = {
   name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } },
@@ -76,7 +76,7 @@ describe("project rule action capture", () => {
       mkdirSync(first); mkdirSync(second);
       writeFileSync(join(first, "file.txt"), "one");
       writeFileSync(join(second, "file.txt"), "two");
-      symlinkSync(first, link, "dir");
+      symlinkSync(first, link, process.platform === "win32" ? "junction" : "dir");
       const requested = join(link, "file.txt");
       const selectedFilePath = realpathSync(requested);
       const realCall = { ...call, arguments: { path: requested } } as CallState;
@@ -86,7 +86,7 @@ describe("project rule action capture", () => {
       const captured = capture(selectedFilePath);
       const rule = { status: "active", match: buildExactMatch(captured)! } as StoredProjectRule;
       unlinkSync(link);
-      symlinkSync(second, link, "dir");
+      symlinkSync(second, link, process.platform === "win32" ? "junction" : "dir");
       // A policy decision in the captured batch still sees the pinned target.
       expect(matchExactAction(rule, capture(selectedFilePath)).kind).toBe("match");
       expect(matchExactAction(rule, capture(realpathSync(requested))).kind).toBe("no-match");

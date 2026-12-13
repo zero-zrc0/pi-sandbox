@@ -14,8 +14,8 @@ import { resolveNativeToolTarget } from "./native-tool-target";
 import { isOutsideCanonicalCwd } from "./path-containment";
 import { isInfrastructureRead } from "./pi-infrastructure-read";
 import { sessionApprovalPatterns } from "./approval-pattern";
-import { classifyBashToken, resolveMsysToken, type BashTokenShape } from "../services/tool-analysis/access-intent/bash/msys-bash-tokens";
-import { cleanPolicyLiteral } from "../services/tool-analysis/access-intent/path-normalization";
+import { classifyBashToken, resolveMsysToken, type BashTokenShape } from "../tool-analysis/access-intent/bash/msys-bash-tokens";
+import { cleanPolicyLiteral } from "../tool-analysis/access-intent/path-normalization";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 
 export interface ResolvedPathValue {

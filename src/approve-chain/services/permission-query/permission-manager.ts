@@ -25,8 +25,8 @@ import type {
   PathValuesIntent,
   RawToolIntent,
 } from "../tool-analysis/access-intent/access-intent";
-import type { PathFlavor } from "../../path/path-flavor";
-import type { ResolvedPathValue } from "../../path/path-normalizer";
+import type { PathFlavor } from "../path/path-flavor";
+import type { ResolvedPathValue } from "../path/path-normalizer";
 import type { PermissionCheckResult } from "../../contracts";
 import {
   createRuleEvaluator,
@@ -35,10 +35,10 @@ import {
   type RuleAction,
   type RuleEvaluator,
   type RuleOrigin,
-} from "../../policy/rule";
-import { pickMostRestrictive } from "../../policy/restrictiveness";
-import { synthesizePolicy, applyYoloRewrite, type SynthesizedPolicy } from "../../policy/synthesize";
-import type { SessionRuleStore } from "../../policy/session-rules";
+} from "../policy/rule";
+import { pickMostRestrictive } from "../policy/restrictiveness";
+import { synthesizePolicy, applyYoloRewrite, type SynthesizedPolicy } from "../policy/synthesize";
+import type { SessionRuleStore } from "../policy/session-rules";
 
 /** Upper bound on cached compiled config/check views. */
 export const MAX_CACHED_POLICY_VIEWS = 8;

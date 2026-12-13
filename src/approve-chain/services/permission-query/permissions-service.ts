@@ -14,7 +14,7 @@ import type {
   PathExtractorLookup,
   RegisteredPathExtractor,
 } from "../tool-analysis/access-intent/tool-input-path";
-import type { PathNormalizer } from "../../path/path-normalizer";
+import type { PathNormalizer } from "../path/path-normalizer";
 import type { PermissionCheckResult } from "../../contracts";
 import { checkBashAdvisory } from "../tool-analysis/bash-advisory-check";
 import { bashPathFacts } from "../tool-analysis/access-intent/bash/bash-path-resolver";
@@ -22,8 +22,8 @@ import { checkBashCommand } from "../tool-analysis/bash-command-check";
 import type { BashCommand } from "../tool-analysis/access-intent/bash/command-enumeration";
 import type { PermissionManager } from "./permission-manager";
 import type { PermissionResolver } from "./permission-resolver";
-import type { RuleAction } from "../../policy/rule";
-import type { SessionRuleStore, SessionRuleView } from "../../policy/session-rules";
+import type { RuleAction } from "../policy/rule";
+import type { SessionRuleStore, SessionRuleView } from "../policy/session-rules";
 
 /** Bound on registered formatters or access extractors per registry. */
 export const MAX_NAMED_REGISTRATIONS = 256;

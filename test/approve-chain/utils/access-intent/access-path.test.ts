@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { accessPathForNativeTool, accessPathFromLiteral } from "#approve-chain/services/tool-analysis/access-intent/access-path";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
 
 function normalizer() {
   return new PathNormalizer(POSIX, "/work", {

@@ -4,7 +4,7 @@ import {
   createSessionCommandGrants,
   suggestSessionCommandGrants,
   type SessionCommandGrant,
-} from "#approve-chain/policy/session-command-grants";
+} from "#approve-chain/services/policy/session-command-grants";
 
 function unit(text: string, extra: Partial<BashCommand> = {}): BashCommand {
   return { text, ...extra } as BashCommand;

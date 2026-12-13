@@ -1,6 +1,6 @@
 import { applyNodeResult, type ApplyNodeResultResult, type NodeResult } from "../contracts";
 import type { ApplyScope } from "../contracts/apply";
-import type { NodeHost, StepContext } from "../step/run-step-chain";
+import type { NodeHost, StepContext } from "../runtime/run-step-chain";
 import type { ApprovalNodeContext } from "../../sdk";
 import { callDenied, STATES } from "../contracts/shared";
 import { BUILTIN_POLICY_NODE, BUILTIN_SESSION_MEMORY_NODE, isBuiltinModelNode } from "./ids";

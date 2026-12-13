@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { MAX_REASON_LENGTH, type CallState, type StepState, type UnitState } from "#approve-chain/contracts";
 import type { RuleFact, RuleUnitFacts } from "#approve-chain/nodes/policy/facts/rule-decisions";
 import type { RulesFactsResolver } from "#approve-chain/nodes/policy/facts/rule-decisions";
-import { createRuleEvaluator, type Rule, type RuleOrigin } from "#approve-chain/policy/rule";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
-import { POSIX_PATH_FLAVOR, WIN32_PATH_FLAVOR } from "#approve-chain/path/path-flavor";
+import { createRuleEvaluator, type Rule, type RuleOrigin } from "#approve-chain/services/policy/rule";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
+import { POSIX_PATH_FLAVOR, WIN32_PATH_FLAVOR } from "#approve-chain/services/path/path-flavor";
 import {
   projectRuleFacts,
   type RuleFactsOptions,

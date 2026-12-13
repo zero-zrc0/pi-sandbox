@@ -2,13 +2,13 @@ import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent
 import { bashPathFacts } from "#approve-chain/services/tool-analysis/access-intent/bash/bash-path-resolver";
 import { classifyToolKind } from "#approve-chain/services/tool-analysis/access-intent/tool-kind";
 import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/access-intent/input-normalizer";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/services/path/path-flavor";
 import {
   createRuleEvaluator,
   type Rule,
   type RuleEvaluator,
-} from "#approve-chain/policy/rule";
+} from "#approve-chain/services/policy/rule";
 import { checkBashCommand } from "#approve-chain/services/tool-analysis/bash-command-check";
 import type { RegisteredToolFacts } from "../../../../action";
 import {
@@ -20,7 +20,7 @@ import {
   type McpAnnotations,
 } from "#approve-chain/nodes/policy/assessment/local-assessment";
 import type { CallState } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import {
   normalizeToolAccessFacts,
   type ToolAccessFactsResult,

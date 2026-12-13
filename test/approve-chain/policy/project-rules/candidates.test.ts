@@ -4,7 +4,7 @@ import {
   LearningCandidateCollector,
   type LearningCandidate,
   type StagedLearningData,
-} from "#approve-chain/policy/project-rules/candidates";
+} from "#approve-chain/services/policy/project-rules/candidates";
 
 const ATTEMPT = "attempt-fixed";
 const REQUEST = "req-1";

@@ -1,10 +1,10 @@
 import type { ExtensionToolContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import type { ShellTargetReview } from "#approve-chain/context/types";
-import { canonicalJson } from "#approve-chain/policy/project-rules/types";
+import type { ShellTargetReview } from "#approve-chain/services/context/types";
+import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 import { sentenceFor, type Reason } from "#approve-chain/contracts/decision-reasons";
 import type { ToolElevation } from "../approve-chain";
 import type { CallReviewOptions, ReviewAnswer } from "./call-review";
-import type { HostSession } from "./session-state";
+import type { HostSession } from "./session/state";
 import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 
 export interface SandboxBypassReviewInput {

@@ -51,9 +51,11 @@ export async function classifyCustomJudge(
           : `custom judge returned ${response.status}: ${detail.slice(0, MAX_ERROR_DETAIL_LENGTH)}`,
       );
     }
-    const body = (await response.json()) as { answers?: unknown; verdict?: unknown };
-    const answers = body?.answers ?? (body?.verdict !== undefined ? { verdict: body.verdict } : {});
-    output.answers = answers as ClassifierResult["answers"];
+    const body = (await response.json()) as { answers?: unknown };
+    if (typeof body?.answers !== "object" || body.answers === null || Array.isArray(body.answers)) {
+      throw new Error("invalid-custom-classifier-response");
+    }
+    output.answers = body.answers as ClassifierResult["answers"];
     return output;
   } catch (error) {
     output.stopReason = options.signal?.aborted ? "aborted" : "error";

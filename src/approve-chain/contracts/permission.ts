@@ -6,7 +6,7 @@ import type {
   PatternValue,
   PermissionState,
 } from "../../config/config-schema";
-import type { RuleOrigin } from "../policy/rule";
+import type { RuleOrigin } from "../services/policy/rule";
 
 // The config-file shape types are derived from the zod schema
 // (config-schema.ts) — the single source of truth — and re-exported here so

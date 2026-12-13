@@ -1,21 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { createRuleEvaluator, type Rule } from "#approve-chain/policy/rule";
-import { compileWildcard } from "#approve-chain/policy/wildcard-matcher";
-import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/path/path-flavor";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import { createRuleEvaluator, type Rule } from "#approve-chain/services/policy/rule";
+import { compileWildcard } from "#approve-chain/services/policy/wildcard-matcher";
+import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/services/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
 import { createBashProgramProvider } from "#approve-chain/nodes/analysis";
 import { deriveAccessFacts } from "#approve-chain/nodes/policy/facts/access";
 import { createPolicyNode } from "#approve-chain/nodes/policy";
 import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
 import { projectRuleFacts } from "#approve-chain/nodes/policy/facts/rules";
-import type { NodeHost, StepContext } from "#approve-chain/step/run-step-chain";
+import type { NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { captureStep, prepareStep } from "#approve-chain/contracts";
 import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
 import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
 import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
-import { SessionRuleStore } from "#approve-chain/policy/session-rules";
+import { SessionRuleStore } from "#approve-chain/services/policy/session-rules";
 import { checkBashCommand } from "#approve-chain/services/tool-analysis/bash-command-check";
 import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/access-intent/input-normalizer";
 

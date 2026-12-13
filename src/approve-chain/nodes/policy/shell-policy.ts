@@ -1,20 +1,20 @@
 import type { BashProgramFactsView, CallState, Reason } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { PermissionMode } from "../../../contracts";
 import type { ShellPolicy } from "#config/shell-policy-schema";
-import { evaluateShellPolicySubject, type ShellPolicyPathVariables, type ShellPolicySubject } from "#approve-chain/policy/shell-policy/evaluate";
+import { evaluateShellPolicySubject, type ShellPolicyPathVariables, type ShellPolicySubject } from "#approve-chain/services/policy/shell-policy/evaluate";
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
-import type { Knowledge, ProgramInvocation, ShellOperationFact } from "#approve-chain/policy/shell-policy/facts";
-import { analyzeExternalProgram } from "#approve-chain/policy/shell-policy/program-adapters";
+import type { Knowledge, ProgramInvocation, ShellOperationFact } from "#approve-chain/services/policy/shell-policy/facts";
+import { analyzeExternalProgram } from "#approve-chain/services/policy/shell-policy/program-adapters";
 import {
   redirectFactsOf,
   wordsOf,
   type BashCommand,
 } from "#approve-chain/services/tool-analysis/access-intent/bash/command-enumeration";
 import { coreCommandEffect } from "#approve-chain/services/tool-analysis/access-intent/bash/command-effects";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
-import type { FileTargetFact, NetworkTargetFact, ShellEffect } from "#approve-chain/policy/shell-policy/facts";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
+import type { FileTargetFact, NetworkTargetFact, ShellEffect } from "#approve-chain/services/policy/shell-policy/facts";
 
 export interface ShellPolicyNodeOptions {
   readonly policy: ShellPolicy | undefined;

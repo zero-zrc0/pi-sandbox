@@ -1,5 +1,5 @@
 import type { CallState } from "#approve-chain/contracts";
-import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/services/path/path-flavor";
 import type { SensitiveRef, SensitiveSurface, UnitAccessFact } from "../evaluation/facts";
 
 export interface ProjectSensitiveFactsInput {

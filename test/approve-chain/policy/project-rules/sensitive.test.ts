@@ -4,7 +4,7 @@ import {
   isSensitiveText,
   redactSensitiveReason,
   scanStructuredArguments,
-} from "#approve-chain/policy/project-rules/sensitive";
+} from "#approve-chain/services/policy/project-rules/sensitive";
 
 const MAX_DEPTH = 16;
 const MAX_ENTRIES = 512;
@@ -99,7 +99,7 @@ const BENIGN_TEXTS: string[] = [
   "https://example.com/docs?page=2",
   "https://user@example.com/repo.git",
   "C:\\Users\\dev\\project",
-  "src/approve-chain/policy/project-rules/sensitive.ts",
+  "src/approve-chain/services/policy/project-rules/sensitive.ts",
   "build-2026-11-01.log",
   "user@example.com",
   "this is a normal commit message",

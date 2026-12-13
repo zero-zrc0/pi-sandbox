@@ -8,7 +8,7 @@
  * unchanged. Callers that read the rules receive a copy; the compile path keeps
  * the stable array.
  */
-import { splitPathSurface } from "../services/tool-analysis/access-intent/path-surfaces";
+import { splitPathSurface } from "../tool-analysis/access-intent/path-surfaces";
 import type { PathFlavor } from "../path/path-flavor";
 import {
   createRuleEvaluator,

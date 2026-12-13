@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
 import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
-import { SessionRuleStore } from "#approve-chain/policy/session-rules";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
+import { SessionRuleStore } from "#approve-chain/services/policy/session-rules";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
 
 function harness(permission: unknown) {
   const normalizer = new PathNormalizer(POSIX, "/work", {

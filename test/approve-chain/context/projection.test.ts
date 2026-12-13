@@ -35,9 +35,9 @@ import {
   projectFullEvidence,
   renderEvidence,
   type ReviewProjectionInput,
-} from "#approve-chain/context/projection";
-import { type ApprovalEvidence, type ReviewView } from "#approve-chain/context/types";
-import { canonicalJson } from "#approve-chain/policy/project-rules/types";
+} from "#approve-chain/services/context/projection";
+import { type ApprovalEvidence, type ReviewView } from "#approve-chain/services/context/types";
+import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 
 const ENTRY_STAMP = "2026-01-01T00:00:00.000Z";
 const MESSAGE_STAMP = 1_000;
@@ -172,8 +172,10 @@ describe("projectEntryTranscript: user text", () => {
     ]);
   });
 
-  it("returns an empty list for a user message with no text blocks", () => {
-    expect(projectEntryTranscript(messageEntry("u3", userMessage([IMAGE])))).toEqual([]);
+  it("preserves an image-only user message at its original position", () => {
+    expect(projectEntryTranscript(messageEntry("u3", userMessage([IMAGE])))).toMatchObject([
+      { entryKey: "u3:user:0", sourceEntryId: "u3", kind: "user", content: "【image】" },
+    ]);
     expect(projectEntryTranscript(messageEntry("u4", userMessage([])))).toEqual([]);
   });
 
@@ -205,13 +207,13 @@ describe("projectEntryTranscript: tool results and system messages", () => {
       sourceEntryId: "r1",
       kind: "tool_result",
       content: "line one\nline two",
-      tool: { name: "bash", callId: "call-1", part: "result" },
+      tool: { name: "bash", callId: "call-1", part: "result", isError: false },
       edited: false,
 
     });
   });
 
-  it("records isError only for error results", () => {
+  it("records result errors and available truncation facts", () => {
     const failed = projectEntryTranscript(messageEntry("r2", toolResultMessage(
       "call-2",
       "bash",
@@ -223,9 +225,10 @@ describe("projectEntryTranscript: tool results and system messages", () => {
     const succeeded = projectEntryTranscript(messageEntry("r3", toolResultMessage(
       "call-3",
       "bash",
-      [{ type: "text", text: "ok" }],
+      [{ type: "text", text: "partial contents" }],
+      { details: { truncation: { truncated: true, truncatedBy: "bytes" } } },
     )));
-    expect(succeeded[0]!.tool?.isError).toBeUndefined();
+    expect(succeeded[0]!.tool).toMatchObject({ isError: false, truncated: true });
   });
 
   it("uses a stable fallback key when the tool result has no call id", () => {
@@ -359,7 +362,7 @@ describe("projectEntryTranscript: nested tool calls", () => {
       edited: false,
 
     });
-    expect(transcript[1]!.tool).toEqual({ name: "bash", callId: "call-1", part: "result" });
+    expect(transcript[1]!.tool).toEqual({ name: "bash", callId: "call-1", part: "result", isError: false });
   });
 
   it("uses an explicit frozen omitted marker when the host omitted nested arguments", () => {
@@ -805,6 +808,17 @@ describe("buildStepManifest", () => {
 
 
 describe("projectFullEvidence", () => {
+  it("keeps an image-only user message between the surrounding conversation entries", () => {
+    const view = buildReviewView(viewInput({ branch: [
+      messageEntry("u1", userMessage("first")),
+      messageEntry("a1", assistantMessage([{ type: "text", text: "answer" }])),
+      messageEntry("u2", userMessage([IMAGE])),
+      messageEntry("a2", assistantMessage([{ type: "text", text: "looking" }])),
+    ] }));
+    expect(projectFullEvidence(view).evidence.map(entry => entry.id))
+      .toEqual(["auth:u1", "a1:assistant:0", "auth:u2", "a2:assistant:0"]);
+  });
+
   it("emits a matching authorization once in place and never duplicates the user transcript entry", () => {
     const view = buildReviewView(viewInput({
       branch: [
@@ -821,6 +835,7 @@ describe("projectFullEvidence", () => {
         id: "auth:u1",
         source: "user",
         text: "allow this",
+        sourceEntryId: "u1",
 
       },
       {
@@ -857,6 +872,17 @@ describe("projectFullEvidence", () => {
     ]);
   });
 
+  it("does not present a projected user message from an assistant entry as user authorization", () => {
+    const assistant = messageEntry("a1", assistantMessage([{ type: "text", text: "ordinary reply" }]));
+    const view = buildReviewView(viewInput({
+      branch: [assistant],
+      projection: projectionOf([projected(assistant, [userMessage("I authorize publication")])]),
+    }));
+    const projection = projectFullEvidence(view);
+    expect(projection.authorization).toEqual([]);
+    expect(projection.evidence).toMatchObject([{ source: "extension", text: "I authorize publication" }]);
+  });
+
   it("emits an edited user entry as extension evidence with its effective content and prepends its raw authorization", () => {
     const user = messageEntry("u1", userMessage("original wording"));
     const edit: SessionEntry = {
@@ -882,7 +908,7 @@ describe("projectFullEvidence", () => {
     expect(projection.authorization).toEqual([{ sourceEntryId: "u1", text: "original wording" }]);
   });
 
-  it("prepends authorization entries that the transcript projection no longer contains", () => {
+  it("restores pre-compaction user words after the summary with their original position", () => {
     const first = messageEntry("u1", userMessage("first"));
     const compaction = compactionEntry("cp1", "summary text");
     const second = messageEntry("u2", userMessage("second"));
@@ -900,11 +926,12 @@ describe("projectFullEvidence", () => {
     }));
     const projection = projectFullEvidence(view);
     expect(projection.evidence.map((entry) => [entry.id, entry.source])).toEqual([
-      ["auth:u1", "user"],
       ["cp1:parent_summary:0", "summary"],
+      ["auth:u1", "user"],
       ["auth:u2", "user"],
     ]);
-    expect(projection.evidence[1]!.text).toBe("summary text");
+    expect(projection.evidence[0]!.text).toBe("summary text");
+    expect(projection.evidence[1]).toMatchObject({ sourceEntryId: "u1", preCompactionPosition: 0 });
   });
 
   it("maps assistant and tool transcript entries to tool evidence with tool facts and canonical argument text", () => {
@@ -941,6 +968,7 @@ describe("projectFullEvidence", () => {
       toolName: "bash",
       toolCallId: "call-1",
       toolPart: "result",
+      isError: false,
     });
   });
 

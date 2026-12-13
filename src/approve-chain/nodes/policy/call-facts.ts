@@ -9,7 +9,7 @@
  */
 import type { CallState } from "#approve-chain/contracts";
 import type { BashProgramAnalysis } from "#approve-chain/nodes/policy/shell-policy";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type {
   ChainCallFacts,
   ChainUnitFacts,

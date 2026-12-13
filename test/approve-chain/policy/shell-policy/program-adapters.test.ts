@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { analyzeExternalProgram, resolveProgramExecutable } from "#approve-chain/policy/shell-policy/program-adapters";
+import { analyzeExternalProgram, resolveProgramExecutable } from "#approve-chain/services/policy/shell-policy/program-adapters";
 
 function adapted(program: string, argv: readonly string[]) {
   return analyzeExternalProgram({

@@ -12,7 +12,7 @@ import { getActiveAgentName } from "./active-agent";
 import { assembleModelNodes, captureModelRegistry, type ApproverConfig } from "./model-nodes";
 import { notify } from "./permission-ui";
 import { reviewerThinking } from "./reviewer-thinking";
-import type { SessionRuntime } from "./session-runtime";
+import type { SessionRuntime } from "./session/runtime";
 import type {
   PermissionPublication,
   PublicationFactoryInput,
@@ -26,7 +26,7 @@ import { isReviewDebugEnabled } from "../review-debug";
 import { boundedDebugPayload } from "../review-debug";
 import { compileJudgmentInputs } from "#config/judgment-inputs";
 import type { ApprovalChainConfigOwner, ApprovalChainConfigSnapshot } from "#config/owner";
-import { canonicalJson } from "#approve-chain/policy/project-rules/types";
+import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 import type { PolicyLoaderView } from "#config/policy-loader";
 
 
@@ -194,10 +194,33 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
           return result;
         },
         onEvent: (event) => {
-          if (!debugEnabled || event.kind !== "decision-verdict") return;
+          if (!debugEnabled) return;
+          if (event.kind === "decision") {
+            reviewDebug({ event: "decision_request", sessionId: runtime.id, generation: event.generation,
+              requests: event.requests, outcome: event.outcome, pendingCalls: event.pendingCalls,
+              budgetTokens: event.budgetTokens, windowTokens: event.windowTokens, requestTokens: event.requestTokens,
+              contextUpdate: event.contextUpdate, trimmed: event.trimmed, historyOmitted: event.historyOmitted,
+              supplementaryCount: event.supplementaryCount });
+            return;
+          }
+          if (event.kind === "llm-context") {
+            reviewDebug({ event: "llm_context", sessionId: runtime.id, generation: event.generation,
+              pendingCalls: event.pendingCalls, budgetTokens: event.budgetTokens, inputTokens: event.inputTokens,
+              contextUpdate: event.contextUpdate, trimmed: event.trimmed, historyOmitted: event.historyOmitted,
+              supplementaryCount: event.supplementaryCount });
+            return;
+          }
+          if (event.kind === "llm-verdict") {
+            reviewDebug({ event: "llm_verdict", sessionId: runtime.id, generation: event.generation,
+              step: event.stepKey, toolCallId: event.toolCallId, verdict: event.verdict,
+              ...(event.reason === undefined ? {} : { reason: event.reason }) });
+            return;
+          }
+          if (event.kind !== "decision-verdict") return;
           reviewDebug({ event: "decision_verdict", sessionId: runtime.id, generation: event.generation,
             step: event.stepKey, toolCallId: event.toolCallId, modelVerdict: event.modelVerdict,
-            confidence: event.confidence, verdict: event.verdict,
+            confidence: event.confidence, verdict: event.verdict, reason: event.reason,
+            reasonConfidence: event.reasonConfidence, reasonConflict: event.reasonConflict,
             ...(event.deferReason === undefined ? {} : { deferReason: event.deferReason }) });
         },
         now: Date.now,

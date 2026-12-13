@@ -7,7 +7,7 @@
  * worked example from the spec, never against a re-implementation. Manifest
  */
 import { describe, expect, it } from "vitest";
-import type { ReviewStepManifest } from "#approve-chain/context/types";
+import type { ReviewStepManifest } from "#approve-chain/services/context/types";
 import type {
   CaptureStepResult,
   StepCapture,

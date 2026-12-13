@@ -17,8 +17,8 @@ import type {
   StepCapture,
   StepCaptureInput,
 } from "#approve-chain/contracts";
-import { canonicalJson } from "#approve-chain/policy/project-rules/types";
-import type { ReviewManifestCall, ReviewStepManifest } from "#approve-chain/context/types";
+import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import type { ReviewManifestCall, ReviewStepManifest } from "#approve-chain/services/context/types";
 
 /** Step key boundary of a per-call capture; the rest of the key is the call id. */
 export const PER_CALL_STEP_KEY_PREFIX = "call:";

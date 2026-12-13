@@ -1,16 +1,16 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ReviewerDeferredLearning } from "#approve-chain/context/learning";
-import type { DeferredLearningCommitInput, ReviewView } from "#approve-chain/context/types";
-import { LearningIntentBarrier, type LearningBarrierOutcome } from "#approve-chain/policy/project-rules/barrier";
-import { LearningCandidateCollector } from "#approve-chain/policy/project-rules/candidates";
-import { ProjectRuleLearningService, type LearningCommitResult } from "#approve-chain/policy/project-rules/learning";
-import { ProjectRulesService } from "#approve-chain/policy/project-rules/service";
-import type { ProjectRulesStore } from "#approve-chain/policy/project-rules/storage";
-import type { ExactAction, ProjectIdentity, RuleExecutionContext } from "#approve-chain/policy/project-rules/types";
+import { ReviewerDeferredLearning } from "#approve-chain/services/context/learning";
+import type { DeferredLearningCommitInput, ReviewView } from "#approve-chain/services/context/types";
+import { LearningIntentBarrier, type LearningBarrierOutcome } from "#approve-chain/services/policy/project-rules/barrier";
+import { LearningCandidateCollector } from "#approve-chain/services/policy/project-rules/candidates";
+import { ProjectRuleLearningService, type LearningCommitResult } from "#approve-chain/services/policy/project-rules/learning";
+import { ProjectRulesService } from "#approve-chain/services/policy/project-rules/service";
+import type { ProjectRulesStore } from "#approve-chain/services/policy/project-rules/storage";
+import type { ExactAction, ProjectIdentity, RuleExecutionContext } from "#approve-chain/services/policy/project-rules/types";
 import type { LlmProjectRulesSnapshot } from "#approve-chain/nodes/llm-approver/types";
-import { freezeJson, type JsonObject } from "../json";
-import type { LearningPort, PermissionPublication } from "./extension-ports";
-import { captureProjectRulePolicy } from "./project-rule-policy";
+import { freezeJson, type JsonObject } from "../../json";
+import type { LearningPort, PermissionPublication } from "../extension-ports";
+import { captureProjectRulePolicy } from "./policy";
 
 export interface ProjectRuleLearningOptions {
   readonly identity: ProjectIdentity;

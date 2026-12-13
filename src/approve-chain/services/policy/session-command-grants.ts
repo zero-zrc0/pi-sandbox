@@ -15,7 +15,7 @@
  * `rm *` / `curl *`. Matching is a strict prefix boundary: `git status`
  * accepts `git status` and `git status --short`, never `git statusx`.
  */
-import type { BashCommand } from "../services/tool-analysis/access-intent/bash/command-enumeration";
+import type { BashCommand } from "../tool-analysis/access-intent/bash/command-enumeration";
 import { suggestSessionPattern } from "./session-pattern";
 
 export type SessionCommandGrant =

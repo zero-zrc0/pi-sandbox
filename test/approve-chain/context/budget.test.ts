@@ -14,9 +14,9 @@ import {
   type BudgetedEvidence,
   type DecisionBudget,
   type ProviderBudgetInput,
-} from "#approve-chain/context/budget";
-import type { ApprovalEvidence } from "#approve-chain/context/types";
-import { renderEvidence } from "#approve-chain/context/projection";
+} from "#approve-chain/services/context/budget";
+import type { ApprovalEvidence } from "#approve-chain/services/context/types";
+import { renderEvidence } from "#approve-chain/services/context/projection";
 import { renderMaterial, serializeMaterialEvidenceEntry } from "#approve-chain/nodes/llm-approver/protocol";
 import { prepareDecisionMaterial } from "#approve-chain/nodes/classifier-approver/material";
 
@@ -41,29 +41,24 @@ function toolResultEvidence(id: string, toolCallId: string): ApprovalEvidence {
 }
 
 describe("decisionBudget", () => {
-  it("defaults to the 32768 hard cap with an 80% packing target", () => {
-    expect(decisionBudget()).toEqual({ max: 32768, target: 26214 });
+  it("defaults to 85% and 65% watermarks for the 32768 hard cap", () => {
+    expect(decisionBudget()).toEqual({ max: 32768, trigger: 27852, target: 21299 });
   });
 
-  it("uses a legal configured cap and derives the 80% target from it", () => {
-    expect(decisionBudget(1000)).toEqual({ max: 1000, target: 800 });
-    expect(decisionBudget(65536)).toEqual({ max: 65536, target: 52428 });
+  it("uses a legal configured cap to derive both watermarks", () => {
+    expect(decisionBudget(1000)).toEqual({ max: 1000, trigger: 850, target: 650 });
+    expect(decisionBudget(65536)).toEqual({ max: 65536, trigger: 55705, target: 42598 });
   });
 
-  it("floors the target at 500 without ever exceeding a smaller cap", () => {
-    // A cap below the floor cannot honour both rules; the cap is a hard limit,
-    // so the target stays at the cap instead of rising above it.
-    expect(decisionBudget(400).target).toBe(400);
-    expect(decisionBudget(624).target).toBe(500);
-    expect(decisionBudget(625).target).toBe(500);
-    expect(decisionBudget(1000).target).toBe(800);
+  it("keeps watermarks within the hard cap even for very small budgets", () => {
     for (const max of [1, 400, 500, 625, 1000, 65536, 32768]) {
       expect(decisionBudget(max).target).toBeLessThanOrEqual(max);
+      expect(decisionBudget(max).trigger).toBeLessThanOrEqual(max);
     }
   });
 
   it("falls back to the default cap for anything that is not a positive safe integer", () => {
-    const defaults: DecisionBudget = { max: 32768, target: 26214 };
+    const defaults: DecisionBudget = { max: 32768, trigger: 27852, target: 21299 };
     const invalidInputs: unknown[] = [
       null,
       undefined,
@@ -325,6 +320,18 @@ function fitsWithin(limit: number) {
 }
 
 describe("selectBudgetedEvidence", () => {
+  it("does not revive an older grant when a newer instruction cannot fit", () => {
+    const list = [evidence("grant", { source: "user" }), evidence("revocation", { source: "user" })];
+    const selected = selectBudgetedEvidence(list, entries => !entries.includes(list[1]!), true);
+    expect(selected?.evidence).toEqual([]);
+  });
+
+  it("keeps independent call pairs separate when packing a reviewer request", () => {
+    const list = [toolCallEvidence("big", "a"), toolCallEvidence("small", "b"),
+      toolResultEvidence("large-output", "a"), toolResultEvidence("small-output", "b")];
+    expect(evidenceIds(selectBudgetedEvidence(list, fitsWithin(2), true))).toEqual(["small", "small-output"]);
+  });
+
   it("returns the evidence unchanged when the full list fits without the omitted flag", () => {
     const list = [assistantEvidence("a-1"), toolCallEvidence("call-1", "call-1")];
     const consulted: { readonly ids: readonly string[]; readonly omitted: boolean }[] = [];
@@ -708,7 +715,7 @@ describe("selectBudgetedEvidence", () => {
         },
       }],
     });
-    expect(llmMaterial).toContain("WARNING: ELEVATION host");
+    expect(JSON.parse(llmMaterial).pendingCalls[0].hostExecutionRequest.elevation.tier).toBe("host");
     expect(llmMaterial).toContain("Host runs once with host permissions outside the OS sandbox");
     expect(llmMaterial).toContain("Write the supplied file content.");
     expect(llmMaterial).toContain('"originalArguments"');

@@ -6,19 +6,19 @@ import {
 } from "#approve-chain/services/tool-analysis/access-intent/bash/command-enumeration";
 import { PURE_READER_CORE } from "#approve-chain/services/tool-analysis/access-intent/bash/command-effects";
 import { classifyToolKind } from "#approve-chain/services/tool-analysis/access-intent/tool-kind";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import type { PermissionMode } from "../../../../contracts";
 import type { BashProgramFactsView, CallState } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { BashProgramProvider, BashProgramRequest } from "#approve-chain/nodes/analysis";
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import type { ShellPolicy } from "#config/shell-policy-schema";
-import type { ShellPolicyPathVariables, ShellPolicySubject } from "#approve-chain/policy/shell-policy/evaluate";
-import { evaluateShellPolicySubject } from "#approve-chain/policy/shell-policy/evaluate";
-import type { ShellEffect, ShellOperationFact } from "#approve-chain/policy/shell-policy/facts";
+import type { ShellPolicyPathVariables, ShellPolicySubject } from "#approve-chain/services/policy/shell-policy/evaluate";
+import { evaluateShellPolicySubject } from "#approve-chain/services/policy/shell-policy/evaluate";
+import type { ShellEffect, ShellOperationFact } from "#approve-chain/services/policy/shell-policy/facts";
 import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
-import type { ProgramInvocation } from "#approve-chain/policy/shell-policy/facts";
+import type { ProgramInvocation } from "#approve-chain/services/policy/shell-policy/facts";
 import { analyzeBashProgramCalls, type BashProgramAnalysis } from "#approve-chain/nodes/policy/shell-policy";
 
 /**

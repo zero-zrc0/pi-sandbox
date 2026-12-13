@@ -8,7 +8,7 @@
 import type { CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
 import type { Handler } from "#approve-chain/nodes/policy/evaluation/run";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
 import { createSandboxReceipt } from "#approve-chain/nodes/policy/evaluation/receipt";
 import { createSandboxDefaultRunHandler } from "#approve-chain/nodes/policy/evaluation/handlers/sandbox-default-run";

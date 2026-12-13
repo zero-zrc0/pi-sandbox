@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canonicalizePath, canonicalizePathSync } from "#approve-chain/path/canonicalize-path";
+import { canonicalizePath, canonicalizePathSync } from "#approve-chain/services/path/canonicalize-path";
 
 const realMap: Record<string, string> = {
   "/proj": "/real/proj",

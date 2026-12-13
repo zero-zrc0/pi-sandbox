@@ -13,8 +13,8 @@ import { buildHeredocFreeLine } from "#approve-chain/services/tool-analysis/acce
 import { withSalvagedRoots } from "#approve-chain/services/tool-analysis/access-intent/bash/unresolved-salvage";
 import { collectPathTokens } from "#approve-chain/services/tool-analysis/access-intent/bash/token-collection";
 import { trackWorkingDirectories } from "#approve-chain/services/tool-analysis/access-intent/bash/cwd-tracking";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR } from "#approve-chain/services/path/path-flavor";
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
 import { bashPathFacts } from "#approve-chain/services/tool-analysis/access-intent/bash/bash-path-resolver";
 

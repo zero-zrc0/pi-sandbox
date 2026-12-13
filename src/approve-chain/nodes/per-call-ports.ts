@@ -15,7 +15,7 @@ import type {
   SessionReviewDecision,
   SessionReviewPort,
   SessionReviewRequest,
-} from "#approve-chain/step/run-step-chain";
+} from "#approve-chain/runtime/run-step-chain";
 import type { PermissionMode } from "../../contracts";
 
 export interface SessionMemoryReadOptions {

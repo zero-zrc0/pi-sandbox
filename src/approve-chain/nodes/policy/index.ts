@@ -39,14 +39,14 @@ import type {
   CallDecisionEntry,
   CallState,
 } from "#approve-chain/contracts";
-import type { ChainNode, ExecutionBaselinePort, StepContext } from "#approve-chain/step/run-step-chain";
+import type { ChainNode, ExecutionBaselinePort, StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { ChainCallFacts, ChainChannel } from "#approve-chain/nodes/policy/evaluation/facts";
 import type { PermissionMode } from "../../../contracts";
 import type { ShellPolicy } from "#config/shell-policy-schema";
-import type { ShellPolicyPathVariables } from "#approve-chain/policy/shell-policy/evaluate";
+import type { ShellPolicyPathVariables } from "#approve-chain/services/policy/shell-policy/evaluate";
 import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
-import type { Rule, RuleEvaluator } from "#approve-chain/policy/rule";
-import type { PathFlavor } from "#approve-chain/path/path-flavor";
+import type { Rule, RuleEvaluator } from "#approve-chain/services/policy/rule";
+import type { PathFlavor } from "#approve-chain/services/path/path-flavor";
 import type { BashProgramProvider } from "#approve-chain/nodes/analysis";
 import type { AssessmentResolver } from "#approve-chain/nodes/policy/assessment";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";

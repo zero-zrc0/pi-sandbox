@@ -1,9 +1,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ReviewView } from "#approve-chain/context/types";
-import { IMAGE_BUDGET_TOKENS } from "#approve-chain/context/budget";
-import type { LearningBarrierOutcome } from "#approve-chain/policy/project-rules/barrier";
-import type { ProjectRulesService } from "#approve-chain/policy/project-rules/service";
-import type { PermissionPublication } from "./session-state";
+import type { ReviewView } from "#approve-chain/services/context/types";
+import { IMAGE_BUDGET_TOKENS } from "#approve-chain/services/context/budget";
+import type { LearningBarrierOutcome } from "#approve-chain/services/policy/project-rules/barrier";
+import type { ProjectRulesService } from "#approve-chain/services/policy/project-rules/service";
+import type { PermissionPublication } from "../session/state";
 
 /** Ask the captured reviewer whether the entire stored rule set still applies. */
 export async function reconcileProjectRules(input: { readonly ctx: ExtensionContext; readonly view: ReviewView;

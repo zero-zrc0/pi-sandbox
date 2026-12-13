@@ -23,8 +23,8 @@ import type {
   RunStepChainResult,
   SessionReviewPort,
   StepAuditEvent,
-} from "#approve-chain/step/run-step-chain";
-export type { StepAuditEvent } from "#approve-chain/step/run-step-chain";
+} from "#approve-chain/runtime/run-step-chain";
+export type { StepAuditEvent } from "#approve-chain/runtime/run-step-chain";
 import { StepDelivery } from "./step-delivery";
 import type {
   BashProgramFactsView,
@@ -39,7 +39,7 @@ import type {
   LearningFinalizeInput,
   ReviewerMode,
   ReviewerSessionFacts,
-} from "#approve-chain/context/types";
+} from "#approve-chain/services/context/types";
 
 /** Internal bounds for a session's running approval steps. */
 export interface StepRunnerLimits {

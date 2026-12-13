@@ -14,7 +14,7 @@ import type {
   Model,
 } from "@earendil-works/pi-ai";
 import type { EffectiveNode } from "#approve-chain/contracts";
-import type { ChainNode } from "#approve-chain/step/run-step-chain";
+import type { ChainNode } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import type {
   LlmApproverNodeDependencies,
@@ -30,7 +30,7 @@ import type {
   ReviewerSessionFacts,
   ReviewRevisions,
   ReviewView,
-} from "#approve-chain/context/types";
+} from "#approve-chain/services/context/types";
 import {
   assembleModelNodes,
   captureModelRegistry,
@@ -648,8 +648,8 @@ describe("classifier approver profile", () => {
     expect((profile as { model?: unknown } | undefined)?.model).toBe(CLASSIFIER_MODEL);
     expect(profile?.timeoutMs).toBe(15_000);
     expect(profile?.contextBudgetTokens).toBe(32_768);
-    expect(profile?.allowConfidenceThreshold).toBe(0.9);
-    expect(profile?.denyConfidenceThreshold).toBe(0.8);
+    expect(profile?.allowConfidenceThreshold).toBe(0.8);
+    expect(profile?.denyConfidenceThreshold).toBe(0.7);
     expect(h.findClassifier.mock.calls).toEqual([["typesafe", "classifier-model"]]);
     expect(h.find).not.toHaveBeenCalled();
   });
@@ -708,8 +708,8 @@ describe("classifier approver profile", () => {
     const profile = classifierProfileOf(h);
     expect(profile?.timeoutMs).toBe(15_000);
     expect(profile?.contextBudgetTokens).toBe(32_768);
-    expect(profile?.allowConfidenceThreshold).toBe(0.9);
-    expect(profile?.denyConfidenceThreshold).toBe(0.8);
+    expect(profile?.allowConfidenceThreshold).toBe(0.8);
+    expect(profile?.denyConfidenceThreshold).toBe(0.7);
   });
 
   it("answers no classifier profile for a pi-model or absent judge", () => {
@@ -746,7 +746,7 @@ describe("classifier approver profile", () => {
     expect(h.decisionDeps().rubric).toBe(REVIEW_PROMPT);
   });
 
-  it("wires the classifier dependencies without a guidance mapping", () => {
+  it("wires the classifier dependencies and shared guidance", () => {
     const classify = vi.fn(() => Promise.reject(new Error("not exercised")));
     const fetchImpl = vi.fn() as unknown as typeof fetch;
     const now = () => 1_234;
@@ -755,6 +755,7 @@ describe("classifier approver profile", () => {
       approver: { ...CLASSIFIER_JUDGE, decisionContextAcquisition: "decision" },
       classifiers: { "typesafe/classifier-model": CLASSIFIER_MODEL },
       rubric: "Host rubric.",
+      guidance: GUIDANCE,
       classify,
       fetch: fetchImpl,
       now,
@@ -764,7 +765,7 @@ describe("classifier approver profile", () => {
     expect(deps.context).toBe(CONTEXT);
     expect(deps.rubric).toBe("Host rubric.");
     expect(deps.contextAcquisition).toBe("decision");
-    expect("resolveGuidance" in deps).toBe(false);
+    expect(deps.resolveGuidance?.("owner").included).toEqual(GUIDANCE.map(entry => ({ ...entry, isGlobal: false })));
     expect(deps.classify).toBe(classify);
     expect(deps.fetch).toBe(fetchImpl);
     expect(deps.now).toBe(now);

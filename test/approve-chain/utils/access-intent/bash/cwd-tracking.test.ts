@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { trackWorkingDirectories } from "#approve-chain/services/tool-analysis/access-intent/bash/cwd-tracking";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { POSIX_PATH_FLAVOR } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { POSIX_PATH_FLAVOR } from "#approve-chain/services/path/path-flavor";
 import { syntax, token } from "./fake-syntax";
 
 describe("working-directory tracking", () => {

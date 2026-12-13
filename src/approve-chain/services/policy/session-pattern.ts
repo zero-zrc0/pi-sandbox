@@ -6,7 +6,7 @@
  * layer is safely generalizable and the inner command is a plain literal;
  * otherwise the whole command is the suggestion, so a grant never widens.
  */
-import { commandPrefixArity } from "../services/tool-analysis/access-intent/bash/bash-arity";
+import { commandPrefixArity } from "../tool-analysis/access-intent/bash/bash-arity";
 
 export type SessionCommandShape =
   | { readonly kind: "literal"; readonly text: string }

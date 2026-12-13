@@ -1,5 +1,5 @@
-import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/services/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import type {
   ExecutableIdentity,
   FileTargetFact,
@@ -9,8 +9,8 @@ import type {
   ShellEffect,
   ShellOperationFact,
   SourceExtent,
-} from "#approve-chain/policy/shell-policy/facts";
-import { analyzeExternalProgram } from "#approve-chain/policy/shell-policy/program-adapters";
+} from "#approve-chain/services/policy/shell-policy/facts";
+import { analyzeExternalProgram } from "#approve-chain/services/policy/shell-policy/program-adapters";
 import type {
   PowerShellLanguageOperationKind,
   PowerShellParseResult,

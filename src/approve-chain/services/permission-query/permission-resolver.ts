@@ -14,7 +14,7 @@ import {
 } from "../tool-analysis/access-intent/access-intent";
 import type { PathExtractorLookup } from "../tool-analysis/access-intent/tool-input-path";
 import type { ShellToolsConfig } from "../tool-analysis/access-intent/input-normalizer";
-import type { PathNormalizer, ResolvedPathValue } from "../../path/path-normalizer";
+import type { PathNormalizer, ResolvedPathValue } from "../path/path-normalizer";
 import type { PermissionCheckResult } from "../../contracts";
 import type { PermissionManager, PolicyLoaderView } from "./permission-manager";
 

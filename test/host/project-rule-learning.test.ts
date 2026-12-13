@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { captureStep, type CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
-import type { ReviewView } from "#approve-chain/context/types";
-import { FileProjectRulesStore } from "#approve-chain/policy/project-rules/storage";
-import type { PermissionPublication } from "../../src/host/session-state";
-import { createProjectRuleLearning } from "../../src/host/project-rule-learning";
+import type { ReviewView } from "#approve-chain/services/context/types";
+import { FileProjectRulesStore } from "#approve-chain/services/policy/project-rules/storage";
+import type { PermissionPublication } from "../../src/host/session/state";
+import { createProjectRuleLearning } from "../../src/host/project-rules/learning";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });

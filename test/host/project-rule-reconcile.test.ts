@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ReviewView } from "#approve-chain/context/types";
-import type { ProjectRulesService } from "#approve-chain/policy/project-rules/service";
-import type { PermissionPublication } from "../../src/host/session-state";
-import { reconcileProjectRules } from "../../src/host/project-rule-reconcile";
+import type { ReviewView } from "#approve-chain/services/context/types";
+import type { ProjectRulesService } from "#approve-chain/services/policy/project-rules/service";
+import type { PermissionPublication } from "../../src/host/session/state";
+import { reconcileProjectRules } from "../../src/host/project-rules/reconcile";
 
 const view: ReviewView = { owner: "user", sessionId: "session", historyVersion: 1, captureSeq: 1,
   leafId: "leaf", branchRootId: "root", transcript: [], degraded: false,

@@ -7,8 +7,8 @@ import type { ChainEffectiveBaseline, EffectiveBaselineGrant } from "#approve-ch
 import type { Handler } from "../run";
 import type { HandlerResult } from "../verdict";
 import type { ReasonCode } from "../../../../contracts/decision-reasons";
-import type { PathFlavor } from "#approve-chain/path/path-flavor";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import type { PathFlavor } from "#approve-chain/services/path/path-flavor";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 
 export const EFFECTIVE_BASELINE_PRIORITY = 10;
 

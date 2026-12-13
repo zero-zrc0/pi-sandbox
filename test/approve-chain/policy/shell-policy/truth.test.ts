@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allTruth, anyTruth, notTruth } from "#approve-chain/policy/shell-policy/truth";
+import { allTruth, anyTruth, notTruth } from "#approve-chain/services/policy/shell-policy/truth";
 
 describe("shell policy three-valued logic", () => {
   it("keeps unknown under negation", () => {

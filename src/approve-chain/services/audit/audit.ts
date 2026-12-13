@@ -7,7 +7,7 @@
  * reviewer transcripts or credentials. Events are bounded in memory; an
  * optional sink receives the same sanitized event objects.
  */
-import type { ChainAuditEntry } from "#approve-chain/step/run-step-chain";
+import type { ChainAuditEntry } from "#approve-chain/runtime/run-step-chain";
 import type { CallDecisionState, FinalCallResult } from "#approve-chain/contracts";
 
 export type ApprovalAuditEvent =

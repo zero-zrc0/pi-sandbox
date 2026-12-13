@@ -13,8 +13,8 @@
  * fatal, keeps the audit line and owns the preparation's lifecycle.
  */
 import type { BashProgramFactsView, StepCapture, UnitPreparation } from "#approve-chain/contracts";
-import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-chain/step/run-step-chain";
-import type { ReviewerMode, ShellTargetReview } from "#approve-chain/context/types";
+import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-chain/runtime/run-step-chain";
+import type { ReviewerMode, ShellTargetReview } from "#approve-chain/services/context/types";
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import type { StepAnalysis } from "#approve-chain/index";
 import { createSessionMemoryNode } from "#approve-chain/nodes/session-memory";
@@ -26,7 +26,7 @@ import { shellTargetReview } from "#approve-chain/index";
 import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { collectStepPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import type { PermissionPublication } from "./session-state";
+import type { PermissionPublication } from "./session/state";
 import type { AnalysisPort } from "./extension-ports";
 
 /**

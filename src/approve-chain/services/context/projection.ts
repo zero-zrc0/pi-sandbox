@@ -157,7 +157,12 @@ function textContentText(content: unknown): string {
 }
 
 function mapUserMessage(sourceEntryId: string, content: unknown, edited: boolean): ReviewTranscriptEntry[] {
-  return textBlockEntries(sourceEntryId, "user", content, edited);
+  const entries = textBlockEntries(sourceEntryId, "user", content, edited);
+  if (entries.length > 0 || !Array.isArray(content)) return entries;
+  const imageIndex = content.findIndex(block => isPlainObject(block) && block.type === "image");
+  return imageIndex < 0 ? entries : [makeEntry({
+    entryKey: `${sourceEntryId}:user:${imageIndex}`, sourceEntryId, kind: "user", content: "【image】", edited,
+  })];
 }
 
 function mapAssistantMessage(sourceEntryId: string, content: unknown, edited: boolean): ReviewTranscriptEntry[] {
@@ -276,11 +281,16 @@ function mapToolResult(sourceEntryId: string, message: Record<string, unknown>, 
     ? message.toolCallId
     : undefined;
   const toolName = typeof message.toolName === "string" ? message.toolName : "";
+  const details = plainObject(message.details);
+  const truncation = plainObject(details?.truncation);
   const tool: ReviewToolFacts = {
     name: toolName,
     ...(toolCallId === undefined ? {} : { callId: toolCallId }),
     part: "result",
-    ...(message.isError === true ? { isError: true } : {}),
+    ...(typeof message.isError === "boolean" ? { isError: message.isError } : {}),
+    ...(typeof truncation?.truncated === "boolean" ? { truncated: truncation.truncated } : {}),
+    ...(typeof truncation?.truncatedBy === "string" ? { truncatedBy: truncation.truncatedBy } : {}),
+    ...(nonNegativeNumber(message.durationMs) ? { durationMs: message.durationMs } : {}),
   };
   const notes: string[] = [];
   const entries = nestedCallEntries(sourceEntryId, message.nestedCalls, toolCallId, edited, notes);
@@ -557,16 +567,25 @@ export function buildReviewView(input: ReviewProjectionInput): ReviewView {
   const editedUserIds = new Set(input.branch.filter(entry => entry.type === "message" &&
     plainObject(entry.message)?.role === "user" && editedTargets.has(entry.id)).map(entry => entry.id));
   const transcript: ReviewTranscriptEntry[] = [];
+  // A removed user message still needs its chronological slot for the original authorization.
+  function markRemovedUser(sourceEntryId: string): void {
+    transcript.push(makeEntry({ entryKey: `${sourceEntryId}:user:removed`, sourceEntryId,
+      kind: "user", content: "", edited: true }));
+  }
   if (input.projection === undefined) {
     for (const entry of input.branch) {
       // Without the effective projection the original contents may have been removed.
-      if (editedUserIds.has(entry.id)) continue;
+      if (editedUserIds.has(entry.id)) {
+        markRemovedUser(entry.id);
+        continue;
+      }
       transcript.push(...mapRawEntry(entry, (editedTargets.get(entry.id) ?? 0) > 0));
     }
   } else {
     for (const projected of input.projection.entries) {
       const sourceEntryId = projected.sourceEntry.id;
       const edited = (editedTargets.get(sourceEntryId) ?? 0) > 0;
+      if (editedUserIds.has(sourceEntryId) && projected.messages.length === 0) markRemovedUser(sourceEntryId);
       for (const message of projected.messages) {
         if (editedUserIds.has(sourceEntryId)) {
           const content = plainObject(message)?.content;
@@ -582,6 +601,11 @@ export function buildReviewView(input: ReviewProjectionInput): ReviewView {
     }
   }
   const manifest = buildStepManifest({ ...input, editedTargets });
+  const compactionIndex = input.branch.findLastIndex(entry => entry.type === "compaction");
+  const preCompactionUserPositions = compactionIndex < 0 ? undefined : Object.fromEntries(
+    input.branch.slice(0, compactionIndex).flatMap((entry, index) =>
+      entry.type === "message" && plainObject(entry.message)?.role === "user" ? [[entry.id, index]] : []),
+  );
   const view: ReviewView = {
     owner: input.owner,
     sessionId: input.sessionId,
@@ -592,6 +616,7 @@ export function buildReviewView(input: ReviewProjectionInput): ReviewView {
     ...(manifest === undefined ? {} : { manifest }),
     transcript,
     authorization: buildAuthorization(input.branch),
+    ...(preCompactionUserPositions === undefined ? {} : { preCompactionUserPositions }),
     degraded: false,
   };
   return deepFreeze(view);
@@ -683,6 +708,11 @@ function transcriptEvidence(entry: ReviewTranscriptEntry, source: ApprovalEviden
     ...(toolName === undefined ? {} : { toolName }),
     ...(toolCallId === undefined ? {} : { toolCallId }),
     ...(toolPart === undefined ? {} : { toolPart }),
+    ...(entry.tool?.isError === undefined ? {} : { isError: entry.tool.isError }),
+    ...(entry.tool?.truncated === undefined ? {} : { truncated: entry.tool.truncated }),
+    ...(entry.tool?.truncatedBy === undefined ? {} : { truncatedBy: entry.tool.truncatedBy }),
+    ...(entry.tool?.status === undefined ? {} : { status: entry.tool.status }),
+    ...(entry.edited ? { edited: true } : {}),
   };
 }
 
@@ -691,6 +721,7 @@ function authorizationEvidence(entry: ReviewAuthorizationEntry): ApprovalEvidenc
     id: entry.id,
     source: "user",
     text: entry.text,
+    sourceEntryId: entry.sourceEntryId,
   };
 }
 
@@ -706,9 +737,7 @@ function projectedAuthorization(view: ReviewView): AuthorizationEvidence[] {
 
 /**
  * Full evidence projection (§6). Authorization is emitted once as user evidence
- * in its transcript position; an edited user entry is emitted as extension and
- * the original authorization is prepended instead, so edited text is never
- * disguised as user authorization.
+ * in its transcript position. Replacement text remains extension evidence.
  */
 export function projectFullEvidence(view: ReviewView): EvidenceProjection {
   const authorization = projectedAuthorization(view);
@@ -716,32 +745,40 @@ export function projectFullEvidence(view: ReviewView): EvidenceProjection {
   const consumedAuthorization = new Set<string>();
   const evidence: ApprovalEvidence[] = [];
   for (const entry of view.transcript) {
-    if (entry.kind === "user") {
+    if (entry.kind === "user" || (entry.kind === "extension" && entry.edited)) {
       const authorizationEntry = entry.sourceEntryId === undefined
         ? undefined
         : authorizationBySourceEntry.get(entry.sourceEntryId);
-      if (authorizationEntry !== undefined && !entry.edited) {
+      if (authorizationEntry !== undefined) {
         // One user message can project several text-block entries; its
         // authorization is emitted once and the later blocks add nothing.
         if (!consumedAuthorization.has(authorizationEntry.sourceEntryId)) {
           consumedAuthorization.add(authorizationEntry.sourceEntryId);
           evidence.push(authorizationEvidence(authorizationEntry));
         }
-        continue;
+        if (entry.kind === "user" && (!entry.edited || entry.content === "")) continue;
       }
-      if (entry.edited) {
-        evidence.push(transcriptEvidence(entry, "extension"));
-        continue;
-      }
-      evidence.push(transcriptEvidence(entry, "user"));
+      evidence.push(transcriptEvidence(entry, "extension"));
       continue;
     }
     evidence.push(transcriptEvidence(entry, SOURCE_BY_KIND[entry.kind]));
   }
-  const prepended = view.authorization
-    .filter((entry) => !consumedAuthorization.has(entry.sourceEntryId))
-    .map(authorizationEvidence);
-  return freezeEvidence([...prepended, ...evidence], authorization);
+  const missing = view.authorization.filter((entry) => !consumedAuthorization.has(entry.sourceEntryId));
+  const restored: ApprovalEvidence[] = [];
+  const prepended: ApprovalEvidence[] = [];
+  for (const entry of missing) {
+    const positions = view.preCompactionUserPositions;
+    if (positions !== undefined && Object.hasOwn(positions, entry.sourceEntryId)) {
+      restored.push({ ...authorizationEvidence(entry), sourceEntryId: entry.sourceEntryId,
+        preCompactionPosition: positions[entry.sourceEntryId] });
+    } else {
+      prepended.push(authorizationEvidence(entry));
+    }
+  }
+  const summary = view.transcript.findLast(entry => entry.kind === "parent_summary");
+  const summaryIndex = summary === undefined ? -1 : evidence.findIndex(entry => entry.id === summary.entryKey);
+  const insertion = summaryIndex < 0 ? 0 : summaryIndex + 1;
+  return freezeEvidence([...prepended, ...evidence.slice(0, insertion), ...restored, ...evidence.slice(insertion)], authorization);
 }
 
 /** Deterministic text rendering of evidence: one flattened line per entry. */
@@ -749,7 +786,13 @@ export function renderEvidence(evidence: readonly ApprovalEvidence[]): string {
   return evidence.map((entry) => {
     const text = entry.text.replace(/\r\n|\r|\n/g, "\\n");
     if (entry.source === "tool") {
-      return `- tool ${entry.toolPart ?? ""} ${entry.toolName ?? ""} ${entry.toolCallId ?? ""}: ${text}`;
+      const facts = [
+        entry.isError === undefined ? "" : `isError=${entry.isError}`,
+        entry.truncated === undefined ? "" : `truncated=${entry.truncated}`,
+        entry.truncatedBy === undefined ? "" : `truncatedBy=${entry.truncatedBy}`,
+        entry.status === undefined ? "" : `status=${entry.status}`,
+      ].filter(Boolean).join(" ");
+      return `- tool ${entry.toolPart ?? ""} ${entry.toolName ?? ""} ${entry.toolCallId ?? ""}${facts ? ` ${facts}` : ""}: ${text}`;
     }
     return `- ${entry.source} ${entry.id}: ${text}`;
   }).join("\n");

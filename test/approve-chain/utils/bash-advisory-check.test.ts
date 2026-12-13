@@ -8,8 +8,8 @@ import {
 } from "#approve-chain/services/tool-analysis/bash-command-check";
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
 import type { SyntaxNode, SyntaxParser } from "#approve-chain/services/tool-analysis/access-intent/bash/parser";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import type { PermissionCheckResult } from "#approve-chain/contracts";
 import { syntax, treeOf } from "#approve-chain-test/utils/access-intent/bash/fake-syntax";
 

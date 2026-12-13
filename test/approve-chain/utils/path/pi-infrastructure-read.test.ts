@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isInfrastructureRead } from "#approve-chain/path/pi-infrastructure-read";
-import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/path/path-flavor";
+import { isInfrastructureRead } from "#approve-chain/services/path/pi-infrastructure-read";
+import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/services/path/path-flavor";
 
 const base = {
   flavor: POSIX,

@@ -7,15 +7,15 @@ import type {
   ReviewerSessionFacts,
   ReviewerSessionMemory,
   ReviewCaptureResult,
-} from "#approve-chain/context";
-import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-chain/step/run-step-chain";
+} from "#approve-chain/services/context";
+import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-chain/runtime/run-step-chain";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import type { AskSessionMemory } from "#approve-chain/policy/ask-session-memory";
-import type { SessionCommandGrants } from "#approve-chain/policy/session-command-grants";
-import type { HumanPromptTarget } from "./human-approval";
-import type { ModeReminder } from "./mode-reminder";
+import type { AskSessionMemory } from "#approve-chain/services/policy/ask-session-memory";
+import type { SessionCommandGrants } from "#approve-chain/services/policy/session-command-grants";
+import type { HumanPromptTarget } from "../human-approval";
+import type { ModeReminder } from "../mode-reminder";
 import type { StepHandle, StepRunner } from "#approve-chain/index";
-import type { LearningPort } from "./extension-ports";
+import type { LearningPort } from "../extension-ports";
 
 export type PermissionMode = ReviewerMode;
 

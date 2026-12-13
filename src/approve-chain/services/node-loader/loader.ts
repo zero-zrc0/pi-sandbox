@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
 import { parse } from "acorn";
 import type { EffectiveNode } from "#approve-chain/contracts";
-import type { NodeBinding } from "#approve-chain/step/run-step-chain";
+import type { NodeBinding } from "#approve-chain/runtime/run-step-chain";
 import { APPROVAL_NODE_BRAND, ApprovalNode, isApprovalNode } from "#approve-chain/nodes/approval-node";
 import type { ApprovalNodeConfigView, ApprovalNodeContext, ApprovalPermissionQuery } from "../../../sdk";
 import { freezeJson, type JsonObject } from "../../../json";

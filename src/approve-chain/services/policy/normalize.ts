@@ -12,7 +12,7 @@
  * regular rule. Pi MCP catch-all surfaces that can match a complete Pi MCP
  * tool name are also copied onto the `mcp` surface, after every original rule.
  */
-import { splitPathSurface } from "../services/tool-analysis/access-intent/path-surfaces";
+import { splitPathSurface } from "../tool-analysis/access-intent/path-surfaces";
 import type { RuleAction } from "./rule";
 import { wildcardMatch } from "./wildcard-matcher";
 

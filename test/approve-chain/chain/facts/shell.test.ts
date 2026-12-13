@@ -19,8 +19,8 @@ import type {
   PowerShellParseSummary,
   PowerShellProgramCall,
 } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
 import type { ShellPolicy } from "#config/shell-policy-schema";
 

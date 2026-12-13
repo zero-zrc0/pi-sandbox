@@ -9,7 +9,7 @@
  * never move the chain behind a user node, and `orderChainNodes` keeps every
  * `front` binding ahead of the `user` section.
  */
-import type { NodeBinding } from "#approve-chain/step/run-step-chain";
+import type { NodeBinding } from "#approve-chain/runtime/run-step-chain";
 import { createStructureAnalysisNode } from "#approve-chain/nodes/analysis";
 import { createIdentityNode, type IdentityNodeOptions } from "#approve-chain/nodes/identity";
 import { createPolicyNode, type PolicyNodeOptions } from "#approve-chain/nodes/policy";

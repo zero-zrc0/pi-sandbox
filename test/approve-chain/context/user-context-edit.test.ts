@@ -1,9 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createReviewerSessionMemory } from "#approve-chain/context/session-memory";
-import { createReviewerContextStore } from "#approve-chain/context/store";
+import { createReviewerSessionMemory } from "#approve-chain/services/context/session-memory";
+import { createReviewerContextStore } from "#approve-chain/services/context/store";
 
 describe("real Pi user context edits", () => {
+  it.each([{ content: "replaced" }, null])("preserves a later revocation after a context edit %j", replacement => {
+    const host = SessionManager.inMemory();
+    host.appendMessage({ role: "user", content: "Push main", timestamp: 1 });
+    const id = host.appendMessage({ role: "user", content: "Do not push", timestamp: 2 });
+    host.appendContextEdit(id, replacement);
+    const captured = createReviewerSessionMemory({ host }).capture("owner");
+    if (!captured.ok) throw new Error(captured.reason);
+    const result = createReviewerContextStore().begin({ consumer: "reviewer", facts: {
+      view: captured.view, revisions: { ...captured.revisions, projectRules: 0, intent: 0 }, mode: "auto-review",
+    } });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.selection.evidence.filter(e => e.source === "user").map(e => e.text))
+      .toEqual(["Push main", "Do not push"]);
+  });
+
   it("keeps original user authority and treats extension replacements as untrusted evidence across rebuild and append", () => {
     const host = SessionManager.inMemory();
     const userId = host.appendMessage({ role: "user", content: "Never delete files", timestamp: 1 });

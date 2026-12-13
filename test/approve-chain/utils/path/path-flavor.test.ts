@@ -3,7 +3,7 @@ import {
   pathFlavorForPlatform,
   POSIX_PATH_FLAVOR as POSIX,
   WIN32_PATH_FLAVOR as WIN32,
-} from "#approve-chain/path/path-flavor";
+} from "#approve-chain/services/path/path-flavor";
 
 describe("path flavor selection", () => {
   it("provides exactly two languages selected by explicit platform", () => {

@@ -1,10 +1,10 @@
 import type { CallState } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { ReviewRevisions, ReviewView } from "../../../contracts";
 import type {
   ReviewerContextStore,
   ReviewerSessionFacts,
-} from "#approve-chain/context";
+} from "#approve-chain/services/context";
 import type {
   ClassifierApi,
   ClassifierContext,
@@ -13,11 +13,13 @@ import type {
   ModelsClassifierOptions,
 } from "@earendil-works/pi-ai";
 import type { DecisionClassifierProfile } from "#approve-chain/nodes/classifier-approver/model";
+import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
 
 export interface DecisionGuidanceEntry {
   readonly path: string;
   readonly content: string;
   readonly isGlobal: boolean;
+  readonly trusted?: boolean;
 }
 
 export interface DecisionGuidanceSelection {
@@ -35,6 +37,14 @@ export interface DecisionClassifierEvent {
   readonly owner: string;
   readonly requests: number;
   readonly outcome: "sent" | "failed";
+  readonly pendingCalls?: number;
+  readonly budgetTokens?: number;
+  readonly windowTokens?: number;
+  readonly requestTokens?: number;
+  readonly contextUpdate?: "full" | "append" | "reuse";
+  readonly trimmed?: boolean;
+  readonly historyOmitted?: boolean;
+  readonly supplementaryCount?: number;
 }
 
 export interface DecisionVerdictEvent {
@@ -46,6 +56,9 @@ export interface DecisionVerdictEvent {
   readonly modelVerdict: "approve" | "deny" | "defer";
   readonly confidence: number;
   readonly verdict: "approve" | "deny" | "defer";
+  readonly reason: "prohibited" | "inspection" | "unauthorized" | "security" | "unrelated" | "other" | "none";
+  readonly reasonConfidence: number;
+  readonly reasonConflict: boolean;
   readonly deferReason?: "model-verdict" | "low-confidence";
 }
 
@@ -70,6 +83,7 @@ export interface DecisionApproverNodeDependencies {
   ) => Promise<ClassifierResult>;
   readonly rubric?: string;
   readonly resolveGuidance?: (owner: string) => DecisionGuidanceSelection;
+  readonly resolveProjectRules?: LlmApproverNodeDependencies["resolveProjectRules"];
   readonly fetch?: typeof fetch;
   readonly now?: () => number;
   readonly packingContractVersion?: number;

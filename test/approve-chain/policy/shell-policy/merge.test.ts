@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeShellPolicies } from "#approve-chain/policy/shell-policy/merge";
+import { mergeShellPolicies } from "#approve-chain/services/policy/shell-policy/merge";
 import { shellPolicySchema } from "#config/shell-policy-schema";
 
 const policy = (value: Record<string, unknown>) => shellPolicySchema.parse(value);

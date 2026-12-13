@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compileWildcard,
   wildcardMatch,
-} from "#approve-chain/policy/wildcard-matcher";
+} from "#approve-chain/services/policy/wildcard-matcher";
 
 const WIN32 = { caseInsensitive: true, separatorEquivalence: true } as const;
 

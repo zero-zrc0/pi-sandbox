@@ -1,19 +1,19 @@
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { Reason, StepCapture } from "#approve-chain/contracts";
-import type { ReviewCaptureResult } from "#approve-chain/context";
+import type { ReviewCaptureResult } from "#approve-chain/services/context";
 import type {
   ExecutionBaselinePort,
   SessionReviewPort,
   SessionReviewRequest,
-} from "#approve-chain/step/run-step-chain";
-import { canonicalJson } from "#approve-chain/policy/project-rules/types";
+} from "#approve-chain/runtime/run-step-chain";
+import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import type { ToolElevationRequest } from "../approve-chain";
 import { createPermissionRequestId } from "./permission-request-id";
 import type { HumanPromptTarget } from "./human-approval";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
-import { effectiveMode, releasePreparedCall } from "./session-state";
-import type { HostSession, PermissionPublication, PreparationResult, PreparedStep, PreparingStep } from "./session-state";
+import { effectiveMode, releasePreparedCall } from "./session/state";
+import type { HostSession, PermissionPublication, PreparationResult, PreparedStep, PreparingStep } from "./session/state";
 import type { StepOutcome } from "#approve-chain/index";
 import { createStepFacts } from "./step-facts";
 

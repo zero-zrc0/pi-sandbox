@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { expandHome, splitHomePrefix } from "#approve-chain/path/expand-home";
+import { expandHome, splitHomePrefix } from "#approve-chain/services/path/expand-home";
 
 const HOME = "/home/user";
 

@@ -1,4 +1,4 @@
-import type { PathNormalizer } from "../../../../path/path-normalizer";
+import type { PathNormalizer } from "../../../path/path-normalizer";
 import type { SyntaxNode } from "./parser";
 import { readShellWord, type ShellWordContext } from "./shell-variable-expansion";
 import { isRedirectNode } from "./redirect-analysis";

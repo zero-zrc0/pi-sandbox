@@ -11,12 +11,12 @@ import {
   type RuleTombstone,
   type RuleToolIdentity,
   type StoredProjectRule,
-} from "#approve-chain/policy/project-rules/types";
-import { buildExactMatch } from "#approve-chain/policy/project-rules/match";
+} from "#approve-chain/services/policy/project-rules/types";
+import { buildExactMatch } from "#approve-chain/services/policy/project-rules/match";
 import {
   ProjectRulesService,
   type ProjectRulesIntentBarrier,
-} from "#approve-chain/policy/project-rules/service";
+} from "#approve-chain/services/policy/project-rules/service";
 import type {
   ProjectRulesChange,
   ProjectRulesCommitGuard,
@@ -24,11 +24,11 @@ import type {
   ProjectRulesLoadResult,
   ProjectRulesStore,
   ProjectRulesUnavailableCategory,
-} from "#approve-chain/policy/project-rules/storage";
-import type { LearningCandidate, LearningRejection } from "#approve-chain/policy/project-rules/candidates";
-import { LearningCandidateCollector } from "#approve-chain/policy/project-rules/candidates";
-import { LearningIntentBarrier, type LearningBarrierOutcome } from "#approve-chain/policy/project-rules/barrier";
-import { createProjectRulePolicyTools } from "#approve-chain/policy/project-rules/policy-tools";
+} from "#approve-chain/services/policy/project-rules/storage";
+import type { LearningCandidate, LearningRejection } from "#approve-chain/services/policy/project-rules/candidates";
+import { LearningCandidateCollector } from "#approve-chain/services/policy/project-rules/candidates";
+import { LearningIntentBarrier, type LearningBarrierOutcome } from "#approve-chain/services/policy/project-rules/barrier";
+import { createProjectRulePolicyTools } from "#approve-chain/services/policy/project-rules/policy-tools";
 import {
   ProjectRuleLearningService,
   canHandOffDeferredLearning,
@@ -36,7 +36,7 @@ import {
   wrapLearningApprover,
   type LearningAuditEvent,
   type LearningCollectorPort,
-} from "#approve-chain/policy/project-rules/learning";
+} from "#approve-chain/services/policy/project-rules/learning";
 
 // ---------------------------------------------------------------------------
 // Fixtures

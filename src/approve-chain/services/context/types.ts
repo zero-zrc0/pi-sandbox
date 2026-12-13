@@ -1,5 +1,6 @@
-import type { ToolElevationRequest } from "../contracts/elevation";
-import type { Reason } from "../contracts/decision-reasons";
+import type { ChainEffectiveBaseline } from "../../contracts/execution-baseline";
+import type { ToolElevationRequest } from "../../contracts/elevation";
+import type { Reason } from "../../contracts/decision-reasons";
 /**
  * Reviewer context domain vocabulary.
  *
@@ -10,7 +11,7 @@ import type { Reason } from "../contracts/decision-reasons";
  * host integration layer can join the session memory, the context store and
  * the approval nodes without re-deriving any of them.
  */
-import type { LearningCommitResult } from "#approve-chain/policy/project-rules/learning";
+import type { LearningCommitResult } from "#approve-chain/services/policy/project-rules/learning";
 
 // ---------------------------------------------------------------------------
 // Resource limits (§1, §8, §9, §10)
@@ -40,8 +41,8 @@ export const REVIEW_LEARNING_LIMITS = Object.freeze({
 /** Token budget constants (§9). */
 export const REVIEW_BUDGET_LIMITS = Object.freeze({
   decisionDefaultTokens: 32_768,
-  decisionMinimumTargetTokens: 500,
-  decisionPackingRatio: 0.8,
+  decisionTriggerRatio: 0.85,
+  decisionPackingRatio: 0.65,
 });
 
 // ---------------------------------------------------------------------------
@@ -92,8 +93,10 @@ export interface ReviewToolFacts {
   readonly callId?: string;
   readonly parentCallId?: string;
   readonly part: "call" | "result";
-  /** Present on results only when the host recorded an error result. */
+  /** Present on results when the host recorded whether execution failed. */
   readonly isError?: boolean;
+  readonly truncated?: boolean;
+  readonly truncatedBy?: string;
   /** Host-reported nested call status, when one exists. */
   readonly status?: string;
   /** Nested call duration the host recorded, when any. */
@@ -158,11 +161,13 @@ export interface ReviewView {
   readonly sessionId: string;
   readonly historyVersion: number;
   readonly captureSeq: number;
+  readonly previousCaptureSeq?: number;
   readonly leafId: string;
   readonly branchRootId: string;
   readonly manifest?: ReviewStepManifest;
   readonly transcript: readonly ReviewTranscriptEntry[];
   readonly authorization: readonly ReviewAuthorizationEntry[];
+  readonly preCompactionUserPositions?: Readonly<Record<string, number>>;
   /**
    * True when the host exposed no session projection and the view serves only
    * an empty session. Host events never enter the reviewed history in that
@@ -176,6 +181,14 @@ export interface ReviewerSessionFacts {
   readonly view: ReviewView;
   readonly revisions: ReviewRevisions;
   readonly mode: ReviewerMode;
+  readonly execution?: {
+    readonly cwd?: string;
+    readonly workspace?: string;
+    readonly baselines?: ReadonlyMap<string, ChainEffectiveBaseline>;
+    readonly sandboxed?: boolean;
+    readonly writableRoots?: readonly string[];
+    readonly network?: string;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -190,11 +203,7 @@ export type ApprovalEvidenceSource =
   | "environment"
   | "extension";
 
-/**
- * One projected history item. User-sourced authorization is projected once and
- * the budgeted history region excludes it (the request renders authorization in
- * its own section instead).
- */
+/** Chronological evidence. Only original user messages can grant authorization. */
 export interface ApprovalEvidence {
   readonly id: string;
   readonly source: ApprovalEvidenceSource;
@@ -202,6 +211,13 @@ export interface ApprovalEvidence {
   readonly toolName?: string;
   readonly toolCallId?: string;
   readonly toolPart?: "call" | "result";
+  readonly isError?: boolean;
+  readonly truncated?: boolean;
+  readonly truncatedBy?: string;
+  readonly status?: string;
+  readonly sourceEntryId?: string;
+  readonly preCompactionPosition?: number;
+  readonly edited?: boolean;
 }
 
 /** Authorization as a reviewer request renders it: original id plus verbatim text. */
@@ -283,6 +299,11 @@ export interface ContextSelection {
   readonly historyVersion: number;
   readonly captureSeq: number;
   readonly mode: "full";
+  readonly update: "full" | "append" | "reuse";
+  readonly estimatedTokens: number;
+  readonly trimmed: boolean;
+  readonly historyOmitted: boolean;
+  readonly authorizationOmitted: boolean;
   readonly authorization: readonly AuthorizationEvidence[];
   readonly evidence: readonly ApprovalEvidence[];
 }
@@ -295,6 +316,7 @@ export type ContextBeginFailure =
   | "invalid-owner"
   | "invalid-view"
   | "invalid-revision"
+  | "invalid-budget"
   | "projection-failed";
 
 export type ReviewerContextBeginResult =
@@ -307,6 +329,7 @@ export interface ReviewerContextStore {
   begin(input: {
     readonly facts: ReviewerSessionFacts;
     readonly consumer: string;
+    readonly budgetTokens?: number;
     readonly signal?: AbortSignal;
     readonly deadline?: number | null;
   }): ReviewerContextBeginResult;

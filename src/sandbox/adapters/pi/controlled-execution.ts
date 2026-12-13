@@ -1,4 +1,4 @@
-import { canonicalJson } from "#approve-chain/policy/project-rules/types";
+import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 import {
   createBashToolDefinition, createPowerShellToolDefinition, createReadToolDefinition,
   createWriteToolDefinition, createEditToolDefinition, createGrepToolDefinition,
@@ -799,12 +799,13 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       }
     }
     const filesystem: FilesystemGrantInput[] = [];
-    for (const grant of sessionBaseline(ctx, baselineMode, current).filesystem) {
+    const baseline = sessionBaseline(ctx, baselineMode, current);
+    for (const grant of baseline.filesystem) {
       const path = resolveHostPathIdentity(grant.path);
       if (path === null) return restrictions.length === 0 ? { filesystem: [] } : { filesystem: [], restrictions };
       filesystem.push({ ...grant, path });
     }
-    return restrictions.length === 0 ? { filesystem } : { filesystem, restrictions };
+    return { filesystem, network: baseline.network.kind, ...(restrictions.length ? { restrictions } : {}) };
   }
 
   /**

@@ -13,7 +13,7 @@ import {
   ReviewerDeferredLearning,
   type DeferredLearningEvent,
   type DeferredLearningFinalizeResult,
-} from "#approve-chain/context/learning";
+} from "#approve-chain/services/context/learning";
 import type {
   ChainCallUnit,
   DeferredLearningCommitInput,
@@ -23,9 +23,9 @@ import type {
   LearningFinalizeInput,
   ReviewRevisions,
   ReviewView,
-} from "#approve-chain/context/types";
-import type { LearningCommitResult } from "#approve-chain/policy/project-rules/learning";
-import { LearningCandidateCollector } from "#approve-chain/policy/project-rules/candidates";
+} from "#approve-chain/services/context/types";
+import type { LearningCommitResult } from "#approve-chain/services/policy/project-rules/learning";
+import { LearningCandidateCollector } from "#approve-chain/services/policy/project-rules/candidates";
 
 // ---------------------------------------------------------------------------
 // Domain fixtures

@@ -10,9 +10,9 @@
  */
 import { describe, expect, it } from "vitest";
 import type { StepCapture } from "#approve-chain/contracts";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import { createAnalysisCache, type AnalysisJudgmentInputs } from "#approve-chain/services/tool-analysis/analysis-cache";
-import type { Rule } from "#approve-chain/policy/rule";
+import type { Rule } from "#approve-chain/services/policy/rule";
 import type {
   PowerShellParseRequest,
   PowerShellParseResult,

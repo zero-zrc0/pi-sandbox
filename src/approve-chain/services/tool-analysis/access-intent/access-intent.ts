@@ -6,7 +6,7 @@
  * path resolution; Bash command units keep the original for display and
  * evaluate every equivalent spelling as one invocation.
  */
-import type { PathNormalizer, ResolvedPathValue } from "../../../path/path-normalizer";
+import type { PathNormalizer, ResolvedPathValue } from "../../path/path-normalizer";
 import { classifyToolKind } from "./tool-kind";
 import { extractToolInputPath, type PathExtractorLookup } from "./tool-input-path";
 import { normalizeToolTargets, type NormalizationOptions } from "./input-normalizer";

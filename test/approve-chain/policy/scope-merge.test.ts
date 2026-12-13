@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   mergeScopePermissions,
   SCOPE_PRIORITY,
-} from "#approve-chain/policy/scope-merge";
-import { originOf } from "#approve-chain/policy/permission-merge";
+} from "#approve-chain/services/policy/scope-merge";
+import { originOf } from "#approve-chain/services/policy/permission-merge";
 
 function entries(result: ReturnType<typeof mergeScopePermissions>, surface: string) {
   return (result.surfaces.get(surface)?.entries ?? []).map((entry) => [

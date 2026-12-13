@@ -10,16 +10,16 @@
 import { describe, expect, it } from "vitest";
 import type { StepCapture } from "#approve-chain/contracts";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
-import type { ReviewerMode } from "#approve-chain/context/types";
-import type { SessionReviewPort } from "#approve-chain/step/run-step-chain";
+import type { ReviewerMode } from "#approve-chain/services/context/types";
+import type { SessionReviewPort } from "#approve-chain/runtime/run-step-chain";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import type { PermissionPublication } from "../../src/host/session-state";
+import type { PermissionPublication } from "../../src/host/session/state";
 import type { AnalysisPort, AnalysisStepInput } from "../../src/host/pi-extension";
 import { createStepPreparation, type StepPreparationInput } from "../../src/host/step-preparation";
 import type { BashProgramProvider, PowerShellProgramProvider } from "#approve-chain/nodes/analysis";
 import type { PowerShellParseResult } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
-import { createRuleEvaluator } from "#approve-chain/policy/rule";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { createRuleEvaluator } from "#approve-chain/services/policy/rule";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 
 const STEP_CWD = "/workspace/project";
 const SESSION_ID = "session-1";

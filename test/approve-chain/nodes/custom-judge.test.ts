@@ -45,3 +45,12 @@ it("reports the backend error detail of a rejected request", async () => {
     'custom judge returned 400: {"detail":{"error_type":"max_tokens_exceeded"}}',
   );
 });
+
+it("rejects the old top-level verdict response", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ verdict: "approve" })));
+  const profile = { kind: "custom" as const, url: "https://classifier.example/decisions", modelId: "decision-model",
+    timeoutMs: 5000, contextBudgetTokens: 1000, allowConfidenceThreshold: 0.8, denyConfidenceThreshold: 0.7 };
+  const result = await classifyCustomJudge(profile, { state: {}, questions: {} }, { fetch });
+  expect(result.stopReason).toBe("error");
+  expect(result.errorMessage).toBe("invalid-custom-classifier-response");
+});

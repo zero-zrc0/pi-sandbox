@@ -10,4 +10,6 @@ export * from "./budget";
 export * from "./projection";
 export * from "./session-memory";
 export * from "./store";
+export * from "./review-material";
+export * from "./supplementary-evidence";
 export * from "./learning";

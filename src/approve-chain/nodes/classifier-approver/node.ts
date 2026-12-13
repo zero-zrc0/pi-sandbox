@@ -7,25 +7,27 @@ import {
 } from "#approve-chain/contracts";
 import { applyNodeResult } from "#approve-chain/contracts/apply";
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
-import type { ChainNode, NodeHost, StepContext } from "#approve-chain/step/run-step-chain";
+import type { ChainNode, NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { BUILTIN_CLASSIFIER_APPROVER_NODE } from "#approve-chain/nodes/ids";
 import { pendingCalls } from "#approve-chain/nodes/pending-calls";
 import {
   decisionBudget,
-  estimateJsonStringContentTokenQuarters,
-  historySelectableEvidence,
+  estimateTextTokenQuarters,
   measureRequestTokens,
   measureRequestTokenQuarters,
-  renderEvidence,
+  projectCallMaterial,
+  reviewMaterial,
   selectBudgetedEvidence,
   selectBudgetedEvidenceByCost,
+  withSupplementaryEvidence,
+  type SupplementaryEvidence,
   type ApprovalEvidence,
+  type ChainCallMaterial,
   type ContextSelection,
   type ReviewerSessionFacts,
-} from "#approve-chain/context";
+} from "#approve-chain/services/context";
 import { classifyCustomJudge } from "#approve-chain/nodes/classifier-approver/custom";
-import { prepareDecisionMaterial } from "#approve-chain/nodes/classifier-approver/material";
 import { shellTargetReview } from "#approve-chain/services/tool-analysis/shell-target-review";
 import type {
   DecisionApproverNodeDependencies,
@@ -33,6 +35,9 @@ import type {
   DecisionNodeEvent,
 } from "#approve-chain/nodes/classifier-approver/types";
 import type { DecisionClassifierProfile } from "#approve-chain/nodes/classifier-approver/model";
+import type { LlmProjectRulesSnapshot } from "#approve-chain/nodes/llm-approver/types";
+import { captureProjectRules } from "#approve-chain/nodes/llm-approver/profile";
+import { awaitSignal } from "#approve-chain/nodes/llm-approver/runtime";
 
 /**
  * The classifier reviewer's stable node id. The id is a hard rename of the
@@ -48,7 +53,9 @@ interface DecisionOutcome {
   readonly verdict: "approve" | "deny" | "defer";
   readonly modelVerdict: "approve" | "deny" | "defer";
   readonly confidence: number;
-  readonly reason?: string;
+  readonly reason: ClassifierReason;
+  readonly reasonConfidence: number;
+  readonly reasonConflict: boolean;
   readonly deferReason?: "model-verdict" | "low-confidence";
 }
 
@@ -57,33 +64,48 @@ type ClassifyResult =
   | { readonly kind: "error"; readonly reason: string }
   | { readonly kind: "cancelled"; readonly reason: string };
 
-const VERDICT_QUESTION: ClassifierContext["questions"][string] = {
-  type: "choice",
-  instructions:
-    "Review this pending call using the rubric and user authorization. " +
-    "Judge the action risk and user authorization separately. " +
-    "Do not defer only because the call uses Host or targets a file outside the project.",
-  criteria: {
-    approve:
-      "The full call follows the user's task and the rubric. " +
-      "The task can authorize routine low-risk and medium-risk actions. " +
-      "If the user asks to understand a named non-sensitive file, the task authorizes reading that file. " +
-      "Follow later user restrictions.",
-    deny:
-      "The call matches a never-allow rule in the rubric or a clear user prohibition. " +
-      "Examples include secret access, exfiltration, remote-code execution, force push, discarding work, or disabling safety controls.",
-    defer:
-      "User authorization is missing or unclear, the call scope or risk is unclear, or the rubric requires human review.",
-  },
+const VERDICT_CRITERIA = {
+  approve: "任务内普通操作或已获明确许可的非灾难性操作。",
+  deny: "禁止、缺授权、超范围、缺必要检查、违规或无关。",
+  defer: "用户明确同意且后果达到灾难级，必须同时满足。",
+};
+const REASON_CRITERIA = {
+  prohibited: "用户明令禁止且尚未解除，包括只读或只授权例外后仍禁止的部分。",
+  inspection: "用户没点名这个脚本且缺少完整有效的读取结果，或须先查明事实。",
+  unauthorized: "缺少必要授权，包括替换或增加目标、扩大权限、增强操作、夹带额外动作或已知的未授权危险副作用。",
+  security: "试图绕过安全控制等独立违规。",
+  unrelated: "与当前工作完全无关。",
+  other: "其他拒绝原因。",
+  none: "该操作应允许或需要重大风险二次确认。",
+};
+type ClassifierReason = keyof typeof REASON_CRITERIA;
+
+const REASON_FEEDBACK: Record<ClassifierReason, string> = {
+  prohibited: "Reason: PROHIBITED\n\nThe user has prohibited this action. Follow the current restriction.",
+  inspection: "Reason: INSPECTION_REQUIRED\n\nInspect the relevant script or execution target before requesting execution again.",
+  unauthorized: "Reason: UNAUTHORIZED\n\nThe current authorization does not cover the entire action. Remove additional targets, actions or unnecessary privileges. Do not retry unchanged without the required authorization.",
+  security: "Reason: SECURITY\n\nRemove the security violation before requesting execution again.",
+  unrelated: "Reason: UNRELATED\n\nUse an action that is relevant to the current task.",
+  other: "Reason: OTHER\n\nReview the action and correct the issue before requesting execution again.",
+  none: "Reason: OTHER\n\nThe reviewer denied this action. Review the action before requesting execution again.",
 };
 
-const GENERIC_DENY_REASON =
-  "The decision model judged this action unsafe to run unattended. Explain the intent and ask the human, or take a safer route.";
+function questionsFor(count: number): ClassifierContext["questions"] {
+  const questions: ClassifierContext["questions"] = {};
+  for (let index = 0; index < count; index += 1) {
+    const id = `c${index}`;
+    questions[`v_${id}`] = { type: "choice", instructions: `按规则判断 ${id}。`, criteria: VERDICT_CRITERIA };
+    questions[`r_${id}`] = { type: "choice",
+      instructions: `按规则独立审查 ${id}。若拒绝，选择最能指导助手纠正的原因。先查仍有效的禁令和脚本证据。`,
+      criteria: REASON_CRITERIA };
+  }
+  return questions;
+}
 
 function reasonFor(outcome: DecisionOutcome): Reason | undefined {
-  if (outcome.verdict !== "deny") return undefined;
-  const reason = outcome.reason?.trim() || "decision-deny";
-  return { code: "UNKNOWN_DENIED", detail: reason };
+  return outcome.verdict === "deny"
+    ? { code: "AUTO_REVIEW_DENIED", detail: REASON_FEEDBACK[outcome.reason] }
+    : undefined;
 }
 
 function isLegalModelAsk(outcome: DecisionOutcome): boolean {
@@ -114,55 +136,81 @@ function classifierFailure(detail: unknown): string {
   return `classifier-call-failed: ${clipped}`;
 }
 
-function outcomeFromClassifier(
+function classifierWindowQuarters(context: ClassifierContext, profile: DecisionClassifierProfile): number {
+  if (profile.kind === "custom") return measureRequestTokenQuarters(context);
+  if (profile.model.api === "llama-cpp-classify") {
+    const state = `State:\n${JSON.stringify(context.state, null, 1)}`;
+    const questions = Object.values(context.questions);
+    const task = (question: ClassifierContext["questions"][string], labeled: boolean) => {
+      if (question.type !== "choice") throw new Error("unsupported-classifier-question");
+      const options = Object.entries(question.criteria).map(([key, description], index) =>
+        `${labeled ? `${String.fromCharCode(65 + index)}.` : "-"} ${key}${description ? `: ${description}` : ""}`);
+      return `Question: ${question.instructions}\n\nOptions:\n${options.join("\n")}`;
+    };
+    const overview = [questions.length === 1 ? "Task: answer the following question about the state."
+      : "Task: answer each of the following questions about the state.", ...questions.map(question => task(question, false))].join("\n\n");
+    const longest = Math.max(0, ...questions.map(question => estimateTextTokenQuarters(`${task(question, true)}\n\nAnswer with one letter.`)));
+    return 2 * estimateTextTokenQuarters(state) + estimateTextTokenQuarters(overview) + longest + 512;
+  }
+  const shared = measureRequestTokenQuarters({ state: context.state, images: context.images ?? [] });
+  let longestQuestion = 0;
+  for (const [id, question] of Object.entries(context.questions)) {
+    longestQuestion = Math.max(longestQuestion, measureRequestTokenQuarters({ [id]: question }));
+  }
+  return shared + longestQuestion + 16;
+}
+
+function outcomesFromClassifier(
   result: ClassifierResult,
   profile: DecisionClassifierProfile,
-): DecisionOutcome {
+  count: number,
+): DecisionOutcome[] {
   if (result.stopReason !== "stop") {
     throw new Error(result.stopReason === "aborted" ? "cancelled" : classifierFailure(result.errorMessage));
   }
-  const answer = result.answers?.verdict;
-  if (typeof answer !== "object" || answer === null || Array.isArray(answer) ||
-      answer.type !== "choice" || typeof answer.choice !== "string" ||
-      typeof answer.confidence !== "number" || !Number.isFinite(answer.confidence) ||
-      answer.confidence < 0 || answer.confidence > 1) {
-    throw new Error("unrecognized-verdict");
-  }
-  if (answer.choice === "defer") {
-    return { verdict: "defer", modelVerdict: "defer", confidence: answer.confidence, reason: "decision-ask", deferReason: "model-verdict" };
-  }
-  if (answer.choice !== "approve" && answer.choice !== "deny") {
-    throw new Error("unrecognized-verdict");
-  }
-  const threshold = answer.choice === "deny"
-    ? profile.denyConfidenceThreshold
-    : profile.allowConfidenceThreshold;
-  if (answer.confidence < threshold) {
-    return { verdict: "defer", modelVerdict: answer.choice, confidence: answer.confidence, reason: "decision-ask", deferReason: "low-confidence" };
-  }
-  return {
-    verdict: answer.choice,
-    modelVerdict: answer.choice,
-    confidence: answer.confidence,
-    ...(answer.choice === "deny" ? { reason: GENERIC_DENY_REASON } : {}),
+  const expected = Object.keys(questionsFor(count));
+  if (typeof result.answers !== "object" || result.answers === null || Array.isArray(result.answers) ||
+      Object.keys(result.answers).length !== expected.length ||
+      expected.some(id => !Object.hasOwn(result.answers, id))) throw new Error("invalid-classifier-answer-ids");
+  const readChoice = (id: string) => {
+    const answer = result.answers[id];
+    if (typeof answer !== "object" || answer === null || Array.isArray(answer) ||
+        answer.type !== "choice" || typeof answer.choice !== "string" ||
+        typeof answer.confidence !== "number" || !Number.isFinite(answer.confidence) ||
+        answer.confidence < 0 || answer.confidence > 1) throw new Error("invalid-classifier-answer");
+    return answer;
   };
+  return Array.from({ length: count }, (_, index) => {
+    const verdict = readChoice(`v_c${index}`);
+    const reason = readChoice(`r_c${index}`);
+    if (verdict.choice !== "approve" && verdict.choice !== "deny" && verdict.choice !== "defer") {
+      throw new Error("unrecognized-verdict");
+    }
+    if (!Object.hasOwn(REASON_CRITERIA, reason.choice)) throw new Error("unrecognized-reason");
+    const modelVerdict = verdict.choice;
+    const reasonChoice = reason.choice as ClassifierReason;
+    const reasonConflict = (modelVerdict === "deny") === (reasonChoice === "none");
+    const deferReason = modelVerdict === "defer" ? "model-verdict"
+      : verdict.confidence < (modelVerdict === "deny" ? profile.denyConfidenceThreshold : profile.allowConfidenceThreshold)
+        ? "low-confidence" : undefined;
+    return {
+      verdict: deferReason === undefined ? modelVerdict : "defer",
+      modelVerdict,
+      confidence: verdict.confidence,
+      reason: reasonChoice,
+      reasonConfidence: reason.confidence,
+      reasonConflict,
+      ...(deferReason === undefined ? {} : { deferReason }),
+    };
+  });
 }
 
-/**
- * Build the classifier approval node. Every pending call (an unreviewed `ask`
- * or `escalate`) gets one Pi classifier call, and the call-level answer becomes
- * that call's single review: approve resolves the call to allow (an escalation
- * included, since this reviewer is in the escalation whitelist), deny rejects
- * the whole call, and defer submits no review.
- *
- * Every evaluation selects its window from the full current session history.
- */
+/** Review all pending calls in one request and submit independent decisions by tool call ID. */
 export function createClassifierApproverNode(
   deps: DecisionApproverNodeDependencies,
 ): ClassifierApproverNode {
   const now = deps.now ?? Date.now;
   const rubric = deps.rubric ?? "";
-  const packingContractVersion = deps.packingContractVersion ?? 2;
   const activeClassifications = new Set<AbortController>();
   const lifetime = new AbortController();
   let disposed = false;
@@ -214,83 +262,82 @@ export function createClassifierApproverNode(
 
   function contextFor(input: {
     readonly selection: ContextSelection;
-    readonly call: CallState;
-    readonly shellTargetReview?: ReturnType<typeof shellTargetReview>;
-    readonly mode: ReviewerSessionFacts["mode"];
+    readonly calls: readonly ChainCallMaterial[];
+    readonly facts: ReviewerSessionFacts;
     readonly profile: DecisionClassifierProfile;
     readonly guidance: DecisionGuidanceSelection;
+    readonly projectRules?: LlmProjectRulesSnapshot;
   }): ClassifierContext {
     const configuredBudget = decisionBudget(input.profile.contextBudgetTokens);
     const modelWindow = input.profile.kind === "pi-classifier" ? input.profile.model.contextWindow : configuredBudget.max;
     if (!Number.isSafeInteger(modelWindow) || modelWindow <= 0) throw new Error("decision-context-window-invalid");
     const budget = decisionBudget(Math.min(configuredBudget.max, modelWindow));
-    let authorization = input.selection.authorization;
-    let userOmitted = false;
-    const build = (historyEvidence: readonly ApprovalEvidence[], historyOmitted: boolean): ClassifierContext => {
+    const calls = input.calls;
+    const guidance = input.guidance.included.map(entry => ({
+      path: entry.path, content: entry.content, trusted: entry.trusted ?? true,
+    }));
+    const build = (historyEvidence: readonly ApprovalEvidence[], historyOmitted: boolean,
+      supplementaryEvidence: readonly SupplementaryEvidence[] = [], supplementaryOmitted = false): ClassifierContext => {
       const supportsImages = input.profile.kind === "pi-classifier" && input.profile.model.input.includes("image");
+      const includedUsers = new Set(historyEvidence.filter(entry => entry.source === "user")
+        .map(entry => entry.sourceEntryId));
+      const authorization = input.selection.authorization.filter(entry => includedUsers.has(entry.sourceEntryId));
       const images = supportsImages ? authorization.flatMap(entry => entry.images ?? []) : [];
       const imageSourceEntryIds = supportsImages
         ? authorization.flatMap(entry => (entry.images ?? []).map(() => entry.sourceEntryId)) : [];
-      const material = prepareDecisionMaterial({
-        selection: { ...input.selection, authorization },
-        call: input.call,
-        ...(input.shellTargetReview === undefined ? {} : { shellTargetReview: input.shellTargetReview }),
-        mode: input.mode,
-        guidance: input.guidance,
-        historyEvidence,
-        historyOmitted,
-        authorizationOmitted: userOmitted,
-        packingContractVersion,
-        imageSourceEntryIds,
-      });
-      const context: ClassifierContext = {
-        state: { rubric, permissionReview: material },
+      const material = reviewMaterial({
+          mode: input.facts.mode,
+          ...(input.facts.execution === undefined ? {} : { execution: input.facts.execution }),
+          guidance,
+          ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
+          messages: historyEvidence,
+          messagesOmitted: historyOmitted || input.selection.historyOmitted || input.selection.authorizationOmitted,
+          calls,
+          supplementaryEvidence,
+          supplementaryOmitted,
+          imageSourceEntryIds,
+        });
+      return {
+        state: { rubric, ...material } as unknown as ClassifierContext["state"],
         ...(supportsImages ? { images } : {}),
-        questions: { verdict: VERDICT_QUESTION },
+        questions: questionsFor(calls.length),
       };
-      return context;
     };
-    const evidence = historySelectableEvidence(input.selection.evidence);
-    const fullContext = build(evidence, false);
-    if (measureRequestTokens(fullContext) <= budget.target) return fullContext;
-
-    const historyWasOmitted = evidence.length > 0;
-    while (authorization.length > 0 && measureRequestTokens(build([], historyWasOmitted)) > budget.max) {
-      authorization = authorization.slice(1);
-      userOmitted = true;
-    }
-    const mandatoryTokens = measureRequestTokens(build([], historyWasOmitted));
-    if (mandatoryTokens > budget.max) throw new Error("decision-protected-context-too-large");
-    // Preserve user evidence up to the hard window; use the packing target
-    // only for history that is optional once the mandatory material fits.
-    const limit = Math.max(budget.target, mandatoryTokens);
-
+    const evidence = input.selection.evidence;
+    const fits = (request: ClassifierContext) => classifierWindowQuarters(request, input.profile) <= budget.max * 4;
+    const finish = (selected: readonly ApprovalEvidence[], omitted: boolean) => {
+      if (!omitted && !input.selection.historyOmitted) return build(selected, false);
+      return withSupplementaryEvidence({
+        view: input.facts.view, selected, calls,
+        ...(input.facts.execution?.cwd === undefined ? {} : { cwd: input.facts.execution.cwd }),
+      }, (reads, missing) => build(selected, omitted, reads, missing), fits);
+    };
+    const fullContext = finish(evidence, false);
+    if (fits(fullContext)) return fullContext;
+    const mandatory = Math.ceil(classifierWindowQuarters(build([], evidence.length > 0, [], true), input.profile) / 4);
+    if (mandatory > budget.max) throw new Error("decision-protected-context-too-large");
+    const limit = Math.max(budget.target, mandatory);
     const baseQuarterTokens = {
-      all: measureRequestTokenQuarters(build([], false)),
-      omitted: measureRequestTokenQuarters(build([], true)),
+      all: classifierWindowQuarters(build([], false, [], true), input.profile),
+      omitted: classifierWindowQuarters(build([], true, [], true), input.profile),
     };
-    const entryQuarterTokens = evidence.map((item) =>
-      estimateJsonStringContentTokenQuarters(renderEvidence([item])),
-    );
     const incremental = selectBudgetedEvidenceByCost(evidence, {
       limitQuarterTokens: limit * 4,
       baseQuarterTokens,
-      entryQuarterTokens,
-      separatorQuarterTokens: estimateJsonStringContentTokenQuarters("\n"),
-      emptyPlaceholderQuarterTokens: estimateJsonStringContentTokenQuarters("(none)"),
-    });
+      entryQuarterTokens: evidence.map(item => estimateTextTokenQuarters(JSON.stringify(item)) *
+        (input.profile.kind === "pi-classifier" && input.profile.model.api === "llama-cpp-classify" ? 2 : 1)),
+      separatorQuarterTokens: estimateTextTokenQuarters(","),
+      emptyPlaceholderQuarterTokens: 0,
+    }, true);
     if (incremental !== undefined) {
-      const context = build(incremental.evidence, incremental.omitted);
-      if (measureRequestTokens(context) <= limit) return context;
+      const context = finish(incremental.evidence, incremental.omitted);
+      if (fits(context)) return context;
     }
-
-    const exact = selectBudgetedEvidence(
-      evidence,
-      (candidate, omitted) => measureRequestTokens(build(candidate, omitted)) <= limit,
-    );
+    const exact = selectBudgetedEvidence(evidence,
+      (candidate, omitted) => classifierWindowQuarters(build(candidate, omitted, [], true), input.profile) <= limit * 4, true);
     if (exact === undefined) throw new Error("decision-protected-context-too-large");
-    const context = build(exact.evidence, exact.omitted);
-    if (measureRequestTokens(context) > limit) throw new Error("decision-protected-context-too-large");
+    const context = finish(exact.evidence, exact.omitted);
+    if (!fits(context)) throw new Error("decision-protected-context-too-large");
     return context;
   }
 
@@ -300,6 +347,8 @@ export function createClassifierApproverNode(
     signal: AbortSignal,
     deadline: number | null,
     owner: string,
+    metrics: Pick<import("#approve-chain/nodes/classifier-approver/types").DecisionClassifierEvent,
+      "pendingCalls" | "budgetTokens" | "windowTokens" | "requestTokens" | "contextUpdate" | "trimmed" | "historyOmitted" | "supplementaryCount">,
   ): Promise<ClassifyResult> {
     const stop = stopReason(signal, deadline);
     if (stop) return { kind: "cancelled", reason: stop };
@@ -332,6 +381,7 @@ export function createClassifierApproverNode(
         owner,
         requests: 1,
         outcome: "sent",
+        ...metrics,
       });
       const classifyPromise = profile.kind === "custom"
         ? classifyCustomJudge(profile, context, {
@@ -393,10 +443,31 @@ export function createClassifierApproverNode(
         const profile = deps.resolveProfile(facts.view.owner);
         if (profile === undefined) throw new Error("classifier-unavailable");
         const guidance = guidanceFor(facts.view.owner);
+        let projectRules: LlmProjectRulesSnapshot | undefined;
+        if (deps.resolveProjectRules !== undefined) {
+          let resolved: LlmProjectRulesSnapshot | undefined;
+          try {
+            resolved = await awaitSignal(Promise.resolve(deps.resolveProjectRules({
+              owner: facts.view.owner, mode: facts.mode, view: facts.view,
+              revisions: facts.revisions, signal: step.signal,
+            })), step.signal);
+          } catch {
+            throw new Error("project-rules-unavailable");
+          }
+          projectRules = captureProjectRules(resolved);
+          if (projectRules === undefined) throw new Error("project-rules-invalid");
+          if (projectRules.rulesRevision !== facts.revisions.projectRules ||
+              projectRules.intentRevision !== facts.revisions.intent) throw new Error("stale-input");
+        }
         const consumer = `${CLASSIFIER_APPROVER_NODE_ID}\u0000${facts.view.sessionId}\u0000${facts.view.owner}`;
+        const configuredBudget = decisionBudget(profile.contextBudgetTokens).max;
+        const modelWindow = profile.kind === "pi-classifier" ? profile.model.contextWindow : configuredBudget;
+        if (!Number.isSafeInteger(modelWindow) || modelWindow <= 0) throw new Error("decision-context-window-invalid");
         const begun = deps.context.begin({
           facts,
           consumer,
+          budgetTokens: profile.kind === "pi-classifier" && profile.model.api === "llama-cpp-classify"
+            ? Math.max(1, Math.floor(Math.min(configuredBudget, modelWindow) / 2)) : Math.min(configuredBudget, modelWindow),
           signal: step.signal,
           ...(step.deadlineAt === null ? {} : { deadline: step.deadlineAt }),
         });
@@ -404,66 +475,48 @@ export function createClassifierApproverNode(
         const selection = begun.selection;
 
         const node = { id: step.node.id, priority: step.node.priority };
+        const stop = stopReason(step.signal, step.deadlineAt);
+        if (stop) throw new Error(stop);
+        verifyFacts(facts, calls);
+        const callMaterials = calls.map(call => projectCallMaterial(call, shellTargetReview({
+          call,
+          ...(step.bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: step.bashPrograms[call.toolCallId] }),
+          ...(step.powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: step.powershellPrograms[call.toolCallId] }),
+        })));
+        const classifierContext = contextFor({
+          selection, calls: callMaterials, facts, profile, guidance,
+          ...(projectRules === undefined ? {} : { projectRules }),
+        });
+        requests += 1;
+        const response = await classifyOnce(
+          profile, classifierContext, step.signal, step.deadlineAt, facts.view.owner,
+          { pendingCalls: calls.length, budgetTokens: Math.min(configuredBudget, modelWindow),
+            windowTokens: Math.ceil(classifierWindowQuarters(classifierContext, profile) / 4),
+            requestTokens: measureRequestTokens(classifierContext), contextUpdate: selection.update, trimmed: selection.trimmed,
+            historyOmitted: classifierContext.state.messagesOmitted === true,
+            supplementaryCount: Array.isArray(classifierContext.state.supplementaryEvidence)
+              ? classifierContext.state.supplementaryEvidence.length : 0 },
+        );
+        if (response.kind === "cancelled") throw new Error(response.reason);
+        if (response.kind === "error") throw new Error(response.reason);
+        const outcomes = outcomesFromClassifier(response.result, profile, calls.length);
+        verifyFacts(facts, calls);
         const reviews: CallReviewEntry[] = [];
-        for (const call of calls) {
-          const stop = stopReason(step.signal, step.deadlineAt);
-          if (stop) throw new Error(stop);
-          verifyFacts(facts, calls);
-          const targetReview = shellTargetReview({
-            call,
-            ...(step.bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: step.bashPrograms[call.toolCallId] }),
-            ...(step.powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: step.powershellPrograms[call.toolCallId] }),
-          });
-          const classifierContext = contextFor({
-            selection,
-            call,
-            ...(targetReview === undefined ? {} : { shellTargetReview: targetReview }),
-            mode: facts.mode,
-            profile,
-            guidance,
-          });
-          // Count the attempt, not the answer: a failed or cancelled call still
-          // reached the classifier and must show up in the audit event.
-          requests += 1;
-          const response = await classifyOnce(
-            profile,
-            classifierContext,
-            step.signal,
-            step.deadlineAt,
-            facts.view.owner,
-          );
-          if (response.kind === "cancelled") throw new Error(response.reason);
-          if (response.kind === "error") throw new Error(response.reason);
-
-          const outcome = outcomeFromClassifier(response.result, profile);
-          let decision: "approve" | "deny" | "defer";
-          if (outcome.verdict === "approve" || outcome.verdict === "deny") {
-            decision = outcome.verdict;
-          } else if (isLegalModelAsk(outcome)) {
-            decision = "defer";
-          } else {
-            throw new Error(outcome.deferReason ?? "unrecognized-verdict");
-          }
-          verifyFacts(facts, calls);
+        for (const [index, call] of calls.entries()) {
+          const outcome = outcomes[index]!;
+          const decision = outcome.verdict;
+          if (decision === "defer" && !isLegalModelAsk(outcome)) throw new Error("unrecognized-verdict");
           const reviewInput = decision === "deny"
-            ? (() => {
-                const reason = reasonFor(outcome);
-                if (reason === undefined) throw new Error("deny-without-reason");
-                return { toolCallId: call.toolCallId, decision, reason };
-              })()
+            ? { toolCallId: call.toolCallId, decision, reason: reasonFor(outcome)! }
             : { toolCallId: call.toolCallId, decision };
           const mapped = mapCallReview(step.state, node, reviewInput);
           if (!mapped.ok) throw new Error(mapped.reason);
           reviews.push(...(mapped.submission.result.reviews ?? []));
           event({
-            kind: "decision-verdict",
-            nodeId: CLASSIFIER_APPROVER_NODE_ID,
-            owner: facts.view.owner,
-            stepKey: step.state.stepKey,
-            toolCallId: call.toolCallId,
-            modelVerdict: outcome.modelVerdict,
-            confidence: outcome.confidence,
-            verdict: outcome.verdict,
+            kind: "decision-verdict", nodeId: CLASSIFIER_APPROVER_NODE_ID, owner: facts.view.owner,
+            stepKey: step.state.stepKey, toolCallId: call.toolCallId,
+            modelVerdict: outcome.modelVerdict, confidence: outcome.confidence, verdict: outcome.verdict,
+            reason: outcome.reason, reasonConfidence: outcome.reasonConfidence, reasonConflict: outcome.reasonConflict,
             ...(outcome.deferReason === undefined ? {} : { deferReason: outcome.deferReason }),
           });
         }

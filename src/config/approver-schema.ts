@@ -30,10 +30,10 @@ export const DEFAULT_APPROVER_TIMEOUT_MS = 15000;
 export const DEFAULT_CLASSIFIER_CONTEXT_BUDGET_TOKENS = 32768;
 
 /** Default minimum confidence a `pi-classifier` judge needs to allow a call. */
-export const DEFAULT_CLASSIFIER_ALLOW_THRESHOLD = 0.9;
+export const DEFAULT_CLASSIFIER_ALLOW_THRESHOLD = 0.8;
 
 /** Default minimum confidence a `pi-classifier` judge needs to deny a call. */
-export const DEFAULT_CLASSIFIER_DENY_THRESHOLD = 0.8;
+export const DEFAULT_CLASSIFIER_DENY_THRESHOLD = 0.7;
 
 /** A model selection: either both halves are set or both are omitted. */
 interface ModelSelection {
@@ -101,7 +101,7 @@ export type PiClassifierJudge = z.infer<typeof piClassifierJudgeSchema>;
  * Judge that delegates to a user-owned backend. The request is issued
  * directly by pi-sandbox (bypassing Pi's classifier registry) using the
  * classifier request shape; the backend is expected to return an
- * `answers.verdict` choice/confidence payload.
+ * paired `answers.v_cN` and `answers.r_cN` choice/confidence payloads.
  */
 export const customJudgeSchema = z.strictObject({
   type: z.literal("custom"),

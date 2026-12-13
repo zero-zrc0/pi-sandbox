@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isOutsideCanonicalCwd } from "#approve-chain/path/path-containment";
-import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/path/path-flavor";
+import { isOutsideCanonicalCwd } from "#approve-chain/services/path/path-containment";
+import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/services/path/path-flavor";
 
 describe("isOutsideCanonicalCwd", () => {
   it("treats only out-of-tree canonical paths as external", () => {

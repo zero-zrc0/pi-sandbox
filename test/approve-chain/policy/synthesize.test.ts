@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyYoloRewrite,
   synthesizePolicy,
-} from "#approve-chain/policy/synthesize";
+} from "#approve-chain/services/policy/synthesize";
 
 describe("default rule", () => {
   it("falls back to a builtin ask when no scope sets a universal default", () => {

@@ -20,23 +20,23 @@ import type {
   ReviewerSessionFacts,
   ReviewerSessionMemory,
   ReviewView,
-} from "#approve-chain/context";
+} from "#approve-chain/services/context";
 import type {
   HumanApprover,
   NodeBinding,
   RunStepChainInput,
   RunStepChainResult,
-} from "#approve-chain/step/run-step-chain";
+} from "#approve-chain/runtime/run-step-chain";
 import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
 import type { ProjectRulesPort } from "./model-nodes";
 import type { PolicyNodeOptions, SandboxRunCapability } from "#approve-chain/nodes/policy";
 import type { StepOutcome, StepRunnerLearningPort } from "#approve-chain/index";
-import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session-state";
+import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session/state";
 import type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
 import type { HumanSelectionPort, SessionPathApproval, SessionPathApprovalRequest } from "./human-approval";
 import type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "./sandbox-bypass-review";
 
-export type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session-state";
+export type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session/state";
 export type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
 export type { HumanSelectionPort, SessionPathApproval, SessionPathApprovalRequest } from "./human-approval";
 export type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "./sandbox-bypass-review";

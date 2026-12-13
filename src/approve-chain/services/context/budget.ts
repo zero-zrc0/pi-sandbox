@@ -12,6 +12,7 @@ import { REVIEW_BUDGET_LIMITS } from "./types";
 /** Hard cap and packing target of one model decision budget. */
 export interface DecisionBudget {
   readonly max: number;
+  readonly trigger: number;
   readonly target: number;
 }
 
@@ -20,16 +21,14 @@ function isLegalConfiguredMax(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-/** Decide the hard cap and the 80% packing target (§9). */
+/** Decide the hard cap and the trimming watermarks. */
 export function decisionBudget(configuredMaxTokens?: number | null): DecisionBudget {
   const max = isLegalConfiguredMax(configuredMaxTokens)
     ? configuredMaxTokens
     : REVIEW_BUDGET_LIMITS.decisionDefaultTokens;
-  const packed = Math.floor(max * REVIEW_BUDGET_LIMITS.decisionPackingRatio);
-  // The packing target never rises above the configured cap; a cap too small to
-  // honour the 500-token floor simply keeps the whole cap as the target.
-  const target = Math.min(max, Math.max(REVIEW_BUDGET_LIMITS.decisionMinimumTargetTokens, packed));
-  return { max, target };
+  const trigger = Math.floor(max * REVIEW_BUDGET_LIMITS.decisionTriggerRatio);
+  const target = Math.floor(max * REVIEW_BUDGET_LIMITS.decisionPackingRatio);
+  return { max, trigger, target };
 }
 
 /**
@@ -271,12 +270,7 @@ function completeToolBatchAt(
   return end;
 }
 
-function selectableGroups(evidence: readonly ApprovalEvidence[]): {
-  readonly droppable: ReadonlySet<number>;
-  readonly groups: readonly (readonly number[])[];
-} {
-  const droppable = new Set<number>();
-  const groups: number[][] = [];
+function groupAssistantTurns(evidence: readonly ApprovalEvidence[], groups: number[][], droppable: Set<number>): void {
   let openGroup: number[] | undefined;
   const counts = countToolParts(evidence);
   for (let index = 0; index < evidence.length; index += 1) {
@@ -301,11 +295,20 @@ function selectableGroups(evidence: readonly ApprovalEvidence[]): {
     }
     openGroup = undefined;
   }
+}
+
+function selectableGroups(evidence: readonly ApprovalEvidence[], allowUserOmission = false): {
+  readonly droppable: ReadonlySet<number>;
+  readonly groups: readonly (readonly number[])[];
+} {
+  const droppable = new Set<number>();
+  const groups: number[][] = [];
+  if (!allowUserOmission) groupAssistantTurns(evidence, groups, droppable);
   // Non-user history is optional. Keep any remaining call/result entries for
   // the same call together, even when the host recorded them out of order.
   const toolGroups = new Map<string, number[]>();
   for (const [index, item] of evidence.entries()) {
-    if (droppable.has(index) || item.source === "user") continue;
+    if (droppable.has(index) || (item.source === "user" && !allowUserOmission)) continue;
     droppable.add(index);
     if (item.toolCallId !== undefined && (item.toolPart === "call" || item.toolPart === "result")) {
       const group = toolGroups.get(item.toolCallId) ?? [];
@@ -319,10 +322,33 @@ function selectableGroups(evidence: readonly ApprovalEvidence[]): {
   return { droppable, groups };
 }
 
+function packGroups(
+  groups: readonly (readonly number[])[],
+  evidence: readonly ApprovalEvidence[],
+  allowUserOmission: boolean,
+  include: (group: readonly number[]) => boolean,
+): void {
+  const ordered = [...groups].reverse();
+  if (!allowUserOmission) {
+    ordered.forEach(include);
+    return;
+  }
+  // Never keep an older grant across a missing instruction that could revoke it.
+  const source = (group: readonly number[]) => evidence[group[0]!]!.source;
+  for (const group of ordered) {
+    if (source(group) === "user" && !include(group)) break;
+  }
+  for (const group of ordered) if (source(group) === "summary") include(group);
+  for (const group of ordered) {
+    if (source(group) !== "user" && source(group) !== "summary") include(group);
+  }
+}
+
 /** Select whole history groups from exact additive quarter-token costs. */
 export function selectBudgetedEvidenceByCost(
   evidence: readonly ApprovalEvidence[],
   costs: IncrementalEvidenceCosts,
+  allowUserOmission = false,
 ): BudgetedEvidence | undefined {
   if (
     costs.entryQuarterTokens.length !== evidence.length ||
@@ -332,7 +358,7 @@ export function selectBudgetedEvidenceByCost(
     costs.entryQuarterTokens.some((cost) => !Number.isFinite(cost))
   ) return undefined;
 
-  const { droppable, groups } = selectableGroups(evidence);
+  const { droppable, groups } = selectableGroups(evidence, allowUserOmission);
   if (groups.length === 0) return undefined;
   let selectedCount = 0;
   let selectedCost = 0;
@@ -350,15 +376,16 @@ export function selectBudgetedEvidenceByCost(
   };
   if (totalCost(selectedCount, selectedCost, true) > costs.limitQuarterTokens) return undefined;
 
-  for (const group of [...groups].reverse()) {
+  packGroups(groups, evidence, allowUserOmission, group => {
     let groupCost = 0;
     for (const index of group) groupCost += costs.entryQuarterTokens[index]!;
     const candidateCount = selectedCount + group.length;
-    if (totalCost(candidateCount, selectedCost + groupCost, true) > costs.limitQuarterTokens) continue;
+    if (totalCost(candidateCount, selectedCost + groupCost, true) > costs.limitQuarterTokens) return false;
     for (const index of group) selected.add(index);
     selectedCount = candidateCount;
     selectedCost += groupCost;
-  }
+    return true;
+  });
   return { evidence: evidence.filter((_, index) => selected.has(index)), omitted: true };
 }
 
@@ -373,10 +400,11 @@ export function selectBudgetedEvidenceByCost(
 export function selectBudgetedEvidence(
   evidence: readonly ApprovalEvidence[],
   fits: (candidate: readonly ApprovalEvidence[], omitted: boolean) => boolean,
+  allowUserOmission = false,
 ): BudgetedEvidence | undefined {
   if (fits(evidence, false)) return { evidence, omitted: false };
 
-  const { droppable, groups } = selectableGroups(evidence);
+  const { droppable, groups } = selectableGroups(evidence, allowUserOmission);
   if (groups.length === 0) return undefined;
 
   const mandatory = evidence.filter((_, index) => !droppable.has(index));
@@ -386,11 +414,12 @@ export function selectBudgetedEvidence(
   for (const index of evidence.keys()) {
     if (!droppable.has(index)) selected.add(index);
   }
-  for (const group of [...groups].reverse()) {
+  packGroups(groups, evidence, allowUserOmission, group => {
     const candidateIndices = [...selected, ...group].sort((left, right) => left - right);
     const candidate = candidateIndices.map((index) => evidence[index]!);
-    if (!fits(candidate, true)) continue;
+    if (!fits(candidate, true)) return false;
     for (const index of group) selected.add(index);
-  }
+    return true;
+  });
   return { evidence: evidence.filter((_, index) => selected.has(index)), omitted: true };
 }

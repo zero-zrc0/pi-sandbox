@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ProgramInvocation, ShellOperationFact } from "#approve-chain/policy/shell-policy/facts";
-import { evaluateShellPolicySubject, type ShellPolicySubject } from "#approve-chain/policy/shell-policy/evaluate";
+import type { ProgramInvocation, ShellOperationFact } from "#approve-chain/services/policy/shell-policy/facts";
+import { evaluateShellPolicySubject, type ShellPolicySubject } from "#approve-chain/services/policy/shell-policy/evaluate";
 import type { ShellPolicy, ShellPolicyRule } from "#config/shell-policy-schema";
 
 function facts(overrides: Partial<ShellOperationFact> = {}): ShellOperationFact {

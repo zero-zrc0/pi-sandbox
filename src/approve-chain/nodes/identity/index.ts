@@ -9,7 +9,7 @@ import {
   type Reason,
 } from "#approve-chain/contracts";
 import { isReasonCode } from "#approve-chain/contracts/decision-reasons";
-import type { ChainNode, StepContext } from "#approve-chain/step/run-step-chain";
+import type { ChainNode, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { BUILTIN_IDENTITY_NODE } from "#approve-chain/nodes/ids";
 

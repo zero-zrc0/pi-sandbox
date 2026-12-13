@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { resolveNativeToolTarget } from "../../approve-chain/path/native-tool-target";
-import { pathFlavorForPlatform } from "../../approve-chain/path/path-flavor";
+import { resolveNativeToolTarget } from "../../approve-chain/services/path/native-tool-target";
+import { pathFlavorForPlatform } from "../../approve-chain/services/path/path-flavor";
 import type { BuiltinToolName } from "../execution/types";
 
 export function builtinToolPath(name: BuiltinToolName, path: string, cwd: string): string {

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { captureStep } from "#approve-chain/contracts";
-import { orderChainNodes, runStepChain } from "../../src/approve-chain/step/run-step-chain";
+import { orderChainNodes, runStepChain } from "../../src/approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
-import { StepDelivery } from "#approve-chain/step/step-delivery";
+import { StepDelivery } from "#approve-chain/runtime/step-delivery";
 import { ApprovalNode } from "../../src/sdk";
 
 describe("reviewer timeout", () => {

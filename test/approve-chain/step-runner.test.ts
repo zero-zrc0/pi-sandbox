@@ -20,7 +20,7 @@ import {
   type StepRunner,
   type StepRunnerLearningPort,
   type StepRunnerOptions,
-} from "#approve-chain/step/step-runner";
+} from "#approve-chain/runtime/step-runner";
 import type {
   BashProgramFactsView,
   FinalCallResult,
@@ -37,12 +37,12 @@ import type {
   NodeBinding,
   RunStepChainInput,
   RunStepChainResult,
-} from "#approve-chain/step/run-step-chain";
+} from "#approve-chain/runtime/run-step-chain";
 import type {
   LearningFinalizeInput,
   ReviewerMode,
   ReviewerSessionFacts,
-} from "#approve-chain/context/types";
+} from "#approve-chain/services/context/types";
 
 // ---------------------------------------------------------------------------
 // Fixtures

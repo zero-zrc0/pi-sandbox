@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { SessionRuleStore } from "#approve-chain/policy/session-rules";
-import { compileWildcard } from "#approve-chain/policy/wildcard-matcher";
-import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/path/path-flavor";
+import { SessionRuleStore } from "#approve-chain/services/policy/session-rules";
+import { compileWildcard } from "#approve-chain/services/policy/wildcard-matcher";
+import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
 
 function store(options: { maxRules?: number; onCompile?: () => void } = {}) {
   return new SessionRuleStore({

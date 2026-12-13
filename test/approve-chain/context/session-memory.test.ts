@@ -33,13 +33,14 @@ import type {
 import {
   REVIEW_MEMORY_LIMITS as SHARED_LIMITS,
   type ReviewView,
-} from "#approve-chain/context/types";
+} from "#approve-chain/services/context/types";
 import {
   createReviewerSessionMemory,
   REVIEW_MEMORY_LIMITS,
   type ReviewerHostSession,
   type ReviewerSessionMemory,
-} from "#approve-chain/context/session-memory";
+} from "#approve-chain/services/context/session-memory";
+import { createReviewerContextStore } from "#approve-chain/services/context/store";
 
 // ---------------------------------------------------------------------------
 // Real host fixture helpers
@@ -807,7 +808,51 @@ describe("history rebuild requests", () => {
 // ---------------------------------------------------------------------------
 
 describe("incremental suffix synchronization", () => {
-  it("appends a user message: authorization only, no transcript entry", () => {
+  it("keeps unexecuted calls out of the window until their results arrive", () => {
+    const state = new FakeHostState();
+    state.append(messageEntry("u1", userMessage("read the file")));
+    state.append(messageEntry("a1", assistantMessage([toolCall("read-1", "read", { path: "file.txt" })])));
+    const memory = createMemory(state);
+    const store = createReviewerContextStore();
+    const select = () => {
+      const captured = captureView(memory);
+      return store.begin({ consumer: "reviewer", facts: { view: captured.view, mode: "auto-review",
+        revisions: { ...captured.revisions, projectRules: 0, intent: 0 } } });
+    };
+    const pending = select();
+    if (!pending.ok) throw new Error("selection failed");
+    expect(pending.selection.evidence.map(entry => entry.id)).not.toContain("call:read-1");
+    state.append(messageEntry("r1", toolResultMessage("read-1", "read", "file contents")));
+    const completed = select();
+    if (!completed.ok) throw new Error("selection failed");
+    expect(completed.selection.evidence.map(entry => entry.id)).toEqual(["auth:u1", "call:read-1", "result:read-1"]);
+  });
+
+  it("appends a real session capture to the reviewer window and rebuilds after history changes", () => {
+    const state = new FakeHostState();
+    const memory = seededMemory(state);
+    const store = createReviewerContextStore();
+    const first = captureView(memory);
+    const select = (capture: typeof first) => store.begin({ consumer: "reviewer", facts: {
+      view: capture.view, mode: "auto-review", revisions: { ...capture.revisions, projectRules: 0, intent: 0 },
+    } });
+    const initial = select(first);
+    state.append(messageEntry("u2", userMessage("second request")));
+    state.append(messageEntry("a2", assistantMessage([{ type: "text", text: "second answer" }])));
+    const later = captureView(memory);
+    const appended = select(later);
+    if (!initial.ok || !appended.ok) throw new Error("selection failed");
+    expect(appended.selection.update).toBe("append");
+    expect(appended.selection.evidence.map(entry => entry.text)).toEqual([
+      "first request", "first answer", "second request", "second answer",
+    ]);
+    expect(appended.selection.evidence[0]).toBe(initial.selection.evidence[0]);
+    memory.requestHistoryRebuild();
+    const rebuilt = select(captureView(memory));
+    expect(rebuilt.ok && rebuilt.selection.update).toBe("full");
+  });
+
+  it("appends a user message to authorization and the chronological transcript", () => {
     const state = new FakeHostState();
     const memory = seededMemory(state);
     const first = captureView(memory);
@@ -823,7 +868,24 @@ describe("incremental suffix synchronization", () => {
       { id: "auth:u2", sourceEntryId: "u2", text: "second request" },
     ]);
     expect(second.view.transcript.map((entry) => entry.entryKey))
-      .toEqual(first.view.transcript.map((entry) => entry.entryKey));
+      .toEqual([...first.view.transcript.map((entry) => entry.entryKey), "u2:user:0"]);
+  });
+
+  it("appends an image-only user message to the current position in the reviewer window", () => {
+    const state = new FakeHostState();
+    const memory = seededMemory(state);
+    const store = createReviewerContextStore();
+    const select = () => {
+      const captured = captureView(memory);
+      return store.begin({ consumer: "reviewer", facts: { view: captured.view, mode: "auto-review",
+        revisions: { ...captured.revisions, projectRules: 0, intent: 0 } } });
+    };
+    expect(select().ok).toBe(true);
+    state.append(messageEntry("u2", userMessage([{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }])));
+    const appended = select();
+    if (!appended.ok) throw new Error("selection failed");
+    expect(appended.selection.evidence.map(entry => entry.text)).toEqual(["first request", "first answer", "【image】"]);
+    expect(appended.selection.authorization.at(-1)?.images).toHaveLength(1);
   });
 
   it("appends an assistant message and refreshes the step manifest", () => {
@@ -908,6 +970,7 @@ describe("incremental suffix synchronization", () => {
 
     expect(second.view.authorization.map((entry) => entry.id)).toEqual(["auth:u1", "auth:u2"]);
     expect(second.view.transcript.slice(2).map((entry) => entry.entryKey)).toEqual([
+      "u2:user:0",
       "a2:assistant:0",
       "result:call-9",
     ]);

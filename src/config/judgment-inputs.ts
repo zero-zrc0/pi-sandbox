@@ -11,7 +11,7 @@
  * `PermissionManager.configSnapshot` synthesized for this agent.
  */
 import type { EffectiveNode } from "#approve-chain/nodes/effective-nodes";
-import type { Rule } from "#approve-chain/policy/rule";
+import type { Rule } from "#approve-chain/services/policy/rule";
 import type { PowerShellParserLimits } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
 import type { PolicyLoaderView } from "./policy-loader";
 import type { ShellPolicy } from "./shell-policy-schema";

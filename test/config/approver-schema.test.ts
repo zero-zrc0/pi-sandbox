@@ -52,8 +52,8 @@ describe("approver schema constants", () => {
   it("publishes the documented defaults", () => {
     expect(DEFAULT_APPROVER_TIMEOUT_MS).toBe(15000);
     expect(DEFAULT_CLASSIFIER_CONTEXT_BUDGET_TOKENS).toBe(32768);
-    expect(DEFAULT_CLASSIFIER_ALLOW_THRESHOLD).toBe(0.9);
-    expect(DEFAULT_CLASSIFIER_DENY_THRESHOLD).toBe(0.8);
+    expect(DEFAULT_CLASSIFIER_ALLOW_THRESHOLD).toBe(0.8);
+    expect(DEFAULT_CLASSIFIER_DENY_THRESHOLD).toBe(0.7);
   });
 });
 
@@ -228,8 +228,8 @@ describe("pi-classifier judge", () => {
         model: "classifier",
         timeoutMs: 15000,
         contextBudgetTokens: 32768,
-        allowThreshold: 0.9,
-        denyThreshold: 0.8,
+        allowThreshold: 0.8,
+        denyThreshold: 0.7,
       });
   });
 

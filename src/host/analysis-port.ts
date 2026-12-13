@@ -9,7 +9,7 @@
 import type { StepCapture } from "#approve-chain/contracts";
 import { analyzeStep, type AnalysisCache } from "#approve-chain/index";
 import type { AnalysisPort, AnalysisStepInput } from "./extension-ports";
-import type { SessionRuntime } from "./session-runtime";
+import type { SessionRuntime } from "./session/runtime";
 
 export function createAnalysisPort(input: {
   readonly runtimes: ReadonlyMap<string, SessionRuntime>;

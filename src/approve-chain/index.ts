@@ -3,7 +3,7 @@
  *
  * The Pi host runs each approval step through `runApprovalChain`.
  */
-import { runStepChain, type RunStepChainInput, type RunStepChainResult } from "./step/run-step-chain";
+import { runStepChain, type RunStepChainInput, type RunStepChainResult } from "./runtime/run-step-chain";
 
 export function runApprovalChain(input: RunStepChainInput): Promise<RunStepChainResult> {
   return runStepChain(input);
@@ -13,7 +13,7 @@ export { createAnalysisCache } from "./services/tool-analysis/analysis-cache";
 export { captureStep } from "./contracts";
 export { analyzeStep } from "./nodes/analysis";
 export { shellTargetReview } from "./services/tool-analysis/shell-target-review";
-export { STEP_RUNNER_LIMITS, createStepRunner } from "./step/step-runner";
+export { STEP_RUNNER_LIMITS, createStepRunner } from "./runtime/step-runner";
 export type { ToolElevation, ToolElevationRequest } from "./contracts/elevation";
 export type {
   AnalysisCache,
@@ -32,7 +32,7 @@ export type {
   RunStepChainResult,
   SessionReviewPort,
   StepContext,
-} from "./step/run-step-chain";
+} from "./runtime/run-step-chain";
 export type {
   StepAuditEvent,
   StepBeginFailure,
@@ -46,4 +46,4 @@ export type {
   StepRunnerLearningPort,
   StepRunnerLimits,
   StepRunnerOptions,
-} from "./step/step-runner";
+} from "./runtime/step-runner";

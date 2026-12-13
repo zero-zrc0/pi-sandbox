@@ -9,7 +9,7 @@ import type {
   ShellEffect,
   ShellLanguage,
   ShellOperationFact,
-} from "#approve-chain/policy/shell-policy/facts";
+} from "#approve-chain/services/policy/shell-policy/facts";
 
 function known<T>(value: T): Knowledge<T> {
   return { status: "known", value };

@@ -5,7 +5,7 @@ import {
   type StepCapture,
   type UnitPreparation,
 } from "#approve-chain/contracts";
-import type { ChainNode, StepContext } from "#approve-chain/step/run-step-chain";
+import type { ChainNode, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
 import { bashPathFacts } from "#approve-chain/services/tool-analysis/access-intent/bash/bash-path-resolver";
@@ -17,8 +17,8 @@ import {
   type PowerShellParserLimits,
 } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
 import { powerShellUnitId } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 
 /**
  * Structure analysis.

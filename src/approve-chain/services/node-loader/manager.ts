@@ -10,7 +10,7 @@
  */
 import type { EffectiveNode } from "#approve-chain/contracts";
 import { BUILTIN_CLASSIFIER_APPROVER_NODE } from "#approve-chain/nodes/ids";
-import type { NodeBinding } from "#approve-chain/step/run-step-chain";
+import type { NodeBinding } from "#approve-chain/runtime/run-step-chain";
 import type {
   ApprovalNodeConfigView,
   ApprovalNodeLoadPlan,

@@ -3,8 +3,8 @@ import type {
   ProjectRulesListResult,
   ProjectRulesRevokeResult,
   ProjectRulesRuleSummary,
-} from "#approve-chain/policy/project-rules/service";
-import type { LearningCandidate, LearningRejection } from "#approve-chain/policy/project-rules/candidates";
+} from "#approve-chain/services/policy/project-rules/service";
+import type { LearningCandidate, LearningRejection } from "#approve-chain/services/policy/project-rules/candidates";
 import {
   PROJECT_RULE_POLICY_TOOL_NAMES,
   createProjectRulePolicyTools,
@@ -13,7 +13,7 @@ import {
   type ProjectRulePolicyRevokeResult,
   type ProjectRulePolicyToolsOptions,
   type ProjectRuleServicePort,
-} from "#approve-chain/policy/project-rules/policy-tools";
+} from "#approve-chain/services/policy/project-rules/policy-tools";
 
 const NOW = new Date("2026-03-01T12:00:00.000Z");
 const RULE_ID = "rule-0123456789abcdef01234567";

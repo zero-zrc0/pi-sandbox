@@ -6,7 +6,7 @@ import {
   type ModeNodeOptions,
 } from "#approve-chain/nodes/policy/facts/access";
 import { analyzeBashProgramCalls, type BashProgramAnalysis } from "#approve-chain/nodes/policy/shell-policy";
-import type { ShellPolicyPathVariables } from "#approve-chain/policy/shell-policy/evaluate";
+import type { ShellPolicyPathVariables } from "#approve-chain/services/policy/shell-policy/evaluate";
 import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import type { ExecutionFilesystemPermissions } from "#config/execution-source-schema";
 import type { ShellPolicy } from "#config/shell-policy-schema";

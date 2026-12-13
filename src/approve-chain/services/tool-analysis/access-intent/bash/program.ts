@@ -21,7 +21,7 @@ import {
   type ShellWordContext,
 } from "./shell-variable-expansion";
 import { withSalvagedRoots } from "./unresolved-salvage";
-import type { PathNormalizer } from "../../../../path/path-normalizer";
+import type { PathNormalizer } from "../../../path/path-normalizer";
 
 export interface PathFactValue {
   value(): string;

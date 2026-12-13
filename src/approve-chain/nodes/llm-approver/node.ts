@@ -7,7 +7,7 @@ import {
   type Reason,
 } from "#approve-chain/contracts";
 import { applyNodeResult } from "#approve-chain/contracts/apply";
-import type { ChainNode, NodeHost, StepContext } from "#approve-chain/step/run-step-chain";
+import type { ChainNode, NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { pendingCalls } from "#approve-chain/nodes/pending-calls";
 import {
@@ -15,15 +15,16 @@ import {
   estimateJsonStringContentTokenQuarters,
   estimateTextTokenQuarters,
   estimateTextTokens,
-  historySelectableEvidence,
   measureRequestTokenQuarters,
   projectCallMaterial,
   selectBudgetedEvidence,
   selectBudgetedEvidenceByCost,
+  withSupplementaryEvidence,
   type ChainCallMaterial,
   type ContextSelection,
   type ReviewerSessionFacts,
-} from "#approve-chain/context";
+  type SupplementaryEvidence,
+} from "#approve-chain/services/context";
 import {
   parseBatchVerdicts,
   renderMaterial,
@@ -80,7 +81,7 @@ function callMaterial(call: CallState, step: StepContext): ChainCallMaterial {
 function reasonFor(item: LlmVerdictItem): Reason | undefined {
   if (item.verdict !== "deny") return undefined;
   const detail = item.reason?.trim() || "the reviewer denied this call";
-  return { code: "UNKNOWN_DENIED", detail };
+  return { code: "AUTO_REVIEW_DENIED", detail };
 }
 
 /** Facts every continuation round of one evaluation shares. */
@@ -100,6 +101,9 @@ interface RoundScope {
 interface RoundRequest {
   readonly messages: readonly Message[];
   readonly outputTokens: number;
+  readonly inputTokens: number;
+  readonly historyOmitted: boolean;
+  readonly supplementaryCount: number;
 }
 
 /**
@@ -220,6 +224,8 @@ export function createLlmApproverNode(
     readonly historyOmitted: boolean;
     readonly authorizationOmitted: boolean;
     readonly calls: readonly ChainCallMaterial[];
+    readonly supplementaryEvidence: readonly SupplementaryEvidence[];
+    readonly supplementaryOmitted: boolean;
     readonly imageSourceEntryIds?: readonly string[];
   }): string {
     return renderMaterial({
@@ -229,14 +235,17 @@ export function createLlmApproverNode(
       revision: input.revision,
       representation: input.selection.mode,
       mode: input.facts.mode,
+      ...(input.facts.execution === undefined ? {} : { execution: input.facts.execution }),
       authorization: input.selection.authorization,
       ...(input.imageSourceEntryIds === undefined ? {} : { imageSourceEntryIds: input.imageSourceEntryIds }),
       guidance: input.profile.guidance,
       ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
       historyEvidence: input.historyEvidence,
-      historyOmitted: input.historyOmitted,
+      historyOmitted: input.historyOmitted || input.selection.historyOmitted,
       authorizationOmitted: input.authorizationOmitted,
       calls: input.calls,
+      supplementaryEvidence: input.supplementaryEvidence,
+      supplementaryOmitted: input.supplementaryOmitted,
     });
   }
 
@@ -301,6 +310,8 @@ export function createLlmApproverNode(
     const begun = deps.context.begin({
       facts: scope.facts,
       consumer: scope.consumer,
+      budgetTokens: Math.max(1, Math.floor(scope.profile.contextWindowTokens -
+        Math.min(scope.profile.outputTokens, scope.profile.maxOutputTokens) - scope.profile.framingMarginTokens)),
       signal: scope.signal,
       ...(scope.step.deadlineAt === null ? {} : { deadline: scope.step.deadlineAt }),
     });
@@ -319,13 +330,16 @@ export function createLlmApproverNode(
 
       const timestamp = now();
       const callMaterials = scope.calls.map(call => callMaterial(call, scope.step));
-      let authorization = selection.authorization;
-      let userOmitted = false;
       const buildRequest = (
         historyEvidence: ContextSelection["evidence"],
         historyOmitted: boolean,
+        supplementaryEvidence: readonly SupplementaryEvidence[] = [],
+        supplementaryOmitted = true,
       ) => {
         const supportsImages = Array.isArray(scope.model.input) && scope.model.input.includes("image");
+        const includedUsers = new Set(historyEvidence.filter(entry => entry.source === "user")
+          .map(entry => entry.sourceEntryId));
+        const authorization = selection.authorization.filter(entry => includedUsers.has(entry.sourceEntryId));
         const images = supportsImages ? authorization.flatMap(entry => entry.images ?? []) : [];
         const imageSourceEntryIds = supportsImages
           ? authorization.flatMap(entry => (entry.images ?? []).map(() => entry.sourceEntryId)) : [];
@@ -337,29 +351,38 @@ export function createLlmApproverNode(
           projectRules: scope.projectRules,
           historyEvidence,
           historyOmitted,
-          authorizationOmitted: userOmitted,
+          authorizationOmitted: selection.authorizationOmitted,
           calls: callMaterials,
+          supplementaryEvidence,
+          supplementaryOmitted,
           imageSourceEntryIds,
         });
         const messages = messagesFor(scope.profile, material, timestamp, images);
         const budget = budgetFor(scope.profile, messages);
-        return { messages, budget };
+        return { messages, budget, historyOmitted: historyOmitted || selection.historyOmitted || selection.authorizationOmitted,
+          supplementaryCount: supplementaryEvidence.length };
       };
 
-      const selectRequest = () => {
-        const evidence = historySelectableEvidence(selection.evidence);
-        const fullRequest = buildRequest(evidence, false);
-        if (fullRequest.budget.ok) {
-          return { request: { messages: fullRequest.messages, outputTokens: fullRequest.budget.outputTokens } };
-        }
+      const finish = (selected: ContextSelection["evidence"], omitted: boolean) => {
+        if (!omitted && !selection.historyOmitted) return buildRequest(selected, false, [], false);
+        return withSupplementaryEvidence({
+          view: scope.facts.view, selected, calls: callMaterials,
+          ...(scope.facts.execution?.cwd === undefined ? {} : { cwd: scope.facts.execution.cwd }),
+        }, (reads, missing) => buildRequest(selected, omitted, reads, missing), request => request.budget.ok);
+      };
 
-        // User messages take priority over optional history. If they alone do
-        // not fit, discard the oldest ones until the required current call fits.
+      const asRoundRequest = (candidate: ReturnType<typeof buildRequest>): RoundRequest | undefined => {
+        const { budget, ...request } = candidate;
+        if (!budget.ok) return undefined;
+        return { ...request, outputTokens: budget.outputTokens, inputTokens: budget.inputTokens };
+      };
+
+      const selectRequest = (): RoundRequest | undefined => {
+        const evidence = selection.evidence;
+        const fullRequest = finish(evidence, false);
+        if (fullRequest.budget.ok) return asRoundRequest(fullRequest);
+
         const historyWasOmitted = evidence.length > 0;
-        while (authorization.length > 0 && !buildRequest([], historyWasOmitted).budget.ok) {
-          authorization = authorization.slice(1);
-          userOmitted = true;
-        }
         if (!buildRequest([], historyWasOmitted).budget.ok) return undefined;
 
         if (estimateTokens === estimateTextTokens && fullRequest.budget.reason === "context-window-exceeded") {
@@ -384,12 +407,10 @@ export function createLlmApproverNode(
               )),
               separatorQuarterTokens: estimateTextTokenQuarters(","),
               emptyPlaceholderQuarterTokens: 0,
-            });
+            }, true);
             if (packed !== undefined) {
-              const selectedRequest = buildRequest(packed.evidence, packed.omitted);
-              if (selectedRequest.budget.ok) {
-                return { request: { messages: selectedRequest.messages, outputTokens: selectedRequest.budget.outputTokens } };
-              }
+              const request = asRoundRequest(finish(packed.evidence, packed.omitted));
+              if (request !== undefined) return request;
             }
           }
         }
@@ -400,11 +421,9 @@ export function createLlmApproverNode(
           } catch {
             return false;
           }
-        });
+        }, true);
         if (exact === undefined) return undefined;
-        const selectedRequest = buildRequest(exact.evidence, exact.omitted);
-        if (!selectedRequest.budget.ok) return undefined;
-        return { request: { messages: selectedRequest.messages, outputTokens: selectedRequest.budget.outputTokens } };
+        return asRoundRequest(finish(exact.evidence, exact.omitted));
       };
       const selectedRequest = selectRequest();
 
@@ -413,7 +432,7 @@ export function createLlmApproverNode(
       return {
         selection,
         queueRelease: acquired.release,
-        request: selectedRequest.request,
+        request: selectedRequest,
       };
     } catch (error) {
       acquired.release();
@@ -471,6 +490,11 @@ export function createLlmApproverNode(
       const sendStop = stopReason(scope.signal, scope.step.deadlineAt);
       if (sendStop) throw new Error(sendStop);
 
+      event({ kind: "llm-context", nodeId: LLM_APPROVER_NODE_ID, owner: scope.facts.view.owner,
+        pendingCalls: scope.calls.length, budgetTokens: scope.profile.contextWindowTokens - round.request.outputTokens - scope.profile.framingMarginTokens,
+        inputTokens: round.request.inputTokens, contextUpdate: round.selection.update, trimmed: round.selection.trimmed,
+        historyOmitted: round.request.historyOmitted, supplementaryCount: round.request.supplementaryCount });
+
       const reply = await send(
         scope.model,
         { messages: [...round.request.messages] },
@@ -513,6 +537,10 @@ export function createLlmApproverNode(
         result,
       }, "reviewer");
       if (!preflight.ok) throw new Error(preflight.reason);
+
+      for (const item of parsed.items) event({ kind: "llm-verdict", nodeId: LLM_APPROVER_NODE_ID,
+        owner: scope.facts.view.owner, stepKey: scope.step.state.stepKey, toolCallId: item.toolCallId,
+        verdict: item.verdict, ...(item.reason === undefined ? {} : { reason: item.reason }) });
 
       acceptRoundLearning(scope, parsed.items);
 

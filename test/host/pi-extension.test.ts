@@ -37,8 +37,8 @@ import {
 import { orderPublishedNodes } from "../../src/host/step-preparation";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { BashProgramProvider } from "#approve-chain/nodes/analysis";
-import { createRuleEvaluator } from "#approve-chain/policy/rule";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { createRuleEvaluator } from "#approve-chain/services/policy/rule";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import type { AnalysisStepInput } from "../../src/host/extension-ports";
 import type {
   CaptureStepResult,
@@ -49,7 +49,7 @@ import type {
   UnitPreparation,
   Reason,
 } from "#approve-chain/contracts";
-import type { NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-chain/step/run-step-chain";
+import type { NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-chain/runtime/run-step-chain";
 import { createApprovalNodeHost } from "#approve-chain/services/node-loader/manager";
 import { ApprovalNodeLoadError } from "#approve-chain/services/node-loader/loader";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
@@ -60,8 +60,8 @@ import type {
   ReviewerSessionMemory,
   ReviewView,
   LearningFinalizeInput,
-} from "#approve-chain/context";
-import { createReviewerSessionMemory } from "#approve-chain/context/session-memory";
+} from "#approve-chain/services/context";
+import { createReviewerSessionMemory } from "#approve-chain/services/context/session-memory";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -1124,7 +1124,7 @@ describe("host publication lifecycle (§5)", () => {
 
 describe("host tool call processing (§6)", () => {
   it("applies read-only restrictions before an external node sees the remaining batch", async () => {
-    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { runStepChain } = await import("#approve-chain/runtime/run-step-chain");
     const { captureStep } = await import("#approve-chain/contracts");
     const observed: string[][] = [];
     const userNode: NodeBinding = {
@@ -1149,7 +1149,7 @@ describe("host tool call processing (§6)", () => {
   });
 
   it("lets a user node allow a call the policy left undecided", async () => {
-    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { runStepChain } = await import("#approve-chain/runtime/run-step-chain");
     const { captureStep } = await import("#approve-chain/contracts");
     const grant: NodeBinding = {
       node: createBuiltinApprovalNode("user/grant", { evaluate: (step) => ({
@@ -1164,7 +1164,7 @@ describe("host tool call processing (§6)", () => {
   });
 
   it("computes the sandbox baseline for every call in a captured batch", async () => {
-    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { runStepChain } = await import("#approve-chain/runtime/run-step-chain");
     const { captureStep } = await import("#approve-chain/contracts");
     const seen: string[] = [];
     const h = await harness({ tools: [{ name: "read" }], captureStep, runChain: runStepChain,
@@ -1586,6 +1586,23 @@ describe("host tool call processing (§6)", () => {
     }));
   });
 
+  it.each(["builtin/classifier-approver", "builtin/llm-approver"] as const)(
+    "delivers the actionable denial reason from %s to the agent", async (nodeId) => {
+      const h = await harness({ tools: [{ name: "bash" }] });
+      const call = h.toolCall("auto-denied", "bash", { command: "pwd" });
+      await waitFor(() => h.chain.calls.length === 1, "automatic review result");
+      const result = chainResult(h.chain.calls[0]!.capture, "auto-denied", "deny", 1);
+      if (!result.ok) throw new Error("expected a successful chain result");
+      const reason = { code: "AUTO_REVIEW_DENIED" as const,
+        detail: "Reason: INSPECTION_REQUIRED\n\nInspect the relevant script before trying again." };
+      h.chain.resolve({ ...result, results: result.results.map(entry => ({ ...entry, reasons: [{
+        decision: "deny" as const, review: { decision: "deny" as const, nodeId, reason },
+      }] })) });
+      expect(await call).toEqual({ block: true,
+        reason: "Auto-review denied.\nReason: INSPECTION_REQUIRED\n\nInspect the relevant script before trying again." });
+    },
+  );
+
   it.for(["rule", "review"] as const)("redacts $0 denial reasons in host audit events", async (kind) => {
     const h = await harness({ tools: [{ name: "bash" }] });
     const call = h.toolCall("call-redacted", "bash", { command: "pwd" });
@@ -1844,7 +1861,7 @@ describe("host sandbox bypass channel (§6)", () => {
   });
 
   it("shows classifier faults as the fixed approval error sentence", async () => {
-    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { runStepChain } = await import("#approve-chain/runtime/run-step-chain");
     const { captureStep } = await import("#approve-chain/contracts");
     const binding = nodeBinding("builtin/classifier-approver", "post", null);
     const faultingBinding: NodeBinding = {
@@ -2339,7 +2356,7 @@ describe("host spec-conformance fixes", () => {
   });
 
   it.each(["approve", "defer", "deny"] as const)("runs the auto reviewer before the human fallback for a Host request: %s", async verdict => {
-    const { runStepChain } = await import("#approve-chain/step/run-step-chain");
+    const { runStepChain } = await import("#approve-chain/runtime/run-step-chain");
     const { mapCallReview, captureStep } = await import("#approve-chain/contracts");
     const events: string[] = [];
     const reviewer = nodeBinding("builtin/classifier-approver", "post", null);

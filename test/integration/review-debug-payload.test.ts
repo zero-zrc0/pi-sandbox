@@ -50,7 +50,7 @@ it("records the reviewer request and response JSON in the debug log", { timeout:
     (context) => {
       const material = JSON.parse(context.messages.at(-1)?.content as string);
       return fauxAssistantMessage(JSON.stringify({
-        results: material.pendingOriginalCalls.map((call: { toolCallId: string }) => ({
+        results: material.pendingCalls.map((call: { toolCallId: string }) => ({
           toolCallId: call.toolCallId,
           verdict: "approve",
         })),
@@ -69,7 +69,7 @@ it("records the reviewer request and response JSON in the debug log", { timeout:
   expect(typeof request.time).toBe("string");
   expect(typeof request.startedAt).toBe("string");
   expect(JSON.stringify(request.request)).toContain(command);
-  expect(JSON.stringify(request.request)).toContain("current task authorizes routine low- and medium-risk actions");
+  expect(JSON.stringify(request.request)).toContain("任务相关的常规读写");
   expect(response).toMatchObject({ provider: "faux", modelId: "faux-1", stopReason: "stop" });
   expect(response.response.content).toEqual([{ type: "text", text: expect.stringContaining('"results"') }]);
   expect(response.durationMs).toBeGreaterThanOrEqual(0);

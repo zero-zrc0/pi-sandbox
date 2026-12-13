@@ -22,7 +22,7 @@ import type {
   ReviewView,
   ReviewerContextStore,
   ReviewerSessionFacts,
-} from "#approve-chain/context/types";
+} from "#approve-chain/services/context/types";
 import {
   CLASSIFIER_APPROVER_NODE_ID,
   createClassifierApproverNode,
@@ -31,10 +31,14 @@ import type { DecisionClassifierProfile } from "#approve-chain/nodes/classifier-
 import type { DecisionNodeEvent } from "#approve-chain/nodes/classifier-approver/types";
 import { LLM_APPROVER_NODE_ID, createLlmApproverNode } from "#approve-chain/nodes/llm-approver/node";
 import { parseBatchVerdicts } from "#approve-chain/nodes/llm-approver/protocol";
-import { measureRequestTokens } from "#approve-chain/context/budget";
+import { measureRequestTokens } from "#approve-chain/services/context/budget";
+import { estimateTextTokens } from "#approve-chain/services/context/budget";
+import { renderQuestion } from "@earendil-works/pi-ai/api/llama-cpp-classify";
 import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
-import type { LlmReviewerProfile } from "#approve-chain/nodes/llm-approver/types";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import finalPrompt from "../../../evaluation/jev-ab/final-zh.json";
+import { createReviewerContextStore } from "#approve-chain/services/context/store";
+import type { LlmNodeEvent, LlmReviewerProfile } from "#approve-chain/nodes/llm-approver/types";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { ToolElevationRequest } from "#approve-chain/contracts/elevation";
 
 const CALL_ID = "review-call";
@@ -77,6 +81,11 @@ function contextStore(): ReviewerContextStore {
   const selection: ContextSelection = {
     owner: OWNER,
     mode: "full",
+    update: "full",
+    estimatedTokens: 0,
+    trimmed: false,
+    historyOmitted: false,
+    authorizationOmitted: false,
     historyVersion: view.historyVersion,
     captureSeq: view.captureSeq,
     authorization: [],
@@ -87,6 +96,12 @@ function contextStore(): ReviewerContextStore {
     begin: () => ({ ok: true, selection }),
     dispose: () => undefined,
   };
+}
+
+function withAuthorization(selection: ContextSelection, authorization: ContextSelection["authorization"]): ContextSelection {
+  return { ...selection, authorization, evidence: [...selection.evidence, ...authorization.map(entry => ({
+    id: `auth:${entry.sourceEntryId}`, source: "user" as const, sourceEntryId: entry.sourceEntryId, text: entry.text,
+  }))] };
 }
 
 interface PendingStepOptions {
@@ -250,7 +265,7 @@ function nodeHost() {
   return { log: () => undefined };
 }
 
-function llmReply(results: readonly { toolCallId: string; verdict: string }[]): AssistantMessage {
+function llmReply(results: readonly { toolCallId: string; verdict: string; reason?: string }[]): AssistantMessage {
   return {
     role: "assistant",
     content: [{ type: "text", text: JSON.stringify({ results }) }],
@@ -275,7 +290,10 @@ function classifierReply(choice: "approve" | "deny" | "defer", confidence = 1): 
     api: classifier.api,
     provider: classifier.provider,
     model: classifier.id,
-    answers: { verdict: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } },
+    answers: {
+      v_c0: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } },
+      r_c0: { type: "choice", choice: choice === "deny" ? "unauthorized" : "none", confidence: 1, probabilities: {} },
+    },
     stopReason: "stop",
     timestamp: 1,
   };
@@ -350,6 +368,176 @@ describe("classifier reviewer failures", () => {
 });
 
 describe("model reviewer nodes at call granularity", () => {
+  it("records LLM context usage and preserves its specific denial reason", async () => {
+    const events: LlmNodeEvent[] = [];
+    const node = createLlmApproverNode({ context: contextStore(), resolveSession: () => facts,
+      resolveProfile: () => llmProfile, resolveModel: () => llmModel, verifyFacts: () => true,
+      complete: async () => llmReply([{ toolCallId: CALL_ID, verdict: "deny", reason: "The target was not authorized." }]),
+      onEvent: event => events.push(event) });
+    try {
+      const result = await node.evaluate(pendingStep(LLM_APPROVER), nodeHost());
+      expect(result.reviews).toMatchObject([{ decision: "deny", reason: {
+        code: "AUTO_REVIEW_DENIED", detail: "The target was not authorized.",
+      } }]);
+      expect(events).toContainEqual(expect.objectContaining({ kind: "llm-context", pendingCalls: 1,
+        contextUpdate: "full", trimmed: false, inputTokens: expect.any(Number) }));
+      expect(events).toContainEqual(expect.objectContaining({ kind: "llm-verdict", verdict: "deny",
+        reason: "The target was not authorized." }));
+    } finally { node.dispose(); }
+  });
+
+  it("uses the separately versioned final Chinese rubric", () => {
+    expect(REVIEW_PROMPT).toBe(finalPrompt.rubric);
+    expect(REVIEW_PROMPT).not.toContain("助手自选脚本若有对应的成功完整读取且内容是常规本地操作，无需用户再点名。");
+  });
+
+  it.each([
+    { answers: { verdict: { type: "choice", choice: "approve", confidence: 1, probabilities: {} } }, error: "invalid-classifier-answer-ids" },
+    { answers: { v_c0: { type: "choice", choice: "approve", confidence: 1, probabilities: {} },
+      r_wrong: { type: "choice", choice: "none", confidence: 1, probabilities: {} } }, error: "invalid-classifier-answer-ids" },
+    { answers: { v_c0: { type: "choice", choice: "deny", confidence: 1, probabilities: {} },
+      r_c0: { type: "choice", choice: "scope", confidence: 1, probabilities: {} } }, error: "unrecognized-reason" },
+  ])("rejects an old, incomplete or invalid classifier answer", async ({ answers, error }) => {
+    const node = createClassifierApproverNode({ context: contextStore(), resolveSession: () => facts,
+      resolveProfile: () => decisionProfile, verifyFacts: () => true,
+      classify: async () => ({ ...classifierReply("approve"), answers: answers as unknown as ClassifierResult["answers"] }) });
+    try { await expect(node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost())).rejects.toThrow(error); }
+    finally { node.dispose(); }
+  });
+
+  it("keeps a deny verdict when the reason says none and records the conflict", async () => {
+    const events: DecisionNodeEvent[] = [];
+    const node = createClassifierApproverNode({ context: contextStore(), resolveSession: () => facts,
+      resolveProfile: () => decisionProfile, verifyFacts: () => true, onEvent: event => events.push(event),
+      classify: async () => ({ ...classifierReply("deny"), answers: {
+        v_c0: { type: "choice", choice: "deny", confidence: 1, probabilities: {} },
+        r_c0: { type: "choice", choice: "none", confidence: 0.8, probabilities: {} },
+      } }) });
+    try {
+      const result = await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
+      expect(result.reviews).toMatchObject([{ decision: "deny", reason: { code: "AUTO_REVIEW_DENIED",
+        detail: expect.stringContaining("Reason: OTHER") } }]);
+      expect(events).toContainEqual(expect.objectContaining({ kind: "decision-verdict", reason: "none",
+        reasonConfidence: 0.8, reasonConflict: true, verdict: "deny" }));
+    } finally { node.dispose(); }
+  });
+
+  it("sends one classifier request with two questions for each pending call", async () => {
+    const { step, callIds } = bulkPendingStep(CLASSIFIER_APPROVER, 3);
+    let requests = 0;
+    let sent: ClassifierContext | undefined;
+    const node = createClassifierApproverNode({ context: contextStore(), resolveSession: () => facts,
+      resolveProfile: () => decisionProfile, verifyFacts: () => true,
+      classify: async (_model, request) => {
+        requests += 1;
+        sent = request;
+        return { ...classifierReply("approve"), answers: {
+          v_c0: { type: "choice", choice: "approve", confidence: 0.99, probabilities: {} },
+          r_c0: { type: "choice", choice: "none", confidence: 1, probabilities: {} },
+          v_c1: { type: "choice", choice: "deny", confidence: 0.95, probabilities: {} },
+          r_c1: { type: "choice", choice: "inspection", confidence: 0.92, probabilities: {} },
+          v_c2: { type: "choice", choice: "defer", confidence: 0.9, probabilities: {} },
+          r_c2: { type: "choice", choice: "none", confidence: 1, probabilities: {} },
+        } };
+      } });
+    try {
+      const result = await node.evaluate(step, nodeHost());
+      expect(requests).toBe(1);
+      expect(Object.keys(sent!.questions)).toEqual(["v_c0", "r_c0", "v_c1", "r_c1", "v_c2", "r_c2"]);
+      expect((sent!.state.pendingCalls as unknown as { id: string; toolCallId: string }[])
+        .map(item => [item.id, item.toolCallId])).toEqual(callIds.map((id, index) => [`c${index}`, id]));
+      expect(result.reviews).toMatchObject([
+        { toolCallId: callIds[0], decision: "approve" },
+        { toolCallId: callIds[1], decision: "deny", reason: { detail: expect.stringContaining("INSPECTION_REQUIRED") } },
+      ]);
+    } finally { node.dispose(); }
+  });
+
+  it("accounts for System One shared state separately from the whole multi-question request", async () => {
+    const { step } = bulkPendingStep(CLASSIFIER_APPROVER, 80);
+    const events: DecisionNodeEvent[] = [];
+    let sent: ClassifierContext | undefined;
+    const node = createClassifierApproverNode({ context: contextStore(), resolveSession: () => facts,
+      resolveProfile: () => ({ ...decisionProfile, contextBudgetTokens: 20_000 }), verifyFacts: () => true,
+      onEvent: event => events.push(event), classify: async (_model, request) => {
+        sent = request;
+        return { ...classifierReply("approve"), answers: Object.fromEntries(Object.keys(request.questions).map(id => [id, {
+          type: "choice" as const, choice: id.startsWith("v_") ? "approve" : "none", confidence: 1, probabilities: {},
+        }])) };
+      } });
+    try {
+      const result = await node.evaluate(step, nodeHost());
+      expect(result.reviews).toHaveLength(80);
+      const metrics = events.find(event => event.kind === "decision" && event.outcome === "sent");
+      expect(metrics).toMatchObject({ pendingCalls: 80, requests: 1 });
+      if (metrics?.kind !== "decision") throw new Error("missing request metrics");
+      expect(metrics.windowTokens).toBeLessThanOrEqual(20_000);
+      expect(measureRequestTokens(sent)).toBeGreaterThan(20_000);
+    } finally { node.dispose(); }
+  });
+
+  it("budgets the repeated state and all questions used by the llama.cpp provider", async () => {
+    const { step } = bulkPendingStep(CLASSIFIER_APPROVER, 3);
+    const events: DecisionNodeEvent[] = [];
+    let sent: ClassifierContext | undefined;
+    const node = createClassifierApproverNode({ context: contextStore(), resolveSession: () => facts,
+      resolveProfile: () => ({ ...decisionProfile, model: { ...classifier, api: "llama-cpp-classify" } }),
+      rubric: "规则".repeat(100), verifyFacts: () => true, onEvent: event => events.push(event),
+      classify: async (_model, request) => {
+        sent = request;
+        return { ...classifierReply("approve"), answers: Object.fromEntries(Object.keys(request.questions).map(id => [id, {
+          type: "choice" as const, choice: id.startsWith("v_") ? "approve" : "none", confidence: 1, probabilities: {},
+        }])) };
+      } });
+    try {
+      await node.evaluate(step, nodeHost());
+      const metrics = events.find(event => event.kind === "decision" && event.outcome === "sent");
+      if (metrics?.kind !== "decision" || sent === undefined || metrics.windowTokens === undefined) throw new Error("missing request");
+      for (const id of Object.keys(sent.questions)) {
+        expect(metrics.windowTokens).toBeGreaterThanOrEqual(estimateTextTokens(renderQuestion(sent, id).content));
+      }
+    } finally { node.dispose(); }
+  });
+
+  it("gives both model nodes the same chronological facts and execution context", async () => {
+    const sameFacts: ReviewerSessionFacts = { ...facts, execution: { cwd: process.cwd(), workspace: process.cwd() },
+      view: { ...view, authorization: [{ id: "auth:u1", sourceEntryId: "u1", text: "read the file" }], transcript: [
+        { entryKey: "u1:user:0", sourceEntryId: "u1", kind: "user", content: "read the file", edited: false },
+        { entryKey: "a1:assistant:0", sourceEntryId: "a1", kind: "assistant", content: "checking", edited: false },
+        { entryKey: "result:old", sourceEntryId: "r1", kind: "tool_result", content: "failed",
+          tool: { name: "read", callId: "old", part: "result", isError: true }, edited: false },
+      ] } };
+    const context = createReviewerContextStore();
+    const guidance = [{ path: "AGENTS.md", content: "project rule", trusted: true }];
+    let llmMaterial: Record<string, unknown> | undefined;
+    let classifierMaterial: Record<string, unknown> | undefined;
+    const llm = createLlmApproverNode({ context, resolveSession: () => sameFacts,
+      resolveProfile: () => ({ ...llmProfile, guidance }), resolveModel: () => llmModel,
+      complete: async (_model, request) => {
+        llmMaterial = JSON.parse(String(request.messages[1]!.content));
+        return llmReply([{ toolCallId: CALL_ID, verdict: "approve" }]);
+      }, verifyFacts: () => true });
+    const classifierNode = createClassifierApproverNode({ context, resolveSession: () => sameFacts,
+      resolveProfile: () => decisionProfile,
+      resolveGuidance: () => ({ included: guidance.map(item => ({ ...item, isGlobal: false })) }),
+      classify: async (_model, request) => {
+        classifierMaterial = request.state;
+        return classifierReply("approve");
+      }, verifyFacts: () => true });
+    try {
+      await llm.evaluate(pendingStep(LLM_APPROVER), nodeHost());
+      await classifierNode.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
+      for (const key of ["guidance", "messages", "execution", "pendingCalls", "supplementaryEvidence"]) {
+        expect(classifierMaterial?.[key]).toEqual(llmMaterial?.[key]);
+      }
+      expect(llmMaterial?.messages).toMatchObject([
+        { source: "user", text: "read the file" },
+        { source: "assistant", text: "checking" },
+        { source: "tool", isError: true },
+      ]);
+    } finally { llm.dispose(); classifierNode.dispose(); context.dispose(); }
+  });
+
   it("matches replies by call ID and rejects missing, duplicate and unknown calls", () => {
     const expected = [{ toolCallId: "first" }, { toolCallId: "second" }];
     const first = { toolCallId: "first", verdict: "approve" };
@@ -371,7 +559,7 @@ describe("model reviewer nodes at call granularity", () => {
       starts.push(input.consumer);
       const result = base.begin(input);
       if (!result.ok) return result;
-      return { ok: true, selection: { ...result.selection, authorization: [{ sourceEntryId: "u1", text: "look\n【image】", images: [image] }] } };
+      return { ok: true, selection: withAuthorization(result.selection, [{ sourceEntryId: "u1", text: "look\n【image】", images: [image] }]) };
     } };
     const step = pendingStep(LLM_APPROVER);
     const requests: Context[] = [];
@@ -407,7 +595,7 @@ describe("model reviewer nodes at call granularity", () => {
       starts.push(input.consumer);
       const result = base.begin(input);
       if (!result.ok) return result;
-      return { ok: true, selection: { ...result.selection, authorization: [{ sourceEntryId: "u1", text: "look\n【image】", images: [image] }] } };
+      return { ok: true, selection: withAuthorization(result.selection, [{ sourceEntryId: "u1", text: "look\n【image】", images: [image] }]) };
     } };
     let supportsImage = true;
     const requests: ClassifierContext[] = [];
@@ -425,7 +613,7 @@ describe("model reviewer nodes at call granularity", () => {
     expect(starts[0]).toBe(starts[1]);
     expect(requests[0]!.images).toEqual([image]);
     expect(requests[1]!.images).toBeUndefined();
-    expect(requests[1]!.state.permissionReview).toContain("【image】");
+    expect(JSON.stringify(requests[1]!.state.messages)).toContain("【image】");
     expect(JSON.stringify(requests[0])).not.toContain("actionDigest");
     expect(JSON.stringify(requests[0])).not.toContain("argumentsDigest");
     expect(JSON.stringify(requests[0])).not.toContain('"digest"');
@@ -442,7 +630,7 @@ describe("model reviewer nodes at call granularity", () => {
     const base = contextStore();
     const context: ReviewerContextStore = { ...base, begin: input => {
       const result = base.begin(input);
-      return result.ok ? { ok: true, selection: { ...result.selection, authorization } } : result;
+      return result.ok ? { ok: true, selection: withAuthorization(result.selection, authorization) } : result;
     } };
     let llmRequest: Context | undefined;
     const llm = createLlmApproverNode({ context, resolveSession: () => facts,
@@ -462,13 +650,13 @@ describe("model reviewer nodes at call granularity", () => {
       expect(Array.isArray(content)).toBe(true);
       if (!Array.isArray(content) || content[0]?.type !== "text") throw new Error("missing image request");
       const material = JSON.parse(content[0].text);
-      expect(material.authorization.map((entry: { sourceEntryId: string }) => entry.sourceEntryId)).toEqual(["u1", "u2"]);
-      expect(material.imageAttachments.sourceEntryIds).toEqual(["u1", "u2"]);
+      expect(material.messages.map((entry: { sourceEntryId: string }) => entry.sourceEntryId)).toEqual(["u1", "u2"]);
+      expect(material.imageSourceEntryIds).toEqual(["u1", "u2"]);
       expect(content.slice(1)).toEqual([firstImage, secondImage]);
       expect(classifierRequest!.images).toEqual([firstImage, secondImage]);
-      expect(classifierRequest!.state.permissionReview).toContain('["u1","u2"]');
-      expect(classifierRequest!.state.permissionReview).toContain("first after");
-      expect(classifierRequest!.state.permissionReview).toContain("second after");
+      expect(classifierRequest!.state.imageSourceEntryIds).toEqual(["u1", "u2"]);
+      expect(JSON.stringify(classifierRequest!.state.messages)).toContain("first after");
+      expect(JSON.stringify(classifierRequest!.state.messages)).toContain("second after");
     } finally { llm.dispose(); decision.dispose(); }
   });
 
@@ -480,7 +668,7 @@ describe("model reviewer nodes at call granularity", () => {
     ];
     const context: ReviewerContextStore = { ...base, begin: input => {
       const result = base.begin(input);
-      return result.ok ? { ok: true, selection: { ...result.selection, authorization } } : result;
+      return result.ok ? { ok: true, selection: withAuthorization(result.selection, authorization) } : result;
     } };
     const step = pendingStep(LLM_APPROVER);
     let text = "";
@@ -495,9 +683,9 @@ describe("model reviewer nodes at call granularity", () => {
     });
     await node.evaluate(step, nodeHost());
     const material = JSON.parse(text);
-    expect(material.authorization.map((entry: { sourceEntryId: string }) => entry.sourceEntryId)).toEqual(["new"]);
-    expect(material.authorizationOmissionNotice).toContain("earlier user messages were omitted");
-    expect(material.pendingOriginalCalls[0].toolCallId).toBe(CALL_ID);
+    expect(material.messages.map((entry: { sourceEntryId: string }) => entry.sourceEntryId)).toEqual(["new"]);
+    expect(material.messagesOmitted).toBe(true);
+    expect(material.pendingCalls[0].toolCallId).toBe(CALL_ID);
     node.dispose();
   });
 
@@ -509,18 +697,18 @@ describe("model reviewer nodes at call granularity", () => {
     ];
     const context: ReviewerContextStore = { ...base, begin: input => {
       const result = base.begin(input);
-      return result.ok ? { ok: true, selection: { ...result.selection, authorization } } : result;
+      return result.ok ? { ok: true, selection: withAuthorization(result.selection, authorization) } : result;
     } };
     let material = "";
     const node = createClassifierApproverNode({ context, resolveSession: () => facts,
       resolveProfile: () => decisionProfile,
-      classify: async (_model, request) => { material = String(request.state.permissionReview); return classifierReply("approve"); },
+      classify: async (_model, request) => { material = JSON.stringify(request.state); return classifierReply("approve"); },
       verifyFacts: () => true });
     try {
       await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
       expect(material).not.toContain("OLD ");
       expect(material).toContain("NEW important request");
-      expect(material).toContain("earlier user messages were omitted");
+      expect(JSON.parse(material).messagesOmitted).toBe(true);
     } finally { node.dispose(); }
   });
 
@@ -529,15 +717,15 @@ describe("model reviewer nodes at call granularity", () => {
     const authorization = [{ sourceEntryId: "user", text: "KEEP " + "古".repeat(6_300) }];
     const context: ReviewerContextStore = { ...base, begin: input => {
       const result = base.begin(input);
-      return result.ok ? { ok: true, selection: { ...result.selection, authorization } } : result;
+      return result.ok ? { ok: true, selection: withAuthorization(result.selection, authorization) } : result;
     } };
     let request: ClassifierContext | undefined;
     const node = createClassifierApproverNode({ context, resolveSession: () => facts, resolveProfile: () => decisionProfile,
       classify: async (_model, value) => { request = value; return classifierReply("approve"); }, verifyFacts: () => true });
     try {
       await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
-      expect(String(request!.state.permissionReview)).toContain("KEEP ");
-      expect(String(request!.state.permissionReview)).not.toContain("earlier user messages were omitted");
+      expect(JSON.stringify(request!.state.messages)).toContain("KEEP ");
+      expect(request!.state.messagesOmitted).toBeUndefined();
       expect(measureRequestTokens(request)).toBeGreaterThan(Math.floor(decisionProfile.contextBudgetTokens * 0.8));
       expect(measureRequestTokens(request)).toBeLessThanOrEqual(decisionProfile.contextBudgetTokens);
     } finally { node.dispose(); }
@@ -549,7 +737,7 @@ describe("model reviewer nodes at call granularity", () => {
       { sourceEntryId: "new", text: "NEW request" }];
     const context: ReviewerContextStore = { ...base, begin: input => {
       const result = base.begin(input);
-      return result.ok ? { ok: true, selection: { ...result.selection, authorization } } : result;
+      return result.ok ? { ok: true, selection: withAuthorization(result.selection, authorization) } : result;
     } };
     let request: ClassifierContext | undefined;
     const node = createClassifierApproverNode({ context, resolveSession: () => facts,
@@ -557,9 +745,9 @@ describe("model reviewer nodes at call granularity", () => {
       classify: async (_model, value) => { request = value; return classifierReply("approve"); }, verifyFacts: () => true });
     try {
       await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
-      expect(String(request!.state.permissionReview)).not.toContain("OLD ");
-      expect(String(request!.state.permissionReview)).toContain("NEW request");
-      expect(String(request!.state.permissionReview)).toContain("earlier user messages were omitted");
+      expect(JSON.stringify(request!.state.messages)).not.toContain("OLD ");
+      expect(JSON.stringify(request!.state.messages)).toContain("NEW request");
+      expect(request!.state.messagesOmitted).toBe(true);
       expect(measureRequestTokens(request)).toBeLessThanOrEqual(4_096);
     } finally { node.dispose(); }
   });
@@ -582,7 +770,7 @@ describe("model reviewer nodes at call granularity", () => {
     expect(events.filter(event => event.kind === "decision-verdict")).toEqual([{
       kind: "decision-verdict", nodeId: CLASSIFIER_APPROVER, owner: OWNER,
       stepKey: "review-step", toolCallId: CALL_ID, modelVerdict: choice, confidence,
-      verdict: "defer", deferReason: reason,
+      verdict: "defer", deferReason: reason, reason: "none", reasonConfidence: 1, reasonConflict: false,
     }]);
     node.dispose();
   });
@@ -590,6 +778,7 @@ describe("model reviewer nodes at call granularity", () => {
   it("hands the shared review prompt to the classifier as its rubric", async () => {
     let state: unknown;
     let question: ClassifierContext["questions"][string] | undefined;
+    let questions: ClassifierContext["questions"] | undefined;
     const node = createClassifierApproverNode({
       context: contextStore(),
       contextAcquisition: "decision",
@@ -598,20 +787,22 @@ describe("model reviewer nodes at call granularity", () => {
       rubric: REVIEW_PROMPT,
       classify: async (_model, context) => {
         state = context.state;
-        question = context.questions.verdict;
+        question = context.questions.v_c0;
+        questions = context.questions;
         return classifierReply("approve");
       },
       verifyFacts: () => true,
     });
     const result: NodeResult = await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
-    expect(state).toEqual({ rubric: REVIEW_PROMPT, permissionReview: expect.any(String) });
+    expect(state).toMatchObject({ rubric: REVIEW_PROMPT, messages: [], pendingCalls: [expect.any(Object)] });
+    expect(questions).toEqual(finalPrompt.questions);
     expect(question).toMatchObject({
       type: "choice",
-      instructions: expect.stringContaining("Do not defer only because"),
+      instructions: "按规则判断 c0。",
       criteria: {
-        approve: expect.stringContaining("named non-sensitive file"),
-        deny: expect.stringContaining("never-allow"),
-        defer: expect.stringContaining("authorization"),
+        approve: "任务内普通操作或已获明确许可的非灾难性操作。",
+        deny: "禁止、缺授权、超范围、缺必要检查、违规或无关。",
+        defer: "用户明确同意且后果达到灾难级，必须同时满足。",
       },
     });
     expect(result.reviews).toMatchObject([{ toolCallId: CALL_ID, decision: "approve" }]);
@@ -641,13 +832,12 @@ describe("model reviewer nodes at call granularity", () => {
 
     expect(system).toEqual({ role: "system", content: REVIEW_PROMPT, timestamp: expect.any(Number) });
     const request = JSON.parse(material ?? "");
-    expect(request.pendingOriginalCalls).toHaveLength(1);
-    const [reviewCall] = request.pendingOriginalCalls;
+    expect(request.pendingCalls).toHaveLength(1);
+    const [reviewCall] = request.pendingCalls;
     expect(reviewCall).toMatchObject({
       toolCallId: CALL_ID,
       decision: "ask",
       source: POLICY,
-      reviewTarget: "ALLOW",
     });
     // A call is reviewed as a whole: no per-unit verdict and no pending-unit list.
     expect(reviewCall).not.toHaveProperty("askFor");
@@ -860,10 +1050,9 @@ describe("model reviewer nodes at call granularity", () => {
     });
     await node.evaluate(step, nodeHost());
     const request = JSON.parse(material ?? "");
-    expect(request.pendingOriginalCalls[0]).toMatchObject({
+    expect(request.pendingCalls[0]).toMatchObject({
       toolCallId: CALL_ID,
       decision: "escalate",
-      reviewTarget: "WARNING: ELEVATION host",
       hostExecutionRequest: HOST_ELEVATION,
     });
     node.dispose();

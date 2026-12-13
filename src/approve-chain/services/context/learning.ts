@@ -13,8 +13,8 @@
  * neither a throwing observer nor a throwing commit port may change the state
  * machine or the result.
  */
-import type { LearningCandidateCollector } from "#approve-chain/policy/project-rules/candidates";
-import type { LearningCommitResult } from "#approve-chain/policy/project-rules/learning";
+import type { LearningCandidateCollector } from "#approve-chain/services/policy/project-rules/candidates";
+import type { LearningCommitResult } from "#approve-chain/services/policy/project-rules/learning";
 import {
   REVIEW_LEARNING_LIMITS,
   type ChainCallUnit,
@@ -28,7 +28,7 @@ import {
   type ReviewerLearningLifecycle,
   type ReviewerMode,
   type ReviewView,
-} from "#approve-chain/context/types";
+} from "#approve-chain/services/context/types";
 
 // ---------------------------------------------------------------------------
 // Injected ports and public vocabulary

@@ -4,11 +4,11 @@ import { deriveAccessFacts } from "#approve-chain/nodes/policy/facts/access";
 import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
 import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
 import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
-import { SessionRuleStore } from "#approve-chain/policy/session-rules";
+import { SessionRuleStore } from "#approve-chain/services/policy/session-rules";
 import { checkBashCommand } from "#approve-chain/services/tool-analysis/bash-command-check";
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
-import { POSIX_PATH_FLAVOR } from "#approve-chain/path/path-flavor";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
+import { POSIX_PATH_FLAVOR } from "#approve-chain/services/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 
 function policy(permission: unknown) {
   const normalizer = new PathNormalizer(POSIX_PATH_FLAVOR, "/review/project", {

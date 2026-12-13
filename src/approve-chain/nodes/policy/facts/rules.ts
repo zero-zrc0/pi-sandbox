@@ -1,5 +1,5 @@
 import { MAX_REASON_LENGTH, type CallState } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/step/run-step-chain";
+import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import {
   decideRuleFact,
   defaultFacts,
@@ -15,8 +15,8 @@ import {
   type Rule,
   type RuleEvaluator,
   type RuleOrigin,
-} from "#approve-chain/policy/rule";
-import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/path/path-flavor";
+} from "#approve-chain/services/policy/rule";
+import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/services/path/path-flavor";
 import type { UnitAccessFact, UnitRuleFact } from "../evaluation/facts";
 
 /**

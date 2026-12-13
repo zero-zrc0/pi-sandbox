@@ -22,9 +22,9 @@
  * step only changes the evaluator of the following steps.
  */
 import type { StepCapture } from "#approve-chain/contracts";
-import type { PathFlavor } from "#approve-chain/path/path-flavor";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { createRuleEvaluator, type Rule, type RuleEvaluator } from "#approve-chain/policy/rule";
+import type { PathFlavor } from "#approve-chain/services/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { createRuleEvaluator, type Rule, type RuleEvaluator } from "#approve-chain/services/policy/rule";
 import {
   PowerShellParser,
   type PowerShellParserLimits,

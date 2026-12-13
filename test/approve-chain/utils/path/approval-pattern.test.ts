@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { sessionApprovalPatterns } from "#approve-chain/path/approval-pattern";
-import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/path/path-flavor";
+import { sessionApprovalPatterns } from "#approve-chain/services/path/approval-pattern";
+import { POSIX_PATH_FLAVOR as POSIX, WIN32_PATH_FLAVOR as WIN32 } from "#approve-chain/services/path/path-flavor";
 
 function patterns(value: string, dirs: readonly string[], flavor: typeof POSIX = POSIX) {
   const dirSet = new Set(dirs);

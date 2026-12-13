@@ -1,8 +1,8 @@
 import { domainToASCII } from "node:url";
-import type { PermissionMode } from "../../../contracts";
+import type { PermissionMode } from "../../../../contracts";
 import type { ShellCondition, ShellPolicy, ShellPolicyRule } from "#config/shell-policy-schema";
-import { PathNormalizer } from "#approve-chain/path/path-normalizer";
-import { pathFlavorForPlatform } from "#approve-chain/path/path-flavor";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
+import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import type {
   FileTargetFact,
   Knowledge,

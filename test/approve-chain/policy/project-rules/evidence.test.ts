@@ -18,7 +18,7 @@ import {
   type RevokeEvidenceRequest,
   type RevokeEvidenceResult,
   type StatementClassification,
-} from "#approve-chain/policy/project-rules/evidence";
+} from "#approve-chain/services/policy/project-rules/evidence";
 import {
   EXACT_ACTION_CONTRACT_VERSION,
   type ActionScope,
@@ -31,7 +31,7 @@ import {
   type RuleStatus,
   type ScopeAccess,
   type StoredProjectRule,
-} from "#approve-chain/policy/project-rules/types";
+} from "#approve-chain/services/policy/project-rules/types";
 
 type FailureReason = EvidenceFailure["reason"];
 type CreateOk = Extract<CreateEvidenceResult, { ok: true }>;
