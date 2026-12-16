@@ -7,14 +7,92 @@
  * reviewer transcripts or credentials. Events are bounded in memory; an
  * optional sink receives the same sanitized event objects.
  */
-import type { ChainAuditEntry } from "#approve-chain/runtime/run-step-chain";
-import type { CallDecisionState, FinalCallResult } from "#approve-chain/contracts";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { ChainAuditEntry, ChainCallChange, ChainReviewChange } from "#approve-chain/runtime/run-step-chain";
+import type { CallDecisionState, FinalCallResult, Reason } from "#approve-chain/contracts";
+
+export type StepAuditEntry =
+  | { readonly kind: "node"; readonly entry: ChainAuditEntry }
+  | { readonly kind: "call-change"; readonly changes: readonly ChainCallChange[] }
+  | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] };
+
+type StepAuditIdentity = {
+  readonly sessionId: string;
+  readonly stepKey: string;
+};
+
+type StepAuditEvent = StepAuditIdentity & StepAuditEntry;
+
+export type ApprovalChainAuditEvent = Extract<StepAuditEvent, { kind: "call-change" | "review-change" }>
+  | (StepAuditIdentity & {
+      readonly kind: "chain-node";
+      readonly nodeId: string;
+      readonly outcome: ChainAuditEntry["outcome"];
+      readonly reason?: Reason;
+    });
+
+type AuditWriter = (event: ApprovalChainAuditEvent) => void;
+const writers = new AsyncLocalStorage<AuditWriter | undefined>();
+
+export function withStepAudit<T>(writer: AuditWriter | undefined, work: () => T): T {
+  return writers.run(writer, work);
+}
+
+const AUDIT_OMISSION = "…";
+
+function sanitizeAuditText(reason: string): string {
+  return reason
+    .replace(/`[^`\n]*`/g, AUDIT_OMISSION)
+    .replace(/(command\s*:)[^\n]*/gi, `$1 ${AUDIT_OMISSION}`)
+    .replace(/^(structure:bash:\d+):[\s\S]*$/, `$1:${AUDIT_OMISSION}`);
+}
+
+export function sanitizeAuditReason(reason: Reason): Reason;
+export function sanitizeAuditReason(reason: string | Reason): string | Reason;
+export function sanitizeAuditReason(reason: string | Reason): string | Reason {
+  if (typeof reason === "string") return sanitizeAuditText(reason);
+  if (reason.detail === undefined) return reason;
+  return Object.freeze({ ...reason, detail: sanitizeAuditText(reason.detail) });
+}
+
+function sanitizeChanges<Event extends Extract<StepAuditEvent, { kind: "call-change" | "review-change" }>>(
+  event: Event,
+): Event {
+  return {
+    ...event,
+    changes: Object.freeze(event.changes.map((change) => Object.freeze({
+      ...change,
+      ...(change.reason === undefined ? {} : { reason: sanitizeAuditReason(change.reason) }),
+    }))),
+  };
+}
+
+export function recordStepAudit(event: StepAuditEvent): void {
+  const sink = writers.getStore();
+  if (sink === undefined) return;
+  try {
+    if (event.kind === "node") {
+      const { nodeId, outcome, reason } = event.entry;
+      sink({
+        kind: "chain-node",
+        sessionId: event.sessionId,
+        stepKey: event.stepKey,
+        nodeId,
+        outcome,
+        ...(reason === undefined ? {} : { reason: sanitizeAuditReason(reason) }),
+      });
+    } else {
+      sink(sanitizeChanges(event));
+    }
+  } catch {
+    // Audit failures never change an approval decision.
+  }
+}
 
 export type ApprovalAuditEvent =
   | {
       readonly kind: "node-start";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly nodeId: string;
       readonly position: ChainAuditEntry["position"];
@@ -24,7 +102,6 @@ export type ApprovalAuditEvent =
   | {
       readonly kind: "node";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly nodeId: string;
       readonly position: ChainAuditEntry["position"];
@@ -39,7 +116,6 @@ export type ApprovalAuditEvent =
       /** One accepted call decision, from the revision it produced. */
       readonly kind: "call-change";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly toolCallId: string;
       readonly nodeId: string;
@@ -51,7 +127,6 @@ export type ApprovalAuditEvent =
       /** One accepted call review, from the revision it produced. */
       readonly kind: "review-change";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly toolCallId: string;
       readonly nodeId: string;
@@ -62,7 +137,6 @@ export type ApprovalAuditEvent =
   | {
       readonly kind: "call";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly toolCallId: string;
       readonly decision: FinalCallResult["decision"];
@@ -72,7 +146,6 @@ export type ApprovalAuditEvent =
   | {
       readonly kind: "human";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly toolCallId: string;
       readonly phase: "prompt" | "response" | "unavailable";
@@ -84,7 +157,6 @@ export type ApprovalAuditEvent =
   | {
       readonly kind: "model";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly nodeId: string;
       readonly owner: string;
@@ -94,7 +166,6 @@ export type ApprovalAuditEvent =
   | {
       readonly kind: "execution";
       readonly at: number;
-      readonly generation: number;
       readonly stepKey: string;
       readonly toolCallId: string;
       readonly toolName: string;
@@ -104,7 +175,6 @@ export type ApprovalAuditEvent =
   | {
       readonly kind: "lifecycle";
       readonly at: number;
-      readonly generation: number;
       readonly action: "publish" | "reload" | "invalidate" | "dispose";
       readonly detail?: string;
     };

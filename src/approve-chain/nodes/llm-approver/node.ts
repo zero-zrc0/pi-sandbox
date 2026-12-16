@@ -1,3 +1,4 @@
+import type { BuiltinApprovalNode } from "../approval-node";
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import {
   mapCallReview,
@@ -7,7 +8,7 @@ import {
   type Reason,
 } from "#approve-chain/contracts";
 import { applyNodeResult } from "#approve-chain/contracts/apply";
-import type { ChainNode, NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
+import type { NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { pendingCalls } from "#approve-chain/nodes/pending-calls";
 import {
@@ -52,7 +53,6 @@ import type {
   LlmProjectRulesSnapshot,
   LlmReviewerProfile,
 } from "#approve-chain/nodes/llm-approver/types";
-import { shellTargetReview } from "#approve-chain/services/tool-analysis/shell-target-review";
 
 export const LLM_APPROVER_NODE_ID = "builtin/llm-approver";
 
@@ -60,7 +60,7 @@ const DEFAULT_MAX_QUEUE_LENGTH = 8;
 const DEFAULT_QUEUE_WAIT_MS = 30_000;
 const DEFAULT_MAX_UNSETTLED_COMPLETIONS = 8;
 
-export interface LlmApproverNode extends ChainNode {
+export interface LlmApproverNode extends BuiltinApprovalNode {
   dispose(): void;
 }
 
@@ -69,13 +69,8 @@ export interface LlmApproverNode extends ChainNode {
  * copies the call-level state and the analysis units as facts; it never derives
  * a per-unit decision or a pending-unit list.
  */
-function callMaterial(call: CallState, step: StepContext): ChainCallMaterial {
-  const targetReview = shellTargetReview({
-    call,
-    ...(step.bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: step.bashPrograms[call.toolCallId] }),
-    ...(step.powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: step.powershellPrograms[call.toolCallId] }),
-  });
-  return projectCallMaterial(call, targetReview);
+function callMaterial(call: CallState): ChainCallMaterial {
+  return projectCallMaterial(call, call.shellAnalysis?.targets);
 }
 
 function reasonFor(item: LlmVerdictItem): Reason | undefined {
@@ -164,12 +159,9 @@ export function createLlmApproverNode(
     }
   }
 
-  function stopReason(signal: AbortSignal, deadline: number | null): string | undefined {
+  function stopReason(signal: AbortSignal): string | undefined {
     if (disposed) return "disposed";
     if (signal.aborted) return "cancelled";
-    if (deadline !== null && (!Number.isFinite(deadline) || now() >= deadline)) {
-      return "deadline-exceeded";
-    }
     return undefined;
   }
 
@@ -313,23 +305,22 @@ export function createLlmApproverNode(
       budgetTokens: Math.max(1, Math.floor(scope.profile.contextWindowTokens -
         Math.min(scope.profile.outputTokens, scope.profile.maxOutputTokens) - scope.profile.framingMarginTokens)),
       signal: scope.signal,
-      ...(scope.step.deadlineAt === null ? {} : { deadline: scope.step.deadlineAt }),
     });
     if (!begun.ok) throw new Error(`context-${begun.reason}`);
     const selection = begun.selection;
 
-    const queueDeadline = scope.step.deadlineAt ?? (now() + queueWaitMs);
+    const queueDeadline = now() + queueWaitMs;
     const acquired = await queue.acquire(scope.consumer, {
       signal: scope.signal,
       deadline: queueDeadline,
     });
     if (!acquired.ok) throw new Error(acquired.reason);
     try {
-      const afterQueue = stopReason(scope.signal, scope.step.deadlineAt);
+      const afterQueue = stopReason(scope.signal);
       if (afterQueue) throw new Error(afterQueue);
 
       const timestamp = now();
-      const callMaterials = scope.calls.map(call => callMaterial(call, scope.step));
+      const callMaterials = scope.calls.map(call => callMaterial(call));
       const buildRequest = (
         historyEvidence: ContextSelection["evidence"],
         historyOmitted: boolean,
@@ -462,8 +453,8 @@ export function createLlmApproverNode(
       try {
         deps.learning.accept({
           attemptId,
-          stepKey: scope.step.capture.stepKey,
-          sessionId: scope.step.capture.sessionId,
+          stepKey: scope.step.state.stepKey,
+          sessionId: scope.step.state.sessionId,
           call,
           view: scope.facts.view,
           revisions: scope.facts.revisions,
@@ -487,7 +478,7 @@ export function createLlmApproverNode(
     const round = await enterRound(scope);
     try {
       verifyFacts(scope.facts, scope.calls);
-      const sendStop = stopReason(scope.signal, scope.step.deadlineAt);
+      const sendStop = stopReason(scope.signal);
       if (sendStop) throw new Error(sendStop);
 
       event({ kind: "llm-context", nodeId: LLM_APPROVER_NODE_ID, owner: scope.facts.view.owner,
@@ -504,7 +495,7 @@ export function createLlmApproverNode(
         scope.consumer,
       );
 
-      const afterSend = stopReason(scope.signal, scope.step.deadlineAt);
+      const afterSend = stopReason(scope.signal);
       if (afterSend) throw new Error(afterSend);
       verifyFacts(scope.facts, scope.calls);
 
@@ -556,7 +547,7 @@ export function createLlmApproverNode(
       if (calls.length === 0) return { decisions: [] };
       const linked = linkSignals(step.signal, lifetime.signal);
       try {
-        const initialStop = stopReason(linked.signal, step.deadlineAt);
+        const initialStop = stopReason(linked.signal);
         if (initialStop) throw new Error(initialStop);
 
         let facts: ReviewerSessionFacts | undefined;
@@ -568,7 +559,7 @@ export function createLlmApproverNode(
         if (facts === undefined) throw new Error("session-context-unavailable");
         if (facts.mode !== "auto-review") return { decisions: [] };
 
-        const afterResolve = stopReason(linked.signal, step.deadlineAt);
+        const afterResolve = stopReason(linked.signal);
         if (afterResolve) throw new Error(afterResolve);
 
         const profile = captureProfile(deps.resolveProfile({

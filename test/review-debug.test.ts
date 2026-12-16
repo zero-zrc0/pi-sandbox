@@ -66,7 +66,7 @@ describe("review debug audit observer", () => {
     const received: Record<string, unknown>[] = [];
     const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
 
-    observer.write({ kind: "publication", sessionId: "s1", generation: 3, mode: "auto-review" });
+    observer.write({ kind: "publication", sessionId: "s1", mode: "auto-review" });
     observer.write({ kind: "invalidate", sessionId: "s1", reason: "before-agent-start" });
     observer.write({ kind: "execution", sessionId: "s1", phase: "start", toolCallId: "c1", toolName: "bash" });
     observer.write({
@@ -88,7 +88,7 @@ describe("review debug audit observer", () => {
     });
 
     expect(received).toEqual([
-      { event: "approval_chain", kind: "publication", sessionId: "s1", generation: 3, mode: "auto-review" },
+      { event: "approval_chain", kind: "publication", sessionId: "s1", mode: "auto-review" },
       { event: "approval_chain", kind: "invalidate", sessionId: "s1", reason: "before-agent-start" },
       { event: "approval_chain", kind: "execution", sessionId: "s1", phase: "start", toolCallId: "c1", toolName: "bash" },
       {
@@ -120,7 +120,7 @@ describe("review debug audit observer", () => {
     observer.write({
       kind: "call-change",
       sessionId: "s1",
-      generation: 1,
+
       stepKey: "step-1",
 
       changes: [
@@ -143,7 +143,7 @@ describe("review debug audit observer", () => {
     observer.write({
       kind: "review-change",
       sessionId: "s1",
-      generation: 1,
+
       stepKey: "step-1",
 
       changes: [{ toolCallId: "c2", nodeId: "builtin/llm-approver", revision: 6, decision: "deny", reason: { code: "RULE_DENIED" } }],
@@ -154,7 +154,7 @@ describe("review debug audit observer", () => {
         event: "approval_chain",
         kind: "call",
         sessionId: "s1",
-        generation: 1,
+
         stepKey: "step-1",
 
         toolCallId: "c1",
@@ -168,7 +168,7 @@ describe("review debug audit observer", () => {
         event: "approval_chain",
         kind: "call",
         sessionId: "s1",
-        generation: 1,
+
         stepKey: "step-1",
 
         toolCallId: "c2",
@@ -181,7 +181,7 @@ describe("review debug audit observer", () => {
         event: "approval_chain",
         kind: "review",
         sessionId: "s1",
-        generation: 1,
+
         stepKey: "step-1",
 
         toolCallId: "c2",
@@ -196,7 +196,7 @@ describe("review debug audit observer", () => {
   it("keeps the most recent denial entries bounded per call", () => {
     const received: Record<string, unknown>[] = [];
     const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
-    const identity = { sessionId: "s1", generation: 1, stepKey: "step"};
+    const identity = { sessionId: "s1", stepKey: "step"};
     observer.write({ ...identity, kind: "call-change", changes: Array.from({ length: 32 }, (_, index) => ({
       toolCallId: "call", nodeId: `earlier-${index}`, revision: index, decision: "ask" as const,
     })) });
@@ -210,7 +210,7 @@ describe("review debug audit observer", () => {
     const received: Record<string, unknown>[] = [];
     const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
     for (const [sessionId, nodeId] of [["s1", "node-a"], ["s2", "node-b"]] as const) {
-      observer.write({ kind: "call-change", sessionId, generation: 1, stepKey: `step-${sessionId}`,
+      observer.write({ kind: "call-change", sessionId, stepKey: `step-${sessionId}`,
         changes: [{ toolCallId: "same-call", nodeId, revision: 1, decision: "deny", reason: { code: "RULE_DENIED" } }] });
     }
     for (const sessionId of ["s1", "s2"]) {
@@ -226,10 +226,10 @@ describe("review debug audit observer", () => {
     const received: Record<string, unknown>[] = [];
     const observer = createReviewDebugAuditObserver((event) => received.push(event), () => true);
     for (let index = 0; index < 513; index += 1) {
-      observer.write({ kind: "call-change", sessionId: "s1", generation: 1, stepKey: `step-${index}`,
+      observer.write({ kind: "call-change", sessionId: "s1", stepKey: `step-${index}`,
         changes: [{ toolCallId: `call-${index}`, nodeId: "builtin/policy", revision: 1, decision: "deny", reason: { code: "RULE_DENIED" } }] });
     }
-    observer.write({ kind: "step", sessionId: "s1", requestId: "r1", generation: 1, stepKey: "step-0",
+    observer.write({ kind: "step", sessionId: "s1", requestId: "r1", stepKey: "step-0",
       toolCallId: "call-0", toolName: "bash", decision: "deny",
       denials: [{ nodeId: "builtin/policy", reason: { code: "RULE_DENIED" } }] });
     observer.write({ kind: "deny", sessionId: "s1", toolCallId: "call-0", toolName: "bash", reason: { code: "RULE_DENIED" } });
@@ -243,7 +243,7 @@ describe("review debug audit observer", () => {
     observer.write({
       kind: "call-change",
       sessionId: "s1",
-      generation: 1,
+
       stepKey: "step-1",
 
       changes: [{ toolCallId: "c1", nodeId: "builtin/policy", revision: 1, decision: "deny", reason: { code: "SENSITIVE_PATH_DENIED", detail: "/etc/hosts" } }],
@@ -279,7 +279,7 @@ describe("review debug audit observer", () => {
     observer.write({
       kind: "review-change",
       sessionId: "s1",
-      generation: 1,
+
       stepKey: "step-2",
 
       changes: [{ toolCallId: "c6", nodeId: "builtin/human", revision: 2, decision: "deny", reason: { code: "HUMAN_DENIED" } }],
@@ -338,7 +338,7 @@ describe("review debug audit observer", () => {
     observer.write({
       kind: "chain-node",
       sessionId: "s1",
-      generation: 1,
+
       stepKey: "step-1",
 
       nodeId: "builtin/llm-approver",
@@ -351,7 +351,6 @@ describe("review debug audit observer", () => {
       requestId: "perm-1",
       stepKey: "step-1",
 
-      generation: 1,
       toolCallId: "c3",
       toolName: "bash",
       decision: "blocked",

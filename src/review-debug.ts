@@ -75,7 +75,7 @@ function callRecords(event: Extract<AuditEvent, { kind: "call-change" }>): Recor
     event: "approval_chain",
     kind: "call",
     sessionId: event.sessionId,
-    generation: event.generation,
+
     stepKey: event.stepKey,
     toolCallId: change.toolCallId,
     nodeId: change.nodeId,
@@ -90,7 +90,7 @@ function reviewRecords(event: Extract<AuditEvent, { kind: "review-change" }>): R
     event: "approval_chain",
     kind: "review",
     sessionId: event.sessionId,
-    generation: event.generation,
+
     stepKey: event.stepKey,
     toolCallId: change.toolCallId,
     nodeId: change.nodeId,
@@ -136,11 +136,11 @@ function auditRecords(event: AuditEvent, trail: CallTrail | undefined): Record<s
   switch (event.kind) {
     case "chain-node":
       return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId,
-        generation: event.generation, stepKey: event.stepKey, nodeId: event.nodeId, outcome: event.outcome,
+        stepKey: event.stepKey, nodeId: event.nodeId, outcome: event.outcome,
         ...reasonFields(event.reason) }];
     case "step":
       return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId,
-        requestId: event.requestId, stepKey: event.stepKey, generation: event.generation,
+        requestId: event.requestId, stepKey: event.stepKey,
         toolCallId: event.toolCallId, toolName: event.toolName, decision: event.decision,
         ...reasonFields(event.reason) }];
     case "human":
@@ -148,8 +148,7 @@ function auditRecords(event: AuditEvent, trail: CallTrail | undefined): Record<s
         toolCallId: event.toolCallId, toolName: event.toolName,
         decision: event.decision, escalation: event.escalation }];
     case "publication":
-      return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId,
-        generation: event.generation, mode: event.mode }];
+      return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId, mode: event.mode }];
     case "invalidate":
       return [{ event: "approval_chain", kind: event.kind, sessionId: event.sessionId, reason: event.reason }];
     case "execution":

@@ -177,7 +177,8 @@ export interface ApprovalChainConfigOwner {
   prepareReload(options?: { readonly sessionId?: string }): ApprovalChainConfigReloadCandidate;
   /** Overwrite the global file with a complete formal configuration. */
   save(next: unknown, options?: { readonly sessionId?: string }): ConfigSaveResult;
-  update(
+  update(options?: { readonly sessionId?: string }): ApprovalChainConfigReloadCandidate;
+  saveChanges(
     mutate: (current: ApprovalChainConfig) => unknown,
     options?: { readonly sessionId?: string },
   ): ConfigSaveResult;
@@ -383,6 +384,10 @@ export function createApprovalChainConfigOwner(
   const sessionSnapshots = new Map<string, ApprovalChainConfigSnapshot>();
   let activeBaseSnapshot: ApprovalChainConfigSnapshot | undefined;
   let activeVersion = 0;
+  let updateSequence = 0;
+  let adoptedUpdate = 0;
+  let lastGlobal: GlobalLoad | undefined;
+  let lastProject: ProjectLoad | undefined;
 
   const defaultConfig = defaultApprovalChainConfig();
 
@@ -680,9 +685,14 @@ export function createApprovalChainConfigOwner(
 
   /* ---- load pipeline ---- */
 
-  function load(commitRevision = true): ApprovalChainConfigSnapshot {
+  function load(commitRevision = true, retainValidSources = false): ApprovalChainConfigSnapshot {
     const messages: ConfigMessage[] = [];
-    const globalLoad = loadGlobal(messages);
+    const readGlobal = loadGlobal(messages);
+    const readProject = loadProject(messages);
+    if ((commitRevision || retainValidSources) && !readGlobal.invalid) lastGlobal = { ...readGlobal, messages: [] };
+    if ((commitRevision || retainValidSources) && readProject.kind !== "invalid") lastProject = { ...readProject, messages: [] };
+    const globalLoad = retainValidSources && readGlobal.invalid ? lastGlobal ?? readGlobal : readGlobal;
+    const projectLoad = retainValidSources && readProject.kind === "invalid" ? lastProject ?? readProject : readProject;
     if (globalLoad.invalid) {
       const nodeConfig = composeEffectiveNodes([], []);
       const config = defaultConfig;
@@ -700,7 +710,6 @@ export function createApprovalChainConfigOwner(
     }
 
     const globalConfig = globalLoad.config;
-    const projectLoad = loadProject(messages);
     const shellPolicyMerge = mergeShellPolicies(
       globalConfig.policy?.shell,
       projectLoad.kind === "valid" ? projectLoad.config?.policy?.shell : undefined,
@@ -722,7 +731,9 @@ export function createApprovalChainConfigOwner(
     let composition = composeEffectiveNodes(globalEntries, projectEntries);
     let nodesMode: "combined" | "global" | "empty" = "combined";
     if (!composition.ok) {
-      messages.push(nodeConfigMessage(composition.reason, [...globalEntries, ...projectEntries]));
+      const issue = nodeConfigMessage(composition.reason, [...globalEntries, ...projectEntries]);
+      if (retainValidSources) throw new Error(issue.message);
+      messages.push(issue);
       composition = composeEffectiveNodes(globalEntries, []);
       nodesMode = "global";
     }
@@ -916,7 +927,7 @@ export function createApprovalChainConfigOwner(
       projectConfigInvalid: projectLoad.kind === "invalid",
       source,
       modeSource,
-      canWrite: true,
+      canWrite: !readGlobal.invalid,
       issues: messages,
       nodeConfig,
       sandboxTools,
@@ -985,8 +996,9 @@ export function createApprovalChainConfigOwner(
     return getSnapshot(snapshotOptions?.sessionId);
   }
 
-  function prepareReload(reloadOptions?: { readonly sessionId?: string }): ApprovalChainConfigReloadCandidate {
-    const base = load(false);
+  function prepareReload(reloadOptions?: { readonly sessionId?: string }, retainValidSources = false): ApprovalChainConfigReloadCandidate {
+    const sequence = retainValidSources ? ++updateSequence : undefined;
+    const base = load(false, retainValidSources);
     const sessionId = reloadOptions?.sessionId;
     const candidateSnapshot = isValidSessionId(sessionId)
       ? buildSnapshot(snapshotInputs(base, sessionId), false)
@@ -997,16 +1009,22 @@ export function createApprovalChainConfigOwner(
     return {
       snapshot: candidateSnapshot,
       commit() {
-        if (committed || activeVersion !== preparedAtVersion) return false;
-        if (isValidSessionId(sessionId) && sessionModes.get(sessionId) !== preparedSessionMode) return false;
+        if (committed) return false;
+        if (sequence === undefined) {
+          if (activeVersion !== preparedAtVersion) return false;
+          if (isValidSessionId(sessionId) && sessionModes.get(sessionId) !== preparedSessionMode) return false;
+        } else {
+          if (sequence <= adoptedUpdate) return false;
+          adoptedUpdate = sequence;
+        }
         committed = true;
         activeBaseSnapshot = base;
         activeVersion += 1;
         sessionSnapshots.clear();
         rememberSnapshot(base);
         if (isValidSessionId(sessionId)) {
-          rememberSnapshot(candidateSnapshot);
-          sessionSnapshots.set(sessionId, candidateSnapshot);
+          const current = buildSnapshot(snapshotInputs(base, sessionId));
+          sessionSnapshots.set(sessionId, current);
         }
         return true;
       },
@@ -1094,7 +1112,7 @@ export function createApprovalChainConfigOwner(
     return persistGlobalConfig(next, current);
   }
 
-  function update(
+  function saveChanges(
     mutate: (current: ApprovalChainConfig) => unknown,
     updateOptions?: { readonly sessionId?: string },
   ): ConfigSaveResult {
@@ -1124,7 +1142,7 @@ export function createApprovalChainConfigOwner(
     if (!(PERMISSION_MODES as readonly string[]).includes(mode)) {
       return saveFailure("invalid-config", "mode", `Unknown permission mode "${String(mode)}".`);
     }
-    return update((current) => ({ ...current, mode }), saveOptions);
+    return saveChanges((current) => ({ ...current, mode }), saveOptions);
   }
 
   function setSessionMode(sessionId: string | undefined, mode: PermissionModeName | null): void {
@@ -1273,7 +1291,8 @@ export function createApprovalChainConfigOwner(
     reload,
     prepareReload,
     save,
-    update,
+    update: (options?: { readonly sessionId?: string }) => prepareReload(options, true),
+    saveChanges,
     setMode,
     setSessionMode,
     saveProjectRule,

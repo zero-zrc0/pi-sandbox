@@ -1,7 +1,7 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it, vi } from "vitest";
 import {
   applyNodeResult,
-  captureStep,
   prepareStep,
   readyCallResults,
   type CallDecisionEntry,
@@ -31,7 +31,7 @@ interface FixtureCall {
 /** A prepared step state with one `unknown` call. */
 function prepare(call: FixtureCall = {}): StepState {
   const toolCallId = call.toolCallId ?? "call-1";
-  const captured = captureStep({
+  const captured = checkedStep({
     stepKey: "step-1",
     sessionId: "session-1",
     sourceEntryId: "entry-1",
@@ -46,7 +46,7 @@ function prepare(call: FixtureCall = {}): StepState {
     }],
   });
   if (!captured.ok) throw new Error(`capture failed: ${captured.reason}`);
-  const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((entry) => ({
+  const prepared = prepareStep(captured.capture, captured.capture.calls.map((entry) => ({
     toolCallId: entry.toolCallId,
     unitId: `${entry.toolCallId}:u0`,
 

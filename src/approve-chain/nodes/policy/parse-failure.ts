@@ -7,18 +7,16 @@
  */
 import type { Reason } from "#approve-chain/contracts";
 import type { CallState } from "#approve-chain/contracts";
-import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
 
 const BASH_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", "shell"]);
 
 export async function parseFailureReason(
   call: CallState,
-  context: StepContext,
   options: PolicyNodeOptions,
 ): Promise<Reason | undefined> {
   if (call.toolName === "powershell") {
-    const view = context.powershellPrograms?.[call.toolCallId];
+    const view = call.powerShellProgram;
     if (view === undefined) {
       return { code: "UNKNOWN_DENIED", detail: "the PowerShell command could not be parsed" };
     }
@@ -32,7 +30,7 @@ export async function parseFailureReason(
   }
   if (!BASH_TOOL_NAMES.has(call.toolName)) return undefined;
 
-  const view = context.bashPrograms?.[call.toolCallId];
+  const view = call.bashProgram;
   if (view !== undefined) {
     if (!view.parsed) {
       return { code: "UNKNOWN_DENIED", detail: "the shell command could not be parsed" };

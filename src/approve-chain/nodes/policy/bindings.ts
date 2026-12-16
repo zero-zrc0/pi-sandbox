@@ -1,5 +1,5 @@
 /**
- * Front bindings of the responsibility chain: analysis, identity, policy.
+ * Front bindings of the responsibility chain: analysis and policy.
  *
  * The three former decision nodes (`builtin/rules`, `builtin/assessment`,
  * `builtin/powershell`/`external-command`, `builtin/mode`) are now links inside
@@ -10,20 +10,18 @@
  * `front` binding ahead of the `user` section.
  */
 import type { NodeBinding } from "#approve-chain/runtime/run-step-chain";
-import { createStructureAnalysisNode } from "#approve-chain/nodes/analysis";
-import { createIdentityNode, type IdentityNodeOptions } from "#approve-chain/nodes/identity";
+import type { AnalysisNode } from "../analysis/node";
 import { createPolicyNode, type PolicyNodeOptions } from "#approve-chain/nodes/policy";
 import { BUILTIN_POLICY_NODE } from "#approve-chain/nodes/ids";
 
 /** Frozen front order of the responsibility chain. */
 export const CHAIN_FRONT_NODE_IDS = [
   "builtin/structure-analysis",
-  "builtin/identity",
   BUILTIN_POLICY_NODE,
 ] as const;
 
 export interface ChainFrontNodeOptions {
-  readonly identity?: IdentityNodeOptions;
+  readonly analysis: AnalysisNode;
   readonly policy: PolicyNodeOptions;
 }
 
@@ -31,8 +29,7 @@ export function createChainFrontBindings(
   options: ChainFrontNodeOptions,
 ): readonly NodeBinding[] {
   const bindings: NodeBinding[] = [
-    { node: createStructureAnalysisNode(), position: "front", priority: null },
-    { node: createIdentityNode(options.identity), position: "front", priority: null },
+    { node: options.analysis, position: "front", priority: null },
     { node: createPolicyNode(options.policy), position: "front", priority: null },
   ];
   const actual = bindings.map((binding) => binding.node.id);

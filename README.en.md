@@ -14,7 +14,7 @@ A Pi agent tool call can read or modify files, run shell commands, start child p
 
 ### Configurable approval pipeline
 
-The pipeline evaluates each tool call through ordered stages with distinct roles. Built-in stages cover structural analysis, caller and tool identity, and the policy node, which runs the responsibility chain over the call's facts. Bash, PowerShell, and external-command analysis can be enabled by configuration. LLM review, classifier review, and human approval can also be enabled as needed.
+The pipeline evaluates each tool call through ordered stages with distinct roles. Built-in stages cover structural analysis and the policy node, which runs the responsibility chain over the call's facts. Bash, PowerShell, and external-command analysis can be enabled by configuration. LLM and classifier review can be enabled by configuration. The human node runs last for calls still awaiting review.
 
 Approval is per call: one tool call has at most one decision and one review, and the parsed fragments, access facts, and matched rules are analysis metadata only.
 
@@ -91,6 +91,10 @@ All authorization rules live under one `policy` object in the global or trusted 
 ### Execution boundary
 
 The sandbox applies to controlled built-in tool execution, configured sandbox tools, and the existing Codemode sandbox path; it does not isolate the entire Pi process. MCP services use host transports and are outside the built-in tool sandbox. Other extensions and processes outside these controlled paths are not automatically sandboxed.
+
+Updates from `/permission` and file changes take effect between Pi turns. The current turn keeps its prompt, approval mode, and execution configuration through the end of its tool work. Explicit session approvals remain available after the update.
+
+Custom nodes extend `ApprovalNode` from `@sirzero/pi-sandbox/sdk`. In `evaluate(step: ApprovalStepView)`, read `step.calls` for each call's arguments, units, and shell analysis. Return decisions and reviews by `toolCallId`.
 
 ## Installation and configuration
 

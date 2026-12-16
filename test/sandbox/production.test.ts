@@ -1,3 +1,4 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -13,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type McpExtensionOptions, type RegisteredMcpServer } from "@earendil-works/pi-coding-agent";
 import { resolveConfigPaths } from "#config/config-paths";
 import { createApprovalChainConfigOwner } from "#config/owner";
-import { captureStep } from "#approve-chain/contracts";
 import { createControlledExecution } from "#sandbox/index";
 import { createSandboxBypass } from "#sandbox/adapters/pi/tool-elevation";
 import { sessionWorkspacePath } from "#sandbox/filesystem/session-workspace";
@@ -661,7 +661,7 @@ describe("production controlled execution boundary", () => {
     const rig = setup();
     const first = { type: "tool_call" as const, toolName: "write", toolCallId: "old-a", input: { path: "old-a.txt", content: "a" } };
     const sibling = { type: "tool_call" as const, toolName: "write", toolCallId: "old-b", input: { path: "old-b.txt", content: "b" } };
-    const capture = captureStep({ stepKey: "old-batch", sessionId: "controlled-session", sourceEntryId: "old-entry",
+    const capture = checkedStep({ stepKey: "old-batch", sessionId: "controlled-session", sourceEntryId: "old-entry",
       manifestRevision: 0, complete: true, directCalls: [
         { toolCallId: first.toolCallId, toolName: first.toolName, arguments: first.input },
         { toolCallId: sibling.toolCallId, toolName: sibling.toolName, arguments: sibling.input },
@@ -1933,7 +1933,7 @@ describe("production controlled execution boundary", () => {
     await waitFor(() => rig.definitions.has("mcp__fixture__ping"));
     const first = { type: "tool_call" as const, toolName: "mcp__fixture__ping", toolCallId: "old-mcp-a", input: { delayMs: 800 } };
     const sibling = { ...first, toolCallId: "old-mcp-b", input: {} };
-    const captured = captureStep({ stepKey: "mcp-batch", sessionId: "controlled-session", sourceEntryId: "mcp-entry",
+    const captured = checkedStep({ stepKey: "mcp-batch", sessionId: "controlled-session", sourceEntryId: "mcp-entry",
       manifestRevision: 0, complete: true, directCalls: [
         { toolCallId: first.toolCallId, toolName: first.toolName, arguments: first.input },
         { toolCallId: sibling.toolCallId, toolName: sibling.toolName, arguments: sibling.input },

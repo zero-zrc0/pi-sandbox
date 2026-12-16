@@ -1,11 +1,9 @@
 import type { ExtensionToolContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import type { ShellTargetReview } from "#approve-chain/services/context/types";
 import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 import { sentenceFor, type Reason } from "#approve-chain/contracts/decision-reasons";
 import type { ToolElevation } from "../approve-chain";
 import type { CallReviewOptions, ReviewAnswer } from "./call-review";
 import type { HostSession } from "./session/state";
-import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 
 export interface SandboxBypassReviewInput {
   readonly toolCallId: string;
@@ -31,8 +29,6 @@ export function createSandboxBypassReviewer(dependencies: {
     event: ToolCallEvent,
     input: CallReviewOptions,
   ) => Promise<ReviewAnswer>;
-  readonly getShellTargetReview: (sessionId: string, toolCallId: string) => ShellTargetReview | undefined;
-  readonly clearShellTargetReview: (sessionId: string, toolCallId: string) => void;
   readonly appendEntry: (customType: string, data: unknown) => void;
   /** Records one blocked elevation on the same deny line as a blocked tool call. */
   readonly auditDeny: (ctx: ExtensionToolContext, event: ToolCallEvent, answer: {
@@ -60,27 +56,8 @@ export function createSandboxBypassReviewer(dependencies: {
       return { block: true, reason };
     }
     session.handledToolCallIds.add(input.toolCallId);
-    try {
-      const answer = await dependencies.resolveApproval(session, ctx, event, {
-        hostExecutionRequest: {
-          reason: input.reason,
-          elevation: input.elevation,
-          ...(input.toolDescription === undefined ? {} : { toolDescription: input.toolDescription }),
-          ...(canonicalJson(input.originalArguments ?? input.arguments) === canonicalJson(input.arguments)
-            ? {}
-            : { originalArguments: (input.originalArguments ?? input.arguments) as Record<string, unknown> }),
-        },
-        ...(input.selectedFileTarget === undefined ? {} : {
-          selectedFileTargets: { [input.toolCallId]: input.selectedFileTarget },
-        }),
-      });
-      if (answer !== undefined && !("kind" in answer && answer.kind === "host-execution")) {
-        dependencies.auditDeny(ctx, event, answer);
-        return { block: true, reason: answer.reason };
-      }
-      const reviewedTargets = dependencies.getShellTargetReview(session.id, input.toolCallId);
-      if (reviewedTargets?.targets.some((target) => target.actualPath !== undefined &&
-          resolveHostPathIdentity(target.requestedPath) !== target.actualPath)) {
+    const answer = await dependencies.resolveApproval(session, ctx, event, {
+      onShellTargetChanged: () => {
         try {
           dependencies.appendEntry("permission:elevation-check-failure", {
             sessionId: session.id,
@@ -89,16 +66,24 @@ export function createSandboxBypassReviewer(dependencies: {
             stage: "shell-target-revalidation",
             reason: "a parsed command path changed after approval",
           });
-        } catch {
-          // Diagnostic writes never change the fail-closed result.
-        }
-        const reason = sentenceFor("HOST_CHECK_FAILED");
-        dependencies.auditDeny(ctx, event, { reason, reasonCode: "HOST_CHECK_FAILED" });
-        return { block: true, reason };
-      }
-      return undefined;
-    } finally {
-      dependencies.clearShellTargetReview(session.id, input.toolCallId);
+        } catch { /* Keep the denial if diagnostics fail. */ }
+      },
+      hostExecutionRequest: {
+        reason: input.reason,
+        elevation: input.elevation,
+        ...(input.toolDescription === undefined ? {} : { toolDescription: input.toolDescription }),
+        ...(canonicalJson(input.originalArguments ?? input.arguments) === canonicalJson(input.arguments)
+          ? {}
+          : { originalArguments: (input.originalArguments ?? input.arguments) as Record<string, unknown> }),
+      },
+      ...(input.selectedFileTarget === undefined ? {} : {
+        selectedFileTargets: { [input.toolCallId]: input.selectedFileTarget },
+      }),
+    });
+    if (answer !== undefined && !("kind" in answer && answer.kind === "host-execution")) {
+      dependencies.auditDeny(ctx, event, answer);
+      return { block: true, reason: answer.reason };
     }
+    return undefined;
   };
 }

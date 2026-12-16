@@ -41,12 +41,12 @@ export async function projectCallFacts(input: ProjectCallFactsInput): Promise<Pr
   const { call, context, options, derived } = input;
   const shell = await projectShellFacts({
     call,
-    ...(context.bashPrograms?.[call.toolCallId] === undefined
+    ...(call.bashProgram === undefined
       ? {}
-      : { bashView: context.bashPrograms[call.toolCallId] }),
-    ...(context.powershellPrograms?.[call.toolCallId] === undefined
+      : { bashView: call.bashProgram }),
+    ...(call.powerShellProgram === undefined
       ? {}
-      : { powershellView: context.powershellPrograms[call.toolCallId] }),
+      : { powershellView: call.powerShellProgram }),
     options: {
       platform: derived.platform,
       cwd: derived.cwd,

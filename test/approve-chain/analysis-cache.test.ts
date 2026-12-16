@@ -9,7 +9,7 @@
  * than a recomputation of the cache's bookkeeping.
  */
 import { describe, expect, it } from "vitest";
-import type { StepCapture } from "#approve-chain/contracts";
+import type { StepInput } from "#approve-chain/contracts";
 import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
 import { createAnalysisCache, type AnalysisJudgmentInputs } from "#approve-chain/services/tool-analysis/analysis-cache";
 import type { Rule } from "#approve-chain/services/policy/rule";
@@ -36,15 +36,13 @@ function makeCall(toolCallId: string, toolName: string, command: string): Record
 
 function makeCapture(
   calls: readonly Record<string, unknown>[] = [makeCall("call-1", "bash", "ls -la")],
-): StepCapture {
+): StepInput {
   return {
     stepKey: "step-1",
     sessionId: "session-1",
     sourceEntryId: "entry-1",
-    manifestRevision: 4,
-    complete: true,
-    directCalls: calls,
-  } as unknown as StepCapture;
+    calls: calls,
+  } as unknown as StepInput;
 }
 
 const EMPTY_RULES: readonly Rule[] = Object.freeze([]);

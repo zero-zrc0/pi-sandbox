@@ -1,7 +1,7 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it } from "vitest";
 import {
   applyNodeResult,
-  captureStep,
   describeEffectiveNodes,
   mapCallReview,
   prepareStep,
@@ -30,7 +30,7 @@ interface FixtureCall {
 
 /** A prepared step state with `unknown` calls, one analysis unit per call. */
 function prepareCalls(calls: readonly FixtureCall[] = [{ toolCallId: "call-1" }]): StepState {
-  const captured = captureStep({
+  const captured = checkedStep({
     stepKey: "step-1",
     sessionId: "session-1",
     sourceEntryId: "entry-1",
@@ -47,7 +47,7 @@ function prepareCalls(calls: readonly FixtureCall[] = [{ toolCallId: "call-1" }]
     })),
   });
   if (!captured.ok) throw new Error(`capture failed: ${captured.reason}`);
-  const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((call) => ({
+  const prepared = prepareStep(captured.capture, captured.capture.calls.map((call) => ({
     toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}:u0`,
 
@@ -104,7 +104,7 @@ describe("step capture JSON identity", () => {
   it("keeps captured facts stable when JSON object keys arrive in a different order", () => {
     const firstArguments = { nested: { z: 1, a: 2 }, name: "n" };
     const secondArguments = { name: "n", nested: { a: 2, z: 1 } };
-    const capture = (args: typeof firstArguments) => captureStep({
+    const capture = (args: typeof firstArguments) => checkedStep({
       stepKey: "step-1",
       sessionId: "session-1",
       sourceEntryId: "entry-1",
@@ -124,8 +124,8 @@ describe("step capture JSON identity", () => {
     expect(second.ok).toBe(true);
     if (!first.ok || !second.ok) throw new Error("valid step facts were rejected");
 
-    expect(first.capture.directCalls[0]!.arguments).toEqual(second.capture.directCalls[0]!.arguments);
-    expect(Object.isFrozen(first.capture.directCalls[0]!.arguments.nested)).toBe(true);
+    expect(first.capture.calls[0]!.arguments).toEqual(second.capture.calls[0]!.arguments);
+    expect(Object.isFrozen(first.capture.calls[0]!.arguments.nested)).toBe(true);
   });
 });
 
@@ -272,9 +272,7 @@ describe("host execution calls", () => {
 
     const published = publishFinalResults(state, {
       toolCallIds: ["host-call", "plain-call"],
-      generation: 1,
-      nowMs: 1_700_000_000_000,
-      ttlMs: 60_000,
+
     });
 
     expect(published.ok).toBe(true);
@@ -291,9 +289,7 @@ describe("host execution calls", () => {
 
     expect(publishFinalResults(asked.state, {
       toolCallIds: ["call-1"],
-      generation: 1,
-      nowMs: 1_700_000_000_000,
-      ttlMs: 60_000,
+
     })).toEqual({ ok: false, reason: "unresolved-ask" });
   });
 });
@@ -529,7 +525,7 @@ describe("call-level limits", () => {
 
     }));
 
-    expect(captureStep({
+    expect(checkedStep({
       stepKey: "step-big",
       sessionId: "session-big",
       sourceEntryId: "entry-big",

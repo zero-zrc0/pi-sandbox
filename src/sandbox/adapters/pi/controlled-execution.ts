@@ -87,6 +87,7 @@ function piMcpConfigLoader(agentDir: string): McpExtensionOptions["loadConfig"] 
 export interface ControlledExecutionOptions {
   readonly registrationPath?: string;
   readonly agentDir?: string;
+  readonly admitExecution?: (ctx: ExtensionToolContext) => Promise<() => void>;
   readonly snapshot: (ctx: ExtensionContext) => ApprovalChainConfigSnapshot;
   readonly controller?: (ctx: ExtensionContext, record: (record: ExecutionRecord) => void) => ExecutionController;
   readonly mcp?: Pick<ConstructorParameters<typeof ManagedMcpTransports>[0], "runConfigCommand"> & Pick<McpExtensionOptions, "loadConfig">;
@@ -109,7 +110,10 @@ interface ExecutionBinding {
   definition?: AnyToolDefinition;
   readonly mcpRevision?: string;
   releaseMcp?: () => void;
+  releaseAdmission?: () => void;
   sourceEntryId?: string;
+  dispatched?: boolean;
+  running?: boolean;
 }
 
 interface ManagedToolLifecycle {
@@ -142,10 +146,17 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
   const mcpCalls = new AsyncLocalStorage<{ attempted: boolean; revision?: string }>();
   const mcpChanges = new AsyncLocalStorage<{ revision: string; servers: ReturnType<ExtensionAPI["getMcpServers"]>;
     loadedConfig?: ReturnType<NonNullable<McpExtensionOptions["loadConfig"]>> }>();
+  type McpConfig = ReturnType<NonNullable<McpExtensionOptions["loadConfig"]>>;
+  type McpSnapshot = {
+    readonly loaded?: McpConfig;
+    readonly servers: ReturnType<ExtensionAPI["getMcpServers"]>;
+  };
+  const mcpSnapshots = new Map<string, McpSnapshot>();
+  const pendingMcpSnapshots = new Map<string, McpSnapshot>();
   let mcpRefresh: Promise<void> = Promise.resolve();
   let mcpSessionStart: ((event: any, ctx: ExtensionContext) => unknown) | undefined;
   let mcpSessionShutdown: ((event: any, ctx: ExtensionContext) => unknown) | undefined;
-  const mcpSchedules: { readonly ready: Promise<void>; readonly finish: () => void }[] = [];
+  const mcpSchedules: { readonly ready?: Promise<void>; readonly finish: () => void }[] = [];
   const defaultExecution = new AsyncLocalStorage<import("../../execution/plan").PlanBaselineScope>();
   const agentDirectory = resolve(options.agentDir ?? getAgentDir());
   const mcpLoadConfig = options.mcp?.loadConfig ?? piMcpConfigLoader(agentDirectory);
@@ -261,6 +272,47 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     boundRevision: () => mcpCalls.getStore()?.revision ?? mcpChanges.getStore()?.revision,
   });
 
+  function prepareMcpConfiguration(ctx: ExtensionContext, refresh: boolean) {
+    const id = ctx.sessionManager.getSessionId();
+    const previous = mcpSnapshots.get(id);
+    const candidate = !refresh && previous !== undefined ? previous
+      : readMcpConfiguration(ctx, pendingMcpSnapshots.get(id) ?? previous);
+    if (refresh) pendingMcpSnapshots.set(id, candidate);
+    if (candidate.loaded === undefined) return undefined;
+    const names = [...new Set([...candidate.loaded.servers, ...candidate.servers].map(server => server.name))]
+      .sort((left, right) => right.length - left.length || left.localeCompare(right));
+    return { names, commit: () => {
+      mcpSnapshots.set(id, candidate);
+      if (pendingMcpSnapshots.get(id) === candidate) pendingMcpSnapshots.delete(id);
+    } };
+  }
+
+  function readMcpConfiguration(ctx: ExtensionContext, previous: McpSnapshot | undefined): McpSnapshot {
+    const read = mcpLoadConfig?.(ctx);
+    const servers = structuredClone(api.getMcpServers());
+    if (read === undefined) return { servers };
+    if (read.errors.length === 0 || previous?.loaded === undefined) return { servers, loaded: structuredClone(read) };
+
+    // Pi reports rejected entries with the source path. Preserve the previous
+    // entries for those sources while adopting valid edits to the other file.
+    const invalid = (path: string | undefined): boolean =>
+      path !== undefined && read.errors.some(error => error.startsWith(`${path}:`));
+    const invalidEntry = (entry: McpConfig["servers"][number]) =>
+      invalid(entry.source) || invalid(entry.override);
+    const combined = new Map(previous.loaded.servers.filter(invalidEntry).map(entry => [entry.name, entry]));
+    for (const entry of read.servers) if (!invalidEntry(entry)) combined.set(entry.name, entry);
+    const names = new Set<string>();
+    for (const entry of combined.values()) {
+      const namespace = entry.name.replace(/-/g, "_");
+      if (names.has(namespace)) return { servers, loaded: { ...previous.loaded, errors: read.errors } };
+      names.add(namespace);
+    }
+    const autoEnable = invalid(join(agentDirectory, "mcp.json")) || invalid(read.projectConfig)
+      ? previous.loaded.autoEnableCodemode : read.autoEnableCodemode;
+    return { servers, loaded: structuredClone({ ...read, servers: [...combined.values()],
+      ...(autoEnable === undefined ? {} : { autoEnableCodemode: autoEnable }) }) };
+  }
+
   function cancelManagedSession(id: string): Promise<void> {
     return Promise.all([...managedToolCancellers.values()].map(cancel => cancel(id))).then(() => undefined);
   }
@@ -317,13 +369,14 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     binding.releaseMcp?.();
     binding.execution.refs -= 1;
     closeRetired(binding.execution);
+    binding.releaseAdmission?.();
   }
 
   function releaseCalls(sessionId: string, sourceEntryId?: string): void {
     const calls = bindings.get(sessionId);
     if (calls === undefined) return;
     for (const [toolCallId, binding] of calls) {
-      if (sourceEntryId === undefined || binding.sourceEntryId === sourceEntryId) releaseCall(sessionId, toolCallId);
+      if (!binding.running && (sourceEntryId === undefined || binding.sourceEntryId === sourceEntryId)) releaseCall(sessionId, toolCallId);
     }
   }
 
@@ -586,6 +639,28 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     return creating;
   }
 
+  async function beginToolExecution(ctx: ExtensionToolContext, toolCallId: string, name: string): Promise<ExecutionBinding> {
+    const id = ctx.sessionManager.getSessionId();
+    let binding = bindings.get(id)?.get(toolCallId);
+    if (binding === undefined) {
+      const releaseAdmission = await options.admitExecution?.(ctx);
+      try {
+        const current = await session(ctx);
+        if (!owns(name)) throw new Error("sandbox-unmanaged-tool: tool registration was replaced");
+        if (bindings.get(id)?.has(toolCallId)) throw new Error("tool execution is already bound");
+        bindCall(id, toolCallId, current, undefined, name);
+        binding = bindings.get(id)!.get(toolCallId)!;
+        if (releaseAdmission !== undefined) binding.releaseAdmission = releaseAdmission;
+      } catch (error) {
+        releaseAdmission?.();
+        throw error;
+      }
+    }
+    if (binding.running) throw new Error("tool execution is already running");
+    binding.running = true;
+    return binding;
+  }
+
   function register(definition: AnyToolDefinition, builtin: boolean, lifecycle?: ManagedToolLifecycle) {
     const original = definition;
     if (lifecycle === undefined) hostExecutors.set(definition.name, original);
@@ -610,7 +685,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     const controlled = builtin ? { ...definition, execute: async (...args: Parameters<AnyToolDefinition["execute"]>) => {
       const [toolCallId, input, signal, onUpdate, ctx] = args;
       const sessionId = ctx.sessionManager.getSessionId();
-      const current = bindings.get(sessionId)?.get(toolCallId)?.execution ?? await session(ctx);
+      const { execution: current } = await beginToolExecution(ctx, toolCallId, original.name);
       try {
         if (bindings.get(sessionId)?.get(toolCallId)?.definition === undefined && !owns(original.name)) {
           throw new Error("sandbox-unmanaged-tool: owned builtin registration was replaced");
@@ -630,7 +705,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       execute: async (...args: Parameters<AnyToolDefinition["execute"]>) => {
         const [toolCallId, input, signal, onUpdate, ctx] = args;
         const sessionId = ctx.sessionManager.getSessionId();
-        const binding = bindings.get(sessionId)?.get(toolCallId);
+        const binding = await beginToolExecution(ctx, toolCallId, original.name);
         const pinned = binding?.execution;
         const record = recordIdentity(sessionId, toolCallId, original.name);
         const call = { attempted: false, ...(binding?.mcpRevision === undefined ? {} : { revision: binding.mcpRevision }) };
@@ -656,14 +731,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         }
       },
     };
-    const registered = builtin ? controlled : { ...controlled, execute: async (...args: Parameters<AnyToolDefinition["execute"]>) => {
-      const sessionId = args[4].sessionManager.getSessionId();
-      if (bindings.get(sessionId)?.get(args[0]) === undefined) await session(args[4]);
-      if (bindings.get(sessionId)?.get(args[0])?.definition === undefined && !owns(original.name)) {
-        throw new Error("sandbox-unmanaged-tool: MCP registration was replaced");
-      }
-      return controlled.execute(...args);
-    } };
+    const registered = controlled;
     const exposed = builtin && definition.name === disabledShell ? {
       ...registered, exposure: "hidden" as const,
       execute: async () => { throw new Error(blockWithCode("HOST_EXECUTION_UNAVAILABLE").reason); },
@@ -677,12 +745,14 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       generation: epochs.get(sessionId) ?? 0 };
   }
 
-  function configurationChanged(id: string): void {
+  function configurationChanged(id: string): Promise<void> {
     const previous = sessions.get(id);
     sessions.delete(id);
     retireExecution(previous);
     mcpRevisionSequence += 1;
-    void mcp.synchronize().catch(() => undefined);
+    const ready = Promise.all([previous?.closing, mcp.synchronize()]).then(() => undefined);
+    void ready.catch(() => undefined);
+    return ready;
   }
 
   function fileTarget(name: string, args: Record<string, unknown>, ctx: ExtensionContext):
@@ -703,6 +773,12 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     return { path: target, accesses };
   }
 
+  function temporaryToolPath(path: string, ctx: ExtensionContext, current: ApprovalChainConfigSnapshot): string | undefined {
+    if (current.config.mode === "full-access") return undefined;
+    const root = current.config.experimental.sandboxEnabled ? executionEnvironment(ctx, current).TMPDIR : environment().TMPDIR;
+    return resolveTemporaryToolPath(path, environment(), root);
+  }
+
   function selectFileTarget(event: ToolCallEvent, ctx: ExtensionContext, current: SessionExecution): ReturnType<typeof fileTarget> {
     const sessionId = ctx.sessionManager.getSessionId();
     if (!FILE_TOOL_NAMES.has(event.toolName) ||
@@ -717,7 +793,10 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       : undefined;
     const existing = selected.get(event.toolCallId);
     if (existing !== undefined) {
-      if (existing.toolName !== event.toolName || existing.requestedPath !== requestedPath) {
+      const sanctionedPath = existing.requestedPath === undefined ? undefined
+        : temporaryToolPath(existing.requestedPath, ctx, current.snapshot);
+      if (existing.toolName !== event.toolName ||
+          (existing.requestedPath !== requestedPath && (sanctionedPath === undefined || sanctionedPath !== requestedPath))) {
         throw new Error("selected file target no longer matches the call");
       }
       return existing.target;
@@ -863,6 +942,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     async pinElevation(ctx: ExtensionToolContext, toolCallId: string, toolName?: string): Promise<void> {
       const execution = await session(ctx);
       bindCall(ctx.sessionManager.getSessionId(), toolCallId, execution, undefined, toolName);
+      const binding = bindings.get(ctx.sessionManager.getSessionId())?.get(toolCallId);
+      if (binding !== undefined) binding.running = true;
     },
     releaseElevation(ctx: ExtensionToolContext, toolCallId: string): void {
       releaseCall(ctx.sessionManager.getSessionId(), toolCallId);
@@ -892,12 +973,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       };
       if (canonicalJson(withoutPath(originalInput as Record<string, unknown>)) !==
         canonicalJson(withoutPath(currentInput as Record<string, unknown>))) return false;
-      const current = snapshot(ctx);
-      if (current.config.mode === "full-access") return false;
-      const root = current.config.experimental.sandboxEnabled
-        ? executionEnvironment(ctx).TMPDIR
-        : environment().TMPDIR;
-      return resolveTemporaryToolPath(before, environment(), root) === after;
+      return temporaryToolPath(before, ctx, snapshot(ctx)) === after;
     },
     async executeDefault(input: SandboxBypassReviewInput, signal: AbortSignal | undefined,
       onUpdate: Parameters<AnyToolDefinition["execute"]>[3], ctx: ExtensionToolContext) {
@@ -936,10 +1012,13 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       readonly backend: string;
       readonly available: boolean;
       readonly networkPolicy: "none" | "proxied";
+      readonly planRevision?: string;
     } {
       const execution = sessionId === undefined ? undefined
         : (toolCallId === undefined ? undefined : bindings.get(sessionId)?.get(toolCallId)?.execution) ?? sessions.get(sessionId);
-      return execution?.capability ?? { backend: "unsupported-platform", available: false, networkPolicy: "none" };
+      return execution === undefined
+        ? { backend: "unsupported-platform", available: false, networkPolicy: "none" }
+        : { ...execution.capability, planRevision: execution.revision };
     },
     resolveHostTool(name: string, schema: AnyToolDefinition["parameters"]): AnyToolDefinition | undefined {
       const definition = hostExecutors.get(name);
@@ -955,7 +1034,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       return { status: "verified", source: "builtin", complete: true, unknownEffects: [],
         accesses: accesses.map(access => ({ path, access, operation: access })) };
     },
-    selectFileTargets(calls: import("#approve-chain/contracts").StepCapture["directCalls"], ctx: ExtensionContext) {
+    selectFileTargets(calls: import("#approve-chain/contracts").StepInput["calls"], ctx: ExtensionContext) {
       const sessionId = ctx.sessionManager.getSessionId();
       const current = calls.map(call => bindings.get(sessionId)?.get(call.toolCallId)?.execution).find(Boolean) ?? sessions.get(sessionId);
       if (current === undefined) throw new Error("sandbox session unavailable");
@@ -975,12 +1054,21 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       register(definition, false, lifecycle ?? {});
     },
     configurationChanged,
-    beginMcpChange(): void {
+    beginMcpChange(deferred = false): void {
+      if (deferred) {
+        mcpSchedules.push({ finish: () => undefined });
+        return;
+      }
       let finish!: () => void;
       const ready = new Promise<void>(resolve => { finish = resolve; });
       mcpSchedules.push({ ready, finish });
     },
-    refreshMcp(ctx: ExtensionContext): void {
+    prepareMcpConfiguration,
+    async prepareTurn(ctx: ExtensionContext): Promise<void> {
+      await mcpRefresh;
+      await session(ctx);
+    },
+    refreshMcp(ctx: ExtensionContext): Promise<void> | undefined {
       if (mcpSessionStart === undefined || mcpSessionShutdown === undefined) return;
       try {
         const id = ctx.sessionManager.getSessionId();
@@ -994,9 +1082,10 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         const paths = mcpLoadConfig === undefined
           ? [join(agentDirectory, "mcp.json"), ...(ctx.isProjectTrusted() ? [join(ctx.cwd, ".pi", "mcp.json")] : [])] : [];
         const files = paths.map(path => ({ path, content: readConfig(path) }));
-        const loadedConfig = mcpLoadConfig?.(ctx);
+        const installed = mcpSnapshots.get(id);
+        const loadedConfig = installed?.loaded ?? mcpLoadConfig?.(ctx);
         const captured = { revision: `${id}:${revision(snapshot(ctx), id)}:${mcpRevisionSequence}`,
-          servers: structuredClone(api.getMcpServers()),
+          servers: installed?.servers ?? structuredClone(api.getMcpServers()),
           ...(loadedConfig === undefined ? {} : { loadedConfig: structuredClone(loadedConfig) }) };
         const previous = mcpRefresh.catch(() => undefined);
         const drained = mcp.waitForRetired(captured.revision);
@@ -1015,6 +1104,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         mcpRefresh = Promise.reject(error);
         void mcpRefresh.catch(() => undefined);
       }
+      return mcpRefresh;
     },
     async drainSession(sessionId: string): Promise<void> {
       await pendingSessions.get(sessionId)?.catch(() => undefined);
@@ -1025,11 +1115,28 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         waiters.add(resolve);
       });
     },
-    bindBatch(event: ToolCallEvent, capture: import("#approve-chain/contracts").StepCapture, ctx: ExtensionContext): void {
+    bindBatch(event: ToolCallEvent, capture: import("#approve-chain/contracts").StepInput, ctx: ExtensionContext): void | (() => void) {
       const sessionId = ctx.sessionManager.getSessionId();
-      const execution = bindings.get(sessionId)?.get(event.toolCallId)?.execution;
-      if (execution === undefined) return;
-      for (const call of capture.directCalls) bindCall(sessionId, call.toolCallId, execution, capture.sourceEntryId, call.toolName);
+      const calls = bindings.get(sessionId);
+      const execution = calls?.get(event.toolCallId)?.execution;
+      if (execution === undefined || calls === undefined) return;
+      const reserved = new Map<string, ExecutionBinding>();
+      const release = () => {
+        for (const [id, binding] of reserved) {
+          if (bindings.get(sessionId)?.get(id) === binding && !binding.dispatched) releaseCall(sessionId, id);
+        }
+      };
+      try {
+        for (const call of capture.calls) {
+          const existed = calls.has(call.toolCallId);
+          bindCall(sessionId, call.toolCallId, execution, capture.sourceEntryId, call.toolName);
+          if (!existed) reserved.set(call.toolCallId, calls.get(call.toolCallId)!);
+        }
+        return release;
+      } catch (error) {
+        release();
+        throw error;
+      }
     },
     invalidate(sessionId: string) {
       selectedFileTargets.delete(sessionId);
@@ -1048,6 +1155,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       if (existing === undefined && mcpToolNames.has(event.toolName)) {
         while (mcpSchedules.length > 0) {
           const ready = mcpSchedules[0]!.ready;
+          if (ready === undefined) break;
           if (ctx.signal?.aborted) return { block: true, reason: "Operation aborted" };
           if (ctx.signal === undefined) await ready;
           else {
@@ -1064,6 +1172,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       }
       const current = existing?.execution ?? await session(ctx);
       bindCall(sessionId, event.toolCallId, current, undefined, event.toolName);
+      const pinned = bindings.get(sessionId)?.get(event.toolCallId);
+      if (pinned !== undefined) pinned.dispatched = true;
       let allowed = false;
       try {
         if (existing === undefined && mcpToolNames.has(event.toolName)) {
@@ -1153,6 +1263,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         await Promise.all([cancelling, ...closing, pendingSessions.get(id)?.catch(() => undefined), mcp.close()]);
         egress.closeSession(id);
         revisions.delete(id);
+        mcpSnapshots.delete(id);
+        pendingMcpSnapshots.delete(id);
       });
       pi.on("session_before_switch", async (_event, ctx) => {
         await cancelManagedSession(ctx.sessionManager.getSessionId());
@@ -1161,11 +1273,14 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         await cancelManagedSession(ctx.sessionManager.getSessionId());
       });
       pi.on("mcp_servers_change", (_event, ctx) => {
-        configurationChanged(ctx.sessionManager.getSessionId());
+        if (mcpSchedules[0] !== undefined && mcpSchedules[0].ready === undefined) return;
+        return configurationChanged(ctx.sessionManager.getSessionId());
       });
       const mcpApi = Object.create(pi) as ExtensionAPI;
       mcpApi.registerTool = definition => { mcpToolNames.add(definition.name); register(definition, false); };
-      mcpApi.getMcpServers = () => mcpChanges.getStore()?.servers ?? pi.getMcpServers();
+      mcpApi.getMcpServers = () => mcpChanges.getStore()?.servers ??
+        (activeContext === undefined ? undefined : mcpSnapshots.get(activeContext.sessionManager.getSessionId())?.servers) ??
+        pi.getMcpServers();
       const on = pi.on.bind(pi) as (event: string, handler: (event: any, ctx: ExtensionContext) => unknown) => () => void;
       mcpApi.on = ((event: string, handler: (event: any, ctx: ExtensionContext) => unknown) => {
         if (event === "session_start") mcpSessionStart = handler;
@@ -1173,11 +1288,12 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         if (event !== "mcp_servers_change") return on(event, handler);
         return on(event, (change, ctx) => {
           const schedule = mcpSchedules.shift();
+          if (schedule !== undefined && schedule.ready === undefined) return;
           try {
             const id = ctx.sessionManager.getSessionId();
             const captured = {
               revision: `${id}:${revision(snapshot(ctx), id)}:${mcpRevisionSequence}`,
-              servers: structuredClone(pi.getMcpServers()),
+              servers: mcpSnapshots.get(id)?.servers ?? structuredClone(pi.getMcpServers()),
             };
             const previous = mcpRefresh.catch(() => undefined);
             const drained = mcp.waitForRetired(captured.revision);
@@ -1198,7 +1314,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       }) as ExtensionAPI["on"];
       const loadConfig = mcpLoadConfig;
       createMcpExtension({ createTransport: mcp.createTransport,
-        ...(loadConfig === undefined ? {} : { loadConfig: (ctx: ExtensionContext) => mcpChanges.getStore()?.loadedConfig ?? loadConfig(ctx) }) })(mcpApi);
+        ...(loadConfig === undefined ? {} : { loadConfig: (ctx: ExtensionContext) => mcpChanges.getStore()?.loadedConfig ??
+            mcpSnapshots.get(ctx.sessionManager.getSessionId())?.loaded ?? loadConfig(ctx) }) })(mcpApi);
     },
   };
 }

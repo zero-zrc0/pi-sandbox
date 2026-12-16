@@ -1,5 +1,7 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
+import { prepareAnalyzedCalls } from "#approve-chain/contracts/prepare";
 import { expect, it, vi } from "vitest";
-import { captureStep } from "#approve-chain/contracts";
+import { HumanApprovalNode } from "#approve-chain/nodes/human";
 import { runStepChain } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { approvalText } from "../../src/host/approval-i18n";
@@ -27,10 +29,10 @@ it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends
   };
   const human = createHumanApprover({ ctx: ctx as never,
     session: { id: "session", reviewPaths: new Map() } as never,
-    options: { promptTimeoutMs: 1_000 }, text: approvalText.en, audit: () => {},
+    options: {}, text: approvalText.en, audit: () => {},
   });
   const args = { command: "echo hello" };
-  const capture = captureStep({ stepKey: "human-prompt", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
+  const capture = checkedStep({ stepKey: "human-prompt", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
     directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args}] });
   if (!capture.ok) throw new Error("valid call was rejected");
   // A call only reaches the human stage while it is an unreviewed ask; the
@@ -39,9 +41,12 @@ it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends
     evaluate: () => ({ decisions: [{ toolCallId: "call", decision: "ask" as const,
       reason: { code: "UNKNOWN_DENIED" as const, detail: "confirmation required" } }] }),
   });
-  const run = runStepChain({ capture: capture.capture, generation: 1,
-    nodes: [{ node: asker, position: "user", priority: 0 }], human,
-    units: [{ toolCallId: "call", unitId: "unit",  reason: "pending" }],
+  const prepared = prepareAnalyzedCalls(capture.capture, new Map([["call", [{ unitId: "unit", reason: "pending" }]]]));
+  if (!prepared.ok) throw new Error(prepared.reason);
+  const run = runStepChain({
+    nodes: [{ node: asker, position: "user", priority: 0 },
+      { node: new HumanApprovalNode(human, { timeoutMs: 1_000 }), position: "post", priority: null }],
+    step: { state: prepared.state },
   });
   await promptStarted;
   if (ending === "cancel") component!.handleInput("escape");

@@ -18,7 +18,6 @@ describe("effective approval nodes", () => {
     if (!result.ok) return;
     expect(result.configuration.nodes.map((node) => node.id)).toEqual([
       "builtin/structure-analysis",
-      "builtin/identity",
       "builtin/powershell",
       "builtin/policy",
       "global-first",
@@ -28,6 +27,7 @@ describe("effective approval nodes", () => {
       "global-late",
       "builtin/llm-approver",
       "builtin/classifier-approver",
+      "builtin/human",
     ]);
     expect(result.configuration.nodes.find((node) => node.id === "builtin/classifier-approver")?.enabled)
       .toBe(false);

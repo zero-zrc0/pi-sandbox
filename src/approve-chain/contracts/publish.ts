@@ -1,11 +1,9 @@
 import { freezeJson, type JsonValue } from "../../json";
 import {
-  STATES,
   effectiveCallDecision,
   freezeTree,
   hasExactKeys,
   isRecord,
-  isSafeInteger,
   nonEmptyString,
   summaryReasons,
   unresolvedCallOutcome,
@@ -32,7 +30,6 @@ import type {
  * a pending review.
  */
 export function readyCallResults(state: StepState): readonly CallSummary[] {
-  if (!STATES.has(state)) return [];
   return freezeTree(state.calls.map((call) => ({
     toolCallId: call.toolCallId,
     decision: effectiveCallDecision(call),
@@ -44,7 +41,7 @@ export function readyCallResults(state: StepState): readonly CallSummary[] {
 /* Final results                                                       */
 /* ------------------------------------------------------------------ */
 
-const PUBLISH_KEYS = ["toolCallIds", "generation", "nowMs", "ttlMs"] as const;
+const PUBLISH_KEYS = ["toolCallIds"] as const;
 
 /**
  * Publish resolved per-call results. A call that still waits for a reviewer is
@@ -55,12 +52,9 @@ export function publishFinalResults(
   state: StepState,
   input: {
     readonly toolCallIds: readonly string[];
-    readonly generation: number;
-    readonly nowMs: number;
-    readonly ttlMs: number;
+
   },
 ): PublishFinalResultsResult {
-  if (!STATES.has(state)) return { ok: false, reason: "invalid-state" };
 
   let data: JsonValue;
   try {
@@ -69,20 +63,6 @@ export function publishFinalResults(
     return { ok: false, reason: "invalid-lifecycle" };
   }
   if (!isRecord(data) || !hasExactKeys(data, PUBLISH_KEYS)) {
-    return { ok: false, reason: "invalid-lifecycle" };
-  }
-  if (
-    !isSafeInteger(data.generation) ||
-    data.generation < 0 ||
-    !isSafeInteger(data.nowMs) ||
-    data.nowMs < 0 ||
-    !isSafeInteger(data.ttlMs) ||
-    data.ttlMs <= 0
-  ) {
-    return { ok: false, reason: "invalid-lifecycle" };
-  }
-  const expiresAt = data.nowMs + data.ttlMs;
-  if (!isSafeInteger(expiresAt)) {
     return { ok: false, reason: "invalid-lifecycle" };
   }
   if (!Array.isArray(data.toolCallIds)) {
@@ -113,11 +93,9 @@ export function publishFinalResults(
       sessionId: state.sessionId,
       toolCallId,
       revision: state.revision,
-      generation: data.generation,
+
       decision,
       reasons,
-      publishedAt: data.nowMs,
-      expiresAt,
     });
     results.push(result);
   }

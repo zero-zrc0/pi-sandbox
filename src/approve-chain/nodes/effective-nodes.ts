@@ -11,12 +11,6 @@ import {
   BUILTIN_OPTIONAL_FRONT_NODES,
 } from "./ids";
 
-/**
- * Ids the configuration may name but the composition never publishes.
- * builtin/human is the runtime's human stage, so it has no EffectiveNode.
- */
-const BUILTIN_CONFIG_ONLY_IDS = [BUILTIN_HUMAN_NODE] as const;
-
 const MAX_OPTIONS_BYTES = 64 * 1024;
 export const MAX_NODE_ID_LENGTH = 200;
 
@@ -25,10 +19,7 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
   ...BUILTIN_OPTIONAL_FRONT_NODES,
   ...BUILTIN_MODEL_NODES,
   ...BUILTIN_OBSERVER_NODES,
-  // builtin/human stays a legal configuration id, but it is the runtime's
-  // human stage: the composition publishes no node for it, so its whitelist
-  // identity is deliberately independent of the node-id lists above.
-  ...BUILTIN_CONFIG_ONLY_IDS,
+  BUILTIN_HUMAN_NODE,
 ]);
 const MODEL_IDS: ReadonlySet<string> = new Set(BUILTIN_MODEL_NODES);
 const OPTIONAL_FRONT_IDS: ReadonlySet<string> = new Set(BUILTIN_OPTIONAL_FRONT_NODES);
@@ -276,6 +267,7 @@ function composeEffectiveNodes(
         id === BUILTIN_LLM_APPROVER_NODE && globalBuiltins.get(BUILTIN_CLASSIFIER_APPROVER_NODE) !== true
       ),
     )),
+    builtinNode(BUILTIN_HUMAN_NODE, "post", true),
     ...BUILTIN_OBSERVER_NODES
       .filter((id) => globalBuiltins.has(id))
       .map((id) => builtinNode(id, "observer", globalBuiltins.get(id) === true)),

@@ -1,9 +1,7 @@
 export const BUILTIN_STRUCTURE_ANALYSIS_NODE = "builtin/structure-analysis" as const;
-export const BUILTIN_IDENTITY_NODE = "builtin/identity" as const;
 
 export const BUILTIN_FRONT_PREFIX_NODES = [
   BUILTIN_STRUCTURE_ANALYSIS_NODE,
-  BUILTIN_IDENTITY_NODE,
 ] as const;
 
 /**

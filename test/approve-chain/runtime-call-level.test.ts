@@ -1,9 +1,31 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
+import { prepareAnalyzedCalls } from "#approve-chain/contracts/prepare";
+import { HumanApprovalNode } from "#approve-chain/nodes/human";
+import type { HumanApprover, NodeBinding, Step } from "#approve-chain/runtime/run-step-chain";
 import { describe, expect, it } from "vitest";
-import { captureStep } from "#approve-chain/contracts";
-import { runApprovalChain } from "#approve-chain/index";
+import { runStepChain as executeChain } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
-import { createIdentityNode } from "#approve-chain/nodes/identity";
 import { BUILTIN_POLICY_NODE, BUILTIN_SESSION_MEMORY_NODE } from "#approve-chain/nodes/ids";
+function runStepChain({ human, nodes, units, capture, ...input }: Omit<Step, "state"> & {
+  capture: import("#approve-chain/contracts").StepInput;
+  nodes: readonly NodeBinding[];
+  human?: HumanApprover;
+  units: readonly { toolCallId: string; unitId: string; reason: string }[];
+}) {
+  const callUnits = new Map<string, { unitId: string; reason: string }[]>();
+  for (const { toolCallId, ...unit } of units) {
+    const list = callUnits.get(toolCallId) ?? [];
+    list.push(unit);
+    callUnits.set(toolCallId, list);
+  }
+  const prepared = prepareAnalyzedCalls(capture, callUnits);
+  if (!prepared.ok) return Promise.resolve({ ok: false as const, reason: "prepare-failed" as const, detail: prepared.reason });
+  const state = prepared.state;
+  return executeChain({ step: { ...input, state }, nodes: human === undefined ? nodes : [
+    ...nodes, { node: new HumanApprovalNode(human), position: "post", priority: null },
+  ] });
+}
+
 
 /* ------------------------------------------------------------------ */
 /* fixtures                                                            */
@@ -20,7 +42,7 @@ function stepInput(callCount: number) {
 
     };
   });
-  const captured = captureStep({
+  const captured = checkedStep({
     stepKey: "step",
     sessionId: "session",
     sourceEntryId: "entry",
@@ -29,7 +51,7 @@ function stepInput(callCount: number) {
     directCalls: calls,
   });
   if (!captured.ok) throw new Error(`capture failed: ${captured.reason}`);
-  const units = captured.capture.directCalls.map((call) => ({
+  const units = captured.capture.calls.map((call) => ({
     toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}:u0`,
 
@@ -49,10 +71,10 @@ describe("call-level runtime", () => {
     const { capture, units } = stepInput(300);
     let invocations = 0;
     let seenTargets = 0;
-    const result = await runApprovalChain({
+    const result = await runStepChain({
       capture,
       units,
-      generation: 1,
+
       nodes: [{
         position: "user",
         priority: 1,
@@ -79,18 +101,17 @@ describe("call-level runtime", () => {
     // The identity node used to run the "a node never writes unknown" rule over
     // that origin record and denied every call with HOST_CHECK_FAILED.
     const { capture, units } = stepInput(2);
-    const result = await runApprovalChain({
+    const result = await runStepChain({
       capture,
       units,
-      generation: 1,
+
       nodes: [
-        { position: "front", priority: null, node: createIdentityNode() },
         {
           position: "front",
           priority: null,
           node: createBuiltinApprovalNode(BUILTIN_POLICY_NODE, {
             evaluate: () => ({
-              decisions: capture.directCalls.map((call) => ({
+              decisions: capture.calls.map((call) => ({
                 toolCallId: call.toolCallId,
                 decision: "allow" as const,
               })),
@@ -107,11 +128,11 @@ describe("call-level runtime", () => {
 
   it("maps an undecided call to allow and keeps only ask pending", async () => {
     const { capture, units } = stepInput(3);
-    const [a, b, c] = capture.directCalls.map((call) => call.toolCallId);
-    const result = await runApprovalChain({
+    const [a, b, c] = capture.calls.map((call) => call.toolCallId);
+    const result = await runStepChain({
       capture,
       units,
-      generation: 1,
+
       nodes: [{
         position: "front",
         priority: null,
@@ -136,10 +157,10 @@ describe("call-level runtime", () => {
   it("denies every call when the policy node faults", async () => {
     const { capture, units } = stepInput(2);
     let humanCalled = false;
-    const result = await runApprovalChain({
+    const result = await runStepChain({
       capture,
       units,
-      generation: 1,
+
       nodes: [{
         position: "front",
         priority: null,
@@ -164,10 +185,10 @@ describe("call-level runtime", () => {
 
   it("denies every call when the session-memory node faults", async () => {
     const { capture, units } = stepInput(1);
-    const result = await runApprovalChain({
+    const result = await runStepChain({
       capture,
       units,
-      generation: 1,
+
       nodes: [{
         position: "post",
         priority: null,

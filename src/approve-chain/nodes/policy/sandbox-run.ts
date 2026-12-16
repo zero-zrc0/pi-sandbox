@@ -8,7 +8,6 @@
 import type { CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
 import type { Handler } from "#approve-chain/nodes/policy/evaluation/run";
-import type { StepContext } from "#approve-chain/runtime/run-step-chain";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
 import { createSandboxReceipt } from "#approve-chain/nodes/policy/evaluation/receipt";
 import { createSandboxDefaultRunHandler } from "#approve-chain/nodes/policy/evaluation/handlers/sandbox-default-run";
@@ -19,7 +18,6 @@ const SANDBOX_RECEIPT_TTL_MS = 60_000;
 export async function sandboxDefaultRunHandler(
   call: ChainCallFacts,
   sourceCall: CallState,
-  context: StepContext,
   options: PolicyNodeOptions,
 ): Promise<Handler | undefined> {
   const capability = options.sandboxRun;
@@ -35,7 +33,7 @@ export async function sandboxDefaultRunHandler(
       return undefined;
     }
   } else if (call.toolName === "powershell") {
-    const view = context.powershellPrograms?.[call.toolCallId];
+    const view = sourceCall.powerShellProgram;
     if (view === undefined || view.toolCallId !== sourceCall.toolCallId ||
       view.commandText !== sourceCall.arguments.command || !view.result.ok ||
       view.result.summary.completeness !== "complete") return undefined;

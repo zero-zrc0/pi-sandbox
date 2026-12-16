@@ -45,23 +45,10 @@ function stepContext(call: CallState): StepContext {
     calls: [call],
   };
   return {
-    capture: {
-      stepKey: "step",
-      sessionId: "session",
-      sourceEntryId: "entry",
-      manifestRevision: 0,
-      complete: true,
-      directCalls: [{
-        toolCallId: call.toolCallId,
-        toolName: call.toolName,
-        arguments: call.arguments,
-
-      }],
-    },
     state,
     node: { id: "builtin/rules", position: "front", priority: null },
     signal: new AbortController().signal,
-    deadlineAt: null,
+
   };
 }
 

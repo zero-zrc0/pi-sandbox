@@ -4,7 +4,7 @@
  * One effective configuration and the current agent's merged policy compile into
  * one immutable value: everything the approval chain reads from configuration.
  * The compilation is a pure function of the candidate snapshot the publication
- * is built from, so a published generation answers every later step from the
+ * is built from, so a runtime answers every later step from the
  * same inputs and never re-reads the live config owner.
  *
  * The compiler only shapes data. Rules and the default rule stay whatever
@@ -34,7 +34,7 @@ export interface JudgmentInputs {
   readonly enabledShellNodes: readonly string[];
   /** MCP server names used for target normalization only. */
   readonly mcpServerNames: readonly string[];
-  /** Whether this generation grants the session workspace as a local path. */
+  /** Whether this runtime grants the session workspace as a local path. */
   readonly sandboxEnabled: boolean;
 }
 

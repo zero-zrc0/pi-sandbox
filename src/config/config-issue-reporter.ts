@@ -27,7 +27,7 @@ export interface ConfigIssueReporterOptions {
 
 export interface ConfigIssueReporter {
   /** Reads the current issues, notifies the new ones and returns them. */
-  report(): readonly ConfigMessage[];
+  report(issues?: readonly ConfigMessage[]): readonly ConfigMessage[];
 }
 
 /**
@@ -42,10 +42,10 @@ export function createConfigIssueReporter(
   let reportedKeys: ReadonlySet<string> = new Set<string>();
 
   return {
-    report(): readonly ConfigMessage[] {
+    report(issues): readonly ConfigMessage[] {
       let current: readonly ConfigMessage[];
       try {
-        current = options.readIssues();
+        current = issues ?? options.readIssues();
       } catch {
         // A failing reader is not a configuration problem to report.
         return [];

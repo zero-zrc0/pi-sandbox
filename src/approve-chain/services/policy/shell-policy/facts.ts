@@ -50,3 +50,14 @@ export interface ShellOperationFact {
   readonly complete: boolean;
   readonly source: "powershell-parser" | "bash-parser" | "program-adapter" | "runtime" | "unknown";
 }
+
+/** The shell facts available for one command as parsed in its bound directory. */
+export interface ShellAnalysis {
+  readonly shell: ShellLanguage;
+  readonly command: string;
+  readonly cwd: string;
+  readonly completeness: "complete" | "uncertain" | "failed";
+  readonly programInvocations: readonly ProgramInvocation[];
+  readonly operations: readonly ShellOperationFact[];
+  readonly targets: import("../../context/types").ShellTargetReview;
+}

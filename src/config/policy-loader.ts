@@ -26,6 +26,7 @@ import {
   type ConfigMessage,
 } from "#config/config-loader";
 import { joinPath, type ConfigPaths } from "#config/config-paths";
+import type { ApprovalChainConfigSnapshot } from "#config/owner";
 import type { FlatPermissionConfig } from "#config/config-schema";
 import { parseApprovalChainConfig } from "#config/schema";
 import { readFrontmatterMap } from "#config/yaml-frontmatter";
@@ -76,7 +77,7 @@ export interface PolicyLoaderOptions {
 }
 
 export interface PolicyLoader {
-  load(agentName?: string): PolicyLoaderView;
+  load(agentName?: string, configuration?: ApprovalChainConfigSnapshot): PolicyLoaderView;
 }
 
 /* ------------------------------------------------------------------ */
@@ -220,7 +221,7 @@ export function createPolicyLoader(options: PolicyLoaderOptions): PolicyLoader {
     return memo(entry, "mcp", () => parseMcpDocument(text));
   }
 
-  function loadView(requestedAgentName: string | undefined): PolicyLoaderView {
+  function loadView(requestedAgentName: string | undefined, configuration?: ApprovalChainConfigSnapshot): PolicyLoaderView {
     const projectAvailable = options.cwd.trim() !== "" && options.projectTrusted === true;
     const agentName = normalizeAgentName(requestedAgentName);
     const agentAvailable = agentName !== undefined && options.globalAgentsDir.trim() !== "";
@@ -252,7 +253,7 @@ export function createPolicyLoader(options: PolicyLoaderOptions): PolicyLoader {
     const mcpProjectMtime = readMcpProject === undefined ? undefined : mtimeOf(readMcpProject);
 
     const stamp = [
-      `g=${stampValue(globalMtime)}`,
+      `g=${configuration?.revision ?? stampValue(globalMtime)}`,
       `p=${projectAvailable ? stampValue(projectMtime) : "-"}`,
       `a=${agentFile === undefined ? "-" : stampValue(agentMtime)}`,
       `pa=${projectAgentFile === undefined ? "-" : stampValue(projectAgentMtime)}`,
@@ -264,11 +265,13 @@ export function createPolicyLoader(options: PolicyLoaderOptions): PolicyLoader {
     const messages: ConfigMessage[] = [];
 
     // Global scope: never invalid, never produces a message.
-    const globalScope = configScopeFor(options.paths.globalConfigFile, globalMtime);
+    const globalScope = configuration === undefined ? configScopeFor(options.paths.globalConfigFile, globalMtime)
+      : scopeFromPolicy(configuration.globalConfig.policy);
     scopes.global = globalScope.state === "valid" ? permissionScope(globalScope.permission) : EMPTY_SCOPE;
 
     if (projectAvailable) {
-      const projectScope = configScopeFor(options.paths.projectConfigFile, projectMtime);
+      const projectScope = configuration === undefined ? configScopeFor(options.paths.projectConfigFile, projectMtime)
+        : configuration.projectConfigInvalid ? { state: "invalid" as const } : scopeFromPolicy(configuration.projectConfig?.policy);
       if (projectScope.state === "invalid") {
         scopes.project = INVALID_SCOPE;
         messages.push(invalidScopeMessage(options.paths.projectConfigFile, PROJECT_INVALID_MESSAGE));
@@ -343,7 +346,7 @@ export function createPolicyLoader(options: PolicyLoaderOptions): PolicyLoader {
     });
   }
 
-  return { load: (agentName?: string): PolicyLoaderView => loadView(agentName) };
+  return { load: loadView };
 }
 
 /* ------------------------------------------------------------------ */
@@ -364,6 +367,12 @@ function nonEmptyPath(value: string | undefined): string | undefined {
 
 function stampValue(mtime: number | undefined): string {
   return mtime === undefined ? "missing" : String(mtime);
+}
+
+function scopeFromPolicy(policy: ApprovalChainConfigSnapshot["config"]["policy"]): ParsedConfigScope {
+  if (policy === undefined) return { state: "valid" };
+  const permission = Object.fromEntries(Object.entries(policy).filter(([surface]) => surface !== "shell")) as FlatPermissionConfig;
+  return { state: "valid", permission: freezePermission(permission) };
 }
 
 function permissionScope(permission: FlatPermissionConfig | undefined): PolicyScopeView {

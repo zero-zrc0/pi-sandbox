@@ -407,24 +407,6 @@ export function powerShellAccessFactsForView(
   return powerShellAccessFacts(call, view, options)?.byUnit;
 }
 
-async function bashAccessFacts(
-  call: CallState,
-  context: StepContext,
-  options: ModeNodeOptions,
-): Promise<ShellModeFacts | undefined> {
-  return bashFactsForView(call, context.bashPrograms?.[call.toolCallId], options);
-}
-
-/**
- * The view-based half of {@link bashAccessFacts}: the caller already holds the
- * per-call Bash view, so no step context is needed. The health rule is the same
- * one the node has always used — complete operations are the answer, an
- * incomplete parse merges the legacy whole-call facts so no proven access is
- * lost.
- *
- * Added for `chain/facts/shell.ts`, which projects facts for the responsibility
- * chain: this function exports the existing derivation, it does not change it.
- */
 export async function bashAccessFactsForView(
   call: CallState,
   view: BashProgramFactsView | undefined,

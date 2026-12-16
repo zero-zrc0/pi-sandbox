@@ -23,6 +23,7 @@
  */
 import type { ToolElevationRequest } from "./elevation";
 import type { JsonObject } from "../../json";
+import type { ShellAnalysis } from "../services/policy/shell-policy/facts";
 import type { Reason } from "./decision-reasons";
 
 /** Maximum analysis units accepted for one complete step. */
@@ -48,16 +49,17 @@ export type CallDecisionState = CallDecision | "unknown";
 export type ReviewDecision = "approve" | "deny" | "defer";
 
 /* ------------------------------------------------------------------ */
-/* Capture                                                             */
+/* Step input                                                         */
 /* ------------------------------------------------------------------ */
 
-export interface StepCaptureInput {
+export interface StepIdentity {
   readonly stepKey: string;
   readonly sessionId: string;
   readonly sourceEntryId: string;
-  readonly manifestRevision: number;
-  readonly complete: boolean;
-  readonly directCalls: readonly {
+}
+
+export interface StepInputDraft extends StepIdentity {
+  readonly calls: readonly {
     readonly toolCallId?: string;
     readonly parentToolCallId?: string;
     readonly toolName?: string;
@@ -66,7 +68,7 @@ export interface StepCaptureInput {
   }[];
 }
 
-export interface CapturedDirectCall {
+export interface ToolCallFacts {
   readonly toolCallId: string;
   readonly parentToolCallId?: string;
   readonly toolName: string;
@@ -74,28 +76,9 @@ export interface CapturedDirectCall {
   readonly hostExecutionRequest?: ToolElevationRequest;
 }
 
-export interface StepCapture {
-  readonly stepKey: string;
-  readonly sessionId: string;
-  readonly sourceEntryId: string;
-  readonly manifestRevision: number;
-  readonly complete: true;
-  readonly directCalls: readonly CapturedDirectCall[];
+export interface StepInput extends StepIdentity {
+  readonly calls: readonly ToolCallFacts[];
 }
-
-export type CaptureFailure =
-  | "invalid-capture"
-  | "incomplete-step"
-  | "empty-step"
-  | "missing-call-identity"
-  | "invalid-call-facts"
-  | "invalid-arguments"
-  | "duplicate-tool-call-id"
-  | "call-limit-exceeded";
-
-export type CaptureStepResult =
-  | { readonly ok: true; readonly capture: StepCapture }
-  | { readonly ok: false; readonly reason: CaptureFailure };
 
 /* ------------------------------------------------------------------ */
 /* Prepared step state                                                 */
@@ -146,6 +129,12 @@ export interface CallState {
   readonly review?: CallReviewRecord;
   /** Analysis metadata only: shell segments and their described facts. */
   readonly units: readonly UnitState[];
+  /** Parser evidence consumed by the built-in policy. */
+  readonly bashProgram?: BashProgramFactsView;
+  readonly powerShellProgram?: import("../services/tool-analysis/access-intent/powershell/analysis").PowerShellProgramFactsView;
+  readonly shellAnalysis?: ShellAnalysis;
+  readonly selectedFilePath?: string;
+  readonly selectedShellTarget?: string;
 }
 
 export interface StepState {
@@ -157,7 +146,6 @@ export interface StepState {
 }
 
 export type PrepareFailure =
-  | "invalid-capture"
   | "invalid-unit"
   | "unit-limit-exceeded"
   | "unknown-tool-call-id"
@@ -261,7 +249,6 @@ export interface NodeSubmission {
 }
 
 export type ApplyFailure =
-  | "invalid-state"
   | "invalid-node"
   | "invalid-result"
   | "invalid-decision"
@@ -319,7 +306,6 @@ export type CallReviewRequest = { readonly toolCallId: string } & (
 );
 
 export type MapCallReviewFailure =
-  | "invalid-state"
   | "invalid-node"
   | "invalid-decision"
   | "unknown-tool-call-id"
@@ -340,15 +326,12 @@ export interface FinalCallResult {
   readonly sessionId: string;
   readonly toolCallId: string;
   readonly revision: number;
-  readonly generation: number;
+
   readonly decision: "allow" | "deny" | "escalate";
   readonly reasons: readonly CallReason[];
-  readonly publishedAt: number;
-  readonly expiresAt: number;
 }
 
 export type PublishFailure =
-  | "invalid-state"
   | "invalid-lifecycle"
   | "unknown-tool-call-id"
   | "duplicate-tool-call-id"

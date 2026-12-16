@@ -1,12 +1,12 @@
 import {
   MAX_STEP_UNITS,
   MAX_UNITS_PER_CALL,
-  type CapturedDirectCall,
-  type StepCapture,
+  type ToolCallFacts,
+  type StepInput,
   type UnitPreparation,
+  type UnitState,
 } from "#approve-chain/contracts";
-import type { ChainNode, StepContext } from "#approve-chain/runtime/run-step-chain";
-import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
+import { AnalysisNode } from "./node";
 import { BashProgram } from "#approve-chain/services/tool-analysis/access-intent/bash/program";
 import { bashPathFacts } from "#approve-chain/services/tool-analysis/access-intent/bash/bash-path-resolver";
 import type { SyntaxParser } from "#approve-chain/services/tool-analysis/access-intent/bash/parser";
@@ -19,20 +19,6 @@ import {
 import { powerShellUnitId } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
-
-/**
- * Structure analysis.
- *
- * The host calls {@link analyzeStep} before `runStepChain`/`prepareStep`: the
- * frozen capture keeps every original call and argument, while this module
- * derives the analysis units the chain initialises as ask. Units are never new tool
- * calls; their ids are deterministic for one frozen call so later nodes can
- * map their own facts back onto the same unit.
- *
- * The node itself deliberately returns no decisions. Initial ask state is owned
- * by `prepareStep`; an analysis node that returned allow/deny would turn
- * structure into policy.
- */
 
 export interface StructureAnalysisOptions {
   /** Working directory used to resolve shell path facts; defaults to process.cwd(). */
@@ -58,7 +44,7 @@ export interface StructureAnalysisOptions {
 
 /** The call facts a {@link BashProgramProvider} answers for. */
 export type BashProgramRequest = Pick<
-  CapturedDirectCall,
+  ToolCallFacts,
   "toolCallId" | "toolName" | "arguments"
 >;
 
@@ -73,7 +59,7 @@ export type BashProgramProvider = (
 ) => Promise<BashProgram | undefined>;
 
 export type PowerShellProgramRequest = Pick<
-  CapturedDirectCall,
+  ToolCallFacts,
   "toolCallId" | "toolName" | "arguments"
 >;
 
@@ -85,7 +71,7 @@ const SHELL_TOOL_NAMES = new Set(["bash", "shell"]);
 const MAX_REASON_TEXT = 160;
 
 function shellCommandOf(
-  call: Pick<CapturedDirectCall, "toolName" | "arguments">,
+  call: Pick<ToolCallFacts, "toolName" | "arguments">,
 ): string | undefined {
   if (!SHELL_TOOL_NAMES.has(call.toolName)) return undefined;
   const command = call.arguments.command;
@@ -93,7 +79,7 @@ function shellCommandOf(
 }
 
 function powerShellCommandOf(
-  call: Pick<CapturedDirectCall, "toolName" | "arguments">,
+  call: Pick<ToolCallFacts, "toolName" | "arguments">,
 ): string | undefined {
   if (call.toolName !== "powershell") return undefined;
   const command = call.arguments.command;
@@ -115,11 +101,10 @@ function analysisUnitId(
 }
 
 function wholeUnit(
-  call: CapturedDirectCall,
+  call: ToolCallFacts,
   reason: string,
-): UnitPreparation {
+): UnitState {
   return Object.freeze({
-    toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}:whole`,
     reason: clip(reason),
   });
@@ -254,7 +239,7 @@ async function powerShellFragments(
  * instead of inventing a second unit registry.
  */
 export async function fragmentsForCall(
-  call: Pick<CapturedDirectCall, "toolCallId" | "toolName" | "arguments">,
+  call: Pick<ToolCallFacts, "toolCallId" | "toolName" | "arguments">,
   options: StructureAnalysisOptions = {},
 ): Promise<readonly CallFragment[]> {
   const powershellCommand = powerShellCommandOf(call);
@@ -273,15 +258,14 @@ export async function fragmentsForCall(
 }
 
 async function unitsForCall(
-  call: CapturedDirectCall,
+  call: ToolCallFacts,
   options: StructureAnalysisOptions,
-): Promise<readonly UnitPreparation[]> {
+): Promise<readonly UnitState[]> {
   const powershellCommand = powerShellCommandOf(call);
   if (powershellCommand !== undefined) {
     const parsed = await powerShellFragments(call, powershellCommand, options);
     return parsed.fragments.map((fragment, index) => Object.freeze({
-      toolCallId: call.toolCallId,
-      unitId: fragment.unitId,
+        unitId: fragment.unitId,
       reason: clip(fragment.whole
         ? `structure:analysis-incomplete:${parsed.incomplete ?? "whole-call"}`
         : `structure:powershell:${index}:${fragment.text}`),
@@ -293,7 +277,6 @@ async function unitsForCall(
   }
   const parsed = await bashFragments(call, command, options);
   return parsed.fragments.map((fragment, index) => Object.freeze({
-    toolCallId: call.toolCallId,
     unitId: fragment.unitId,
     reason: clip(fragment.whole
       ? `structure:analysis-incomplete:${parsed.incomplete ?? "whole-call"}`
@@ -307,17 +290,27 @@ async function unitsForCall(
  * whole-call unit rather than dropping or character-splitting the command.
  */
 export async function analyzeStep(
-  capture: StepCapture,
+  capture: StepInput,
   options: StructureAnalysisOptions = {},
 ): Promise<readonly UnitPreparation[]> {
-  const units: UnitPreparation[] = [];
-  for (const call of capture.directCalls) {
-    units.push(...await unitsForCall(call, options));
+  const units = await analyzeCallUnits(capture, options);
+  return Object.freeze([...units].flatMap(([toolCallId, entries]) =>
+    entries.map(unit => Object.freeze({ toolCallId, ...unit }))));
+}
+
+export async function analyzeCallUnits(
+  capture: StepInput,
+  options: StructureAnalysisOptions = {},
+): Promise<ReadonlyMap<string, readonly UnitState[]>> {
+  const units = new Map<string, readonly UnitState[]>();
+  let count = 0;
+  for (const call of capture.calls) {
+    const callUnits = await unitsForCall(call, options);
+    count += callUnits.length;
+    if (count > MAX_STEP_UNITS) throw new RangeError("analysis produced more units than one step accepts");
+    units.set(call.toolCallId, Object.freeze(callUnits));
   }
-  if (units.length > MAX_STEP_UNITS) {
-    throw new RangeError("analysis produced more units than one step accepts");
-  }
-  return Object.freeze(units);
+  return units;
 }
 
 /**
@@ -398,13 +391,6 @@ export function createPowerShellProgramProvider(
   };
 }
 
-/**
- * The fixed front node. It exists so the built-in order is explicit; initial
- * ask state was already established from {@link analyzeStep}'s output, and this
- * node never changes a unit's decision.
- */
-export function createStructureAnalysisNode(): ChainNode {
-  return createBuiltinApprovalNode("builtin/structure-analysis", {
-    evaluate: (_context: StepContext) => ({ decisions: [] }),
-  });
+export function createStructureAnalysisNode(): AnalysisNode {
+  return new AnalysisNode();
 }

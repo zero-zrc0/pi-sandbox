@@ -1,3 +1,4 @@
+import type { BuiltinApprovalNode } from "../approval-node";
 import {
   mapCallReview,
   type CallReviewEntry,
@@ -7,7 +8,7 @@ import {
 } from "#approve-chain/contracts";
 import { applyNodeResult } from "#approve-chain/contracts/apply";
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
-import type { ChainNode, NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
+import type { NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { BUILTIN_CLASSIFIER_APPROVER_NODE } from "#approve-chain/nodes/ids";
 import { pendingCalls } from "#approve-chain/nodes/pending-calls";
@@ -28,7 +29,6 @@ import {
   type ReviewerSessionFacts,
 } from "#approve-chain/services/context";
 import { classifyCustomJudge } from "#approve-chain/nodes/classifier-approver/custom";
-import { shellTargetReview } from "#approve-chain/services/tool-analysis/shell-target-review";
 import type {
   DecisionApproverNodeDependencies,
   DecisionGuidanceSelection,
@@ -45,7 +45,7 @@ import { awaitSignal } from "#approve-chain/nodes/llm-approver/runtime";
  */
 export const CLASSIFIER_APPROVER_NODE_ID = BUILTIN_CLASSIFIER_APPROVER_NODE;
 
-export interface ClassifierApproverNode extends ChainNode {
+export interface ClassifierApproverNode extends BuiltinApprovalNode {
   dispose(): void;
 }
 
@@ -223,12 +223,9 @@ export function createClassifierApproverNode(
     }
   }
 
-  function stopReason(signal: AbortSignal, deadline: number | null): string | undefined {
+  function stopReason(signal: AbortSignal): string | undefined {
     if (disposed) return "disposed";
     if (signal.aborted) return "cancelled";
-    if (deadline !== null && (!Number.isFinite(deadline) || now() >= deadline)) {
-      return "deadline-exceeded";
-    }
     return undefined;
   }
 
@@ -345,21 +342,14 @@ export function createClassifierApproverNode(
     profile: DecisionClassifierProfile,
     context: ClassifierContext,
     signal: AbortSignal,
-    deadline: number | null,
     owner: string,
     metrics: Pick<import("#approve-chain/nodes/classifier-approver/types").DecisionClassifierEvent,
       "pendingCalls" | "budgetTokens" | "windowTokens" | "requestTokens" | "contextUpdate" | "trimmed" | "historyOmitted" | "supplementaryCount">,
   ): Promise<ClassifyResult> {
-    const stop = stopReason(signal, deadline);
+    const stop = stopReason(signal);
     if (stop) return { kind: "cancelled", reason: stop };
 
-    const timeoutLimit = Math.max(
-      1,
-      Math.min(
-        profile.timeoutMs,
-        deadline === null ? Number.POSITIVE_INFINITY : Math.max(1, deadline - now()),
-      ),
-    );
+    const timeoutLimit = Math.max(1, profile.timeoutMs);
     const controller = new AbortController();
     activeClassifications.add(controller);
     const onAbort = (): void => controller.abort();
@@ -406,7 +396,7 @@ export function createClassifierApproverNode(
       }
       if (raced.kind === "result" && raced.result.stopReason === "aborted") {
         return signal.aborted || disposed
-          ? { kind: "cancelled", reason: stopReason(signal, deadline) ?? "cancelled" }
+          ? { kind: "cancelled", reason: stopReason(signal) ?? "cancelled" }
           : timedOut
             ? { kind: "error", reason: "timeout" }
             : { kind: "cancelled", reason: "cancelled" };
@@ -426,7 +416,7 @@ export function createClassifierApproverNode(
       if (calls.length === 0) return { decisions: [] };
       let requests = 0;
       try {
-        const initialStop = stopReason(step.signal, step.deadlineAt);
+        const initialStop = stopReason(step.signal);
         if (initialStop) throw new Error(initialStop);
 
         let facts: ReviewerSessionFacts | undefined;
@@ -437,7 +427,7 @@ export function createClassifierApproverNode(
         }
         if (facts === undefined) throw new Error("session-context-unavailable");
         if (facts.mode !== "auto-review") return { decisions: [] };
-        const afterResolve = stopReason(step.signal, step.deadlineAt);
+        const afterResolve = stopReason(step.signal);
         if (afterResolve) throw new Error(afterResolve);
 
         const profile = deps.resolveProfile(facts.view.owner);
@@ -469,27 +459,22 @@ export function createClassifierApproverNode(
           budgetTokens: profile.kind === "pi-classifier" && profile.model.api === "llama-cpp-classify"
             ? Math.max(1, Math.floor(Math.min(configuredBudget, modelWindow) / 2)) : Math.min(configuredBudget, modelWindow),
           signal: step.signal,
-          ...(step.deadlineAt === null ? {} : { deadline: step.deadlineAt }),
         });
         if (!begun.ok) throw new Error(`context-${begun.reason}`);
         const selection = begun.selection;
 
         const node = { id: step.node.id, priority: step.node.priority };
-        const stop = stopReason(step.signal, step.deadlineAt);
+        const stop = stopReason(step.signal);
         if (stop) throw new Error(stop);
         verifyFacts(facts, calls);
-        const callMaterials = calls.map(call => projectCallMaterial(call, shellTargetReview({
-          call,
-          ...(step.bashPrograms?.[call.toolCallId] === undefined ? {} : { bashView: step.bashPrograms[call.toolCallId] }),
-          ...(step.powershellPrograms?.[call.toolCallId] === undefined ? {} : { powershellView: step.powershellPrograms[call.toolCallId] }),
-        })));
+        const callMaterials = calls.map(call => projectCallMaterial(call, call.shellAnalysis?.targets));
         const classifierContext = contextFor({
           selection, calls: callMaterials, facts, profile, guidance,
           ...(projectRules === undefined ? {} : { projectRules }),
         });
         requests += 1;
         const response = await classifyOnce(
-          profile, classifierContext, step.signal, step.deadlineAt, facts.view.owner,
+          profile, classifierContext, step.signal, facts.view.owner,
           { pendingCalls: calls.length, budgetTokens: Math.min(configuredBudget, modelWindow),
             windowTokens: Math.ceil(classifierWindowQuarters(classifierContext, profile) / 4),
             requestTokens: measureRequestTokens(classifierContext), contextUpdate: selection.update, trimmed: selection.trimmed,

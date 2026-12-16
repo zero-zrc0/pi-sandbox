@@ -112,7 +112,7 @@ async function factsForCall(
   options: RuleFactsOptions,
   nodeOptions: RulesNodeOptions,
 ): Promise<readonly RuleUnitFacts[]> {
-  const selectedPath = context.selectedFilePaths?.[call.toolCallId];
+  const selectedPath = call.selectedFilePath;
   const ruleCall = selectedPath === undefined ? call : { ...call, arguments: { ...call.arguments, path: selectedPath } };
   return options.resolveFacts !== undefined
     ? options.resolveFacts(call, context)

@@ -5,6 +5,9 @@ import type {
   EffectiveNodeConfiguration,
 } from "#approve-chain/contracts";
 export { ApprovalNode } from "../approve-chain/nodes/approval-node";
+export type { ApprovalCallView, ApprovalStepView } from "../approve-chain/nodes/approval-node";
+export type { NodeResult, UnitState as ApprovalUnitView } from "#approve-chain/contracts";
+export type { ShellAnalysis, ProgramInvocation, ShellOperationFact } from "#approve-chain/services/policy/shell-policy/facts";
 
 export interface ApprovalPermissionQuery {
   checkPermission(toolName: string, command?: string): {

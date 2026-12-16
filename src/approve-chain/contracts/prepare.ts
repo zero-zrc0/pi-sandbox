@@ -1,7 +1,5 @@
 import { freezeJson, type JsonValue } from "../../json";
 import {
-  CAPTURES,
-  STATES,
   freezeTree,
   hasExactKeys,
   isRecord,
@@ -13,8 +11,9 @@ import {
   MAX_UNITS_PER_CALL,
   type CallState,
   type PrepareStepResult,
-  type StepCapture,
+  type StepInput,
   type UnitPreparation,
+  type UnitState,
 } from "./types";
 
 /**
@@ -24,10 +23,9 @@ import {
  * call, rewrite the original call or create a new tool call.
  */
 export function prepareStep(
-  capture: StepCapture,
+  capture: StepInput,
   units: readonly UnitPreparation[],
 ): PrepareStepResult {
-  if (!CAPTURES.has(capture)) return { ok: false, reason: "invalid-capture" };
 
   let data: JsonValue;
   try {
@@ -39,9 +37,8 @@ export function prepareStep(
   if (data.length === 0) return { ok: false, reason: "action-without-unit" };
   if (data.length > MAX_STEP_UNITS) return { ok: false, reason: "unit-limit-exceeded" };
 
-  const callsById = new Map(capture.directCalls.map((call) => [call.toolCallId, call]));
-  const seenUnits = new Set<string>();
-  const grouped = new Map<string, UnitPreparation[]>();
+  const callsById = new Map(capture.calls.map((call) => [call.toolCallId, call]));
+  const grouped = new Map<string, UnitState[]>();
 
   for (const candidate of data) {
     if (!isRecord(candidate)) return { ok: false, reason: "invalid-unit" };
@@ -57,32 +54,40 @@ export function prepareStep(
     if (reason.length > MAX_REASON_LENGTH) return { ok: false, reason: "invalid-unit" };
     const call = callsById.get(toolCallId);
     if (!call) return { ok: false, reason: "unknown-tool-call-id" };
-    if (seenUnits.has(unitId)) return { ok: false, reason: "duplicate-unit" };
-    seenUnits.add(unitId);
     const list = grouped.get(toolCallId) ?? [];
-    list.push(freezeTree({ toolCallId, unitId, reason }));
+    list.push(freezeTree({ unitId, reason }));
     grouped.set(toolCallId, list);
   }
 
-  for (const call of capture.directCalls) {
-    const callUnits = grouped.get(call.toolCallId);
-    if (!callUnits || callUnits.length === 0) {
-      return { ok: false, reason: "action-without-unit" };
-    }
-    if (callUnits.length > MAX_UNITS_PER_CALL) {
-      return { ok: false, reason: "unit-limit-exceeded" };
+  return prepareAnalyzedCalls(capture, grouped);
+}
+
+/** Initialize approval state from units belonging to each analyzed call. */
+export function prepareAnalyzedCalls(
+  capture: StepInput,
+  units: ReadonlyMap<string, readonly UnitState[]>,
+): PrepareStepResult {
+  let count = 0;
+  for (const call of capture.calls) {
+    const callUnits = units.get(call.toolCallId);
+    if (callUnits === undefined || callUnits.length === 0) return { ok: false, reason: "action-without-unit" };
+    count += callUnits.length;
+    if (callUnits.length > MAX_UNITS_PER_CALL || count > MAX_STEP_UNITS) return { ok: false, reason: "unit-limit-exceeded" };
+    const ids = new Set<string>();
+    for (const unit of callUnits) {
+      if (!nonEmptyString(unit.unitId) || !nonEmptyString(unit.reason) || unit.reason.length > MAX_REASON_LENGTH) {
+        return { ok: false, reason: "invalid-unit" };
+      }
+      if (ids.has(unit.unitId)) return { ok: false, reason: "duplicate-unit" };
+      ids.add(unit.unitId);
     }
   }
 
-  const calls: CallState[] = capture.directCalls.map((call) => {
-    const callUnits = grouped.get(call.toolCallId)!;
-    const unitStates = callUnits.map((unit) => freezeTree({
-      unitId: unit.unitId,
-      reason: unit.reason,
-    }));
+  const calls: CallState[] = capture.calls.map((call) => {
+    const unitStates = units.get(call.toolCallId)!.map(({ unitId, reason }) => freezeTree({ unitId, reason }));
     // The call starts undecided. The analysis reason is kept as the initial
     // history description only; it is not a decision.
-    const analysisReason = clipAnalysisReason(callUnits.map((unit) => unit.reason).join("; "));
+    const analysisReason = clipAnalysisReason(unitStates.map((unit) => unit.reason).join("; "));
     return freezeTree({
       toolCallId: call.toolCallId,
       ...(call.parentToolCallId === undefined
@@ -115,7 +120,6 @@ export function prepareStep(
     calls,
   };
   const state = freezeTree(facts);
-  STATES.add(state);
   return { ok: true, state };
 }
 

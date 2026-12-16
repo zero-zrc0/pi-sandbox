@@ -123,7 +123,6 @@ function classifierModelOf(
 }
 
 interface HarnessOptions {
-  readonly generation?: number;
   readonly effectiveNodes?: readonly EffectiveNode[];
   readonly approver?: ApproverConfig;
   readonly models?: Readonly<Record<string, Model<Api>>>;
@@ -187,7 +186,6 @@ function harness(options: HarnessOptions = {}): Harness {
   });
 
   const input: ModelAssemblyInput = {
-    generation: options.generation ?? 3,
     effectiveNodes: options.effectiveNodes ?? BOTH_ENABLED,
     approver: options.approver ?? { provider: "anthropic", modelId: "approver-model" },
     registry: { find, findClassifier },
@@ -249,14 +247,12 @@ function profileOf(h: Harness): LlmReviewerProfile {
 describe("assembly enabled state", () => {
   it("binds only the enabled model node and keeps post/null positions", () => {
     const h = harness({
-      generation: 9,
       effectiveNodes: [
         effectiveNode("builtin/llm-approver", true),
         effectiveNode("builtin/classifier-approver", false),
       ],
     });
 
-    expect(h.assembly.generation).toBe(9);
     expect(h.assembly.nodes).toHaveLength(1);
     expect(h.assembly.nodes[0]?.position).toBe("post");
     expect(h.assembly.nodes[0]?.priority).toBeNull();
@@ -883,7 +879,7 @@ describe("llm dependency wiring", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Audit events are forever bound to the generation of their assembly (§5)
+// Audit events follow the lifetime of their assembly (§5)
 // ---------------------------------------------------------------------------
 
 const LLM_EVENT = {
@@ -903,31 +899,29 @@ const DECISION_EVENT = {
 } as const;
 
 describe("model node event audit", () => {
-  it("tags both node events with the assembly generation", () => {
+  it("forwards audit events from both model nodes", () => {
     const events: ModelNodeEvent[] = [];
-    const h = harness({ generation: 7, onEvent: (event) => events.push(event) });
+    const h = harness({ onEvent: (event) => events.push(event) });
 
     h.llmDeps().onEvent?.(LLM_EVENT);
     h.decisionDeps().onEvent?.(DECISION_EVENT);
 
     expect(events).toEqual([
-      { ...LLM_EVENT, generation: 7 },
-      { ...DECISION_EVENT, generation: 7 },
+      LLM_EVENT,
+      DECISION_EVENT,
     ]);
-    expect("generation" in LLM_EVENT).toBe(false);
   });
 
-  it("keeps each assembly bound to its own generation across a later reload", () => {
+  it("ignores events from an assembly after it is closed", () => {
     const events: ModelNodeEvent[] = [];
     const first = harness({
-      generation: 1,
       effectiveNodes: LLM_ONLY,
       onEvent: (event) => events.push(event),
     });
     const firstDeps = first.llmDeps();
+    first.assembly.dispose();
 
     const second = harness({
-      generation: 2,
       effectiveNodes: LLM_ONLY,
       onEvent: (event) => events.push(event),
     });
@@ -936,7 +930,7 @@ describe("model node event audit", () => {
     firstDeps.onEvent?.(LLM_EVENT);
     second.llmDeps().onEvent?.(LLM_EVENT);
 
-    expect(events.map((event) => event.generation)).toEqual([1, 2]);
+    expect(events).toEqual([LLM_EVENT]);
   });
 
   it("omits event audit when no observer is injected", () => {

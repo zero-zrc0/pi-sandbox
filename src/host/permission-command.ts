@@ -100,7 +100,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               continue;
             }
 
-            let result: ReturnType<ApprovalChainConfigOwner["update"]>;
+            let result: ReturnType<ApprovalChainConfigOwner["saveChanges"]>;
             let strictApprovalChangedForSettings = false;
             let requestedStrictApproval: boolean | undefined;
             if (action === "experiments") {
@@ -138,7 +138,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
                 if (wantSandbox && sandboxRuntime.state().status !== "ready") await prepareSandboxRuntime(sandboxRuntime, ctx);
                 continue;
               }
-              result = runtime.owner.update(
+              result = runtime.owner.saveChanges(
                 (current) => applyExperiments(current, {
                   decision: appliedDecision,
                   sandboxEnabled: wantSandbox,
@@ -153,7 +153,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               // Approver model with the Decision reviewer active: pick the classifier (judge).
               const chosen = await selectDecisionJudge(ctx, config.judge);
               if (chosen === undefined) continue;
-              result = runtime.owner.update(
+              result = runtime.owner.saveChanges(
                 (current) => applyExperiments(
                   current,
                   { decision: true },
@@ -185,7 +185,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               }
               const chosen = selected === "session" ? undefined : models[Number(selected)];
               if (selected !== "session" && chosen === undefined) continue;
-              result = runtime.owner.update((current) => {
+              result = runtime.owner.saveChanges((current) => {
                 const { provider: _provider, model: _model, judge: _judge, ...rest } = current.approver;
                 return {
                   ...current,
@@ -210,13 +210,6 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               continue;
             }
             if (!(await host.reload(ctx))) {
-              // The candidate was not committed; resync the snapshot from
-              // disk so later menu iterations read the persisted state
-              // instead of stale pre-update state (which a later approver
-              // model save would write back as decision disabled).
-              runtime.owner.reload({ sessionId: runtime.id });
-              const persistedConfig = runtime.owner.snapshot({ sessionId: runtime.id }).config;
-              bypass.syncMode(persistedConfig.mode, runtime.id, persistedConfig.experimental.sandboxEnabled);
               notify(ctx, "Settings saved, but approval chain reload failed.", "warning");
             } else {
               const effectiveConfig = runtime.owner.snapshot({ sessionId: runtime.id }).config;
@@ -234,7 +227,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               if (strictApprovalChangedForSettings && effectiveStrictApproval !== requestedStrictApproval) {
                 notify(ctx, "Project shell policy still requires strict approval.", "warning");
               } else {
-                notify(ctx, "Permission settings saved.", "info");
+                notify(ctx, "Permission settings saved for the next turn.", "info");
               }
             }
           } catch (error) {
@@ -258,10 +251,8 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
         const index = choices.indexOf(selected);
         const mode = modes[index]?.[0];
         if (mode === undefined) return;
-        runtime.owner.setSessionMode(runtime.id, mode);
         host.setSessionMode(runtime.id, mode);
-        bypass.syncMode(mode, runtime.id, runtime.owner.snapshot({ sessionId: runtime.id }).config.experimental.sandboxEnabled);
-        notify(ctx, `Approval mode set to "${mode}" for the current session only.`, "info");
+        notify(ctx, `Approval mode "${mode}" applies from the next turn of this session.`, "info");
         return;
       }
 

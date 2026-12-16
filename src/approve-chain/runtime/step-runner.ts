@@ -1,40 +1,22 @@
+import { prepareAnalyzedCalls } from "../contracts/prepare";
 /**
  * Step runner.
  *
  * One chain run per step, one join promise per direct call. The runner owns the
- * host-side lifecycle: begin validation, generation fencing, capacity, abort
- * linking, result publication into the per-call joins,
- * invalidation, deferred-learning release and the audit envelope around the
- * injected chain runtime.
+ * host-side lifecycle: begin validation, capacity, abort
+ * linking, per-call results, invalidation and deferred-learning release.
  *
- * The chain runtime is an injected port, so this module never imports the
- * runtime/contracts implementation as a value: capture, units, nodes and
- * results are treated as plain frozen data and only their shared shapes are
- * imported as types.
+ * The host validates the tool events before reserving a step. The runner
+ * owns call settlement and passes the initialized state to the node chain.
  */
+import type { ChainCompletion, ChainRunStatus, NodeBinding, RunStepChainInput, RunStepChainResult } from "#approve-chain/runtime/run-step-chain";
+import { adoptCallStates, createStepCalls, type Call, type PreparedCall } from "./step-calls";
 import type {
-  ChainAuditEntry,
-  ChainReviewChange,
-  ChainRunStatus,
-  ChainCallChange,
-  HumanApprover,
-  NodeBinding,
-  RunStepChainInput,
-  RunStepChainResult,
-  SessionReviewPort,
-  StepAuditEvent,
-} from "#approve-chain/runtime/run-step-chain";
-export type { StepAuditEvent } from "#approve-chain/runtime/run-step-chain";
-import { StepDelivery } from "./step-delivery";
-import type {
-  BashProgramFactsView,
   FinalCallResult,
-  StepCapture,
+  StepIdentity,
+  StepInput,
   StepState,
-  UnitPreparation,
-  Reason,
 } from "#approve-chain/contracts";
-import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import type {
   LearningFinalizeInput,
   ReviewerMode,
@@ -43,18 +25,12 @@ import type {
 
 /** Internal bounds for a session's running approval steps. */
 export interface StepRunnerLimits {
-  readonly nodeTimeoutMs: number;
-  readonly resultTtlMs: number;
-  readonly stepDeadlineMs: number;
   readonly maxActiveSteps: number;
   readonly maxPendingCalls: number;
 }
 
 /** Internal host boundaries. */
 export const STEP_RUNNER_LIMITS: Readonly<StepRunnerLimits> = Object.freeze({
-  nodeTimeoutMs: 30_000,
-  resultTtlMs: 5 * 60_000,
-  stepDeadlineMs: 5 * 60_000,
   maxActiveSteps: 64,
   maxPendingCalls: 512,
 });
@@ -62,31 +38,28 @@ export const STEP_RUNNER_LIMITS: Readonly<StepRunnerLimits> = Object.freeze({
 export type StepBlockedReason =
   | "aborted"
   | "disposed"
-  | "deadline"
   | "invalid-input"
-  | "generation-stale"
   | "capture-mismatch"
   | "unknown-step"
   | "unknown-call"
   | "chain-failed"
   | "chain-cancelled"
-  | "chain-deadline"
   | "approval-unavailable"
   | "no-result"
   | "capacity"
   | "duplicate-step"
-  | "duplicate-call"
-  | "expired";
+  | "duplicate-call";
 
-export type StepOutcome =
-  | { readonly decision: "allow" | "deny" | "escalate"; readonly result: FinalCallResult }
+export type ApproveResult =
+  | FinalCallResult
   | { readonly decision: "blocked"; readonly reason: StepBlockedReason };
 
+export type StepOutcome = ApproveResult;
+
 export interface StepBeginInput {
-  readonly capture: StepCapture;
-  readonly units: readonly UnitPreparation[];
+  readonly step: StepInput;
+  readonly callUnits: Parameters<typeof prepareAnalyzedCalls>[1];
   readonly nodes: readonly NodeBinding[];
-  readonly generation: number;
   /**
    * The directory the step was prepared in. Every later join of the step, and
    * every retained result, answers only while the caller asks from it.
@@ -94,16 +67,15 @@ export interface StepBeginInput {
   readonly cwd: string;
   readonly mode: ReviewerMode;
   readonly sessionFacts: ReviewerSessionFacts;
-  readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
-  readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
-  readonly selectedFilePaths?: Readonly<Record<string, string>>;
-  readonly selectedShellTargets?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
-  readonly deadlineAt?: number | null;
-  readonly human?: HumanApprover;
-  /** The host session memory, checked as a scoped review for pending asks. */
-  readonly sessionReviews?: SessionReviewPort;
   readonly onFinal?: (result: FinalCallResult, state: StepState) => void;
+}
+
+type StepPrepareInput = Pick<StepBeginInput, "step" | "cwd" | "mode" | "signal">;
+type StepStartInput = Omit<StepBeginInput, keyof StepPrepareInput | "callUnits"> & { readonly state: StepState };
+
+export interface PreparedApprovalStep extends StepHandle {
+  start(input: StepStartInput): void;
 }
 
 export type StepBeginOk = { readonly ok: true; readonly handle: StepHandle };
@@ -111,17 +83,18 @@ export type StepBeginFailure = {
   readonly ok: false;
   readonly reason:
     | "invalid-input"
-    | "generation-stale"
-    | "capture-mismatch"
+      | "capture-mismatch"
     | "capacity"
     | "duplicate-step";
 };
 export type StepBeginResult = StepBeginOk | StepBeginFailure;
 
-export interface StepHandle {
-  readonly stepKey: string;
-  readonly generation: number;
+export interface StepHandle extends StepIdentity {
   readonly done: Promise<readonly StepOutcome[]>;
+  readonly signal: AbortSignal;
+  readonly calls: readonly Call[];
+  call(toolCallId: string): Call | undefined;
+  cancel(reason?: StepBlockedReason): void;
   join(
     toolCallId: string,
     options?: { readonly signal?: AbortSignal; readonly cwd?: string },
@@ -135,13 +108,13 @@ export interface StepRunnerLearningPort {
 }
 
 export interface StepRunnerOptions {
-  readonly runChain: (input: RunStepChainInput) => Promise<RunStepChainResult>;
-  readonly now?: () => number;
+  readonly runChain: (input: RunStepChainInput) => Promise<ChainCompletion | RunStepChainResult>;
   readonly learning?: StepRunnerLearningPort;
-  readonly onAudit?: (event: StepAuditEvent) => void;
 }
 
 export interface StepRunner {
+  /** Reserve each call's result promise before analysis starts. */
+  prepare(input: StepPrepareInput): { readonly ok: true; readonly handle: PreparedApprovalStep } | StepBeginFailure;
   begin(input: StepBeginInput): StepBeginResult;
   /** Active steps only. */
   hasStep(stepKey: string): boolean;
@@ -169,8 +142,8 @@ const REVIEWER_MODES: readonly ReviewerMode[] = [
   "full-access",
 ];
 
-/** Structural capture check: the runner only relies on plain frozen data. */
-function isCaptureLike(value: unknown): value is StepCapture {
+/** Validate the batch identifiers before reserving result slots. */
+function validStepInput(value: unknown): value is StepInput {
   if (!isRecord(value)) return false;
   if (
     !nonEmptyString(value.stepKey) ||
@@ -179,11 +152,7 @@ function isCaptureLike(value: unknown): value is StepCapture {
   ) {
     return false;
   }
-  if (!Number.isSafeInteger(value.manifestRevision) || (value.manifestRevision as number) < 0) {
-    return false;
-  }
-  if (value.complete !== true) return false;
-  const directCalls = value.directCalls;
+  const directCalls = value.calls;
   if (!Array.isArray(directCalls) || directCalls.length === 0) return false;
   const seen = new Set<string>();
   for (const call of directCalls) {
@@ -194,22 +163,11 @@ function isCaptureLike(value: unknown): value is StepCapture {
   return true;
 }
 
-function isValidBeginInput(input: StepBeginInput): boolean {
+function isValidPrepareInput(input: StepPrepareInput): boolean {
   if (!isRecord(input)) return false;
-  if (!isCaptureLike(input.capture)) return false;
-  if (!Array.isArray(input.units) || !Array.isArray(input.nodes)) return false;
-  if (!Number.isSafeInteger(input.generation) || input.generation < 0) return false;
+  if (!validStepInput(input.step)) return false;
   if (!nonEmptyString(input.cwd)) return false;
   if (!REVIEWER_MODES.includes(input.mode)) return false;
-  if (!isRecord(input.sessionFacts) || !isRecord(input.sessionFacts.view)) return false;
-  const deadlineAt = input.deadlineAt;
-  if (
-    deadlineAt !== undefined &&
-    deadlineAt !== null &&
-    (!Number.isSafeInteger(deadlineAt) || deadlineAt < 0)
-  ) {
-    return false;
-  }
   return true;
 }
 
@@ -217,66 +175,18 @@ function blocked(reason: StepBlockedReason): StepOutcome {
   return Object.freeze({ decision: "blocked" as const, reason });
 }
 
-const AUDIT_OMISSION = "…";
-
-/**
- * Host-side audit redaction: a reason may describe the structural category but
- * a Bash command fragment (after `command:` or a backtick-quoted command) never
- * reaches the audit sink.
- */
-function sanitizeAuditText(reason: string): string {
-  return reason
-    .replace(/`[^`\n]*`/g, AUDIT_OMISSION)
-    .replace(/(command\s*:)[^\n]*/gi, `$1 ${AUDIT_OMISSION}`)
-    // The structure-analysis node embeds the analyzed Bash fragment after the
-    // unit index; the audit keeps only the category.
-    .replace(/^(structure:bash:\d+):[\s\S]*$/, `$1:${AUDIT_OMISSION}`);
-}
-
-export function sanitizeAuditReason(reason: Reason): Reason;
-export function sanitizeAuditReason(reason: string | Reason): string | Reason;
-export function sanitizeAuditReason(reason: string | Reason): string | Reason {
-  if (typeof reason === "string") return sanitizeAuditText(reason);
-  if (reason.detail === undefined) return reason;
-  return Object.freeze({ ...reason, detail: sanitizeAuditText(reason.detail) });
-}
-
-function sanitizeNodeAudit(entry: ChainAuditEntry): ChainAuditEntry {
-  if (entry.reason === undefined) return entry;
-  return Object.freeze({ ...entry, reason: sanitizeAuditReason(entry.reason) });
-}
-
-function sanitizeCallChanges(changes: readonly ChainCallChange[]): readonly ChainCallChange[] {
-  return Object.freeze(changes.map((change) =>
-    Object.freeze({
-      ...change,
-      ...(change.reason === undefined ? {} : { reason: sanitizeAuditReason(change.reason) }),
-    })));
-}
-
-function sanitizeReviewChanges(changes: readonly ChainReviewChange[]): readonly ChainReviewChange[] {
-  return Object.freeze(changes.map((change) =>
-    Object.freeze({
-      ...change,
-      ...(change.reason === undefined ? {} : { reason: sanitizeAuditReason(change.reason) }),
-    })));
-}
-
 interface StepRecord {
   readonly stepKey: string;
-  readonly generation: number;
   readonly cwd: string;
-  readonly capture: StepCapture;
-  readonly sessionFacts: ReviewerSessionFacts;
+  sessionFacts?: ReviewerSessionFacts;
+  onFinal?: StepBeginInput["onFinal"];
   readonly mode: ReviewerMode;
   readonly signal: AbortSignal;
   readonly controller: AbortController;
-  readonly deadlineAt: number | null;
-  readonly callOrder: readonly string[];
-  readonly delivery: StepDelivery;
+  readonly calls: ReadonlyMap<string, PreparedCall>;
   readonly done: Promise<readonly StepOutcome[]>;
   readonly resolveDone: (outcomes: readonly StepOutcome[]) => void;
-  readonly handle: StepHandle;
+  readonly handle: PreparedApprovalStep;
   readonly externalCleanups: (() => void)[];
   readonly detachAbort: () => void;
   readonly lifetime: { abortReason: StepBlockedReason | undefined };
@@ -284,55 +194,35 @@ interface StepRecord {
 }
 
 export function createStepRunner(options: StepRunnerOptions): StepRunner {
-  const now = typeof options.now === "function" ? options.now : () => Date.now();
   const limits = STEP_RUNNER_LIMITS;
   const learning = options.learning;
-  const onAudit = typeof options.onAudit === "function" ? options.onAudit : undefined;
 
-  const steps = new Map<string, StepRecord>();
+  const active = new Set<StepRecord>();
+  const findActive = (key: string) => {
+    for (const step of active) if (step.stepKey === key) return step;
+    return undefined;
+  };
   let pendingCalls = 0;
   let epoch = 0;
   let disposed = false;
 
-  function notifyAudit(event: StepAuditEvent): void {
-    if (onAudit === undefined) return;
-    try {
-      onAudit(event);
-    } catch {
-      // An audit sink must never change the chain decision.
-    }
-  }
-
-  function readNow(): number {
-    const value = now();
-    return typeof value === "number" && Number.isFinite(value) ? value : 0;
-  }
-
-  function createStepRecord(input: StepBeginInput): StepRecord {
-    const capture = input.capture;
+  function createStepRecord(input: StepPrepareInput): StepRecord {
+    const source = input.step;
     const controller = new AbortController();
-    const deadlineAt = input.deadlineAt === undefined
-      ? readNow() + limits.stepDeadlineMs
-      : input.deadlineAt;
-
-    const callOrder = capture.directCalls.map((call) => call.toolCallId);
     const stepEpoch = epoch;
-    const generation = input.generation;
     const externalSignal = input.signal;
+    const signal = externalSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, externalSignal]);
     const lifetime: StepRecord["lifetime"] = { abortReason: undefined };
-    const delivery = new StepDelivery({
-      capture,
-      generation,
+    const calls = createStepCalls(source, {
       cwd: input.cwd,
-      now: readNow,
       invalidReason: () => {
         if (disposed) return "disposed";
         if (controller.signal.aborted || externalSignal?.aborted) return lifetime.abortReason ?? "aborted";
-        if (epoch !== stepEpoch) return "generation-stale";
+        if (epoch !== stepEpoch) return "aborted";
         return undefined;
       },
       onProduced: () => { pendingCalls -= 1; },
-      ...(input.onFinal === undefined ? {} : { onFinal: input.onFinal }),
+      onFinal: (result, state) => record.onFinal?.(result, state),
     });
 
     let resolveDone!: (outcomes: readonly StepOutcome[]) => void;
@@ -340,26 +230,41 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       resolveDone = resolve;
     });
 
-    const handle: StepHandle = {
-      stepKey: capture.stepKey,
-      generation: input.generation,
+    let started = false;
+    const handle: PreparedApprovalStep = {
+      stepKey: source.stepKey,
+      sourceEntryId: source.sourceEntryId,
+      sessionId: source.sessionId,
+
       done,
-      join: (toolCallId, joinOptions) => delivery.join(toolCallId, joinOptions),
+      signal,
+      calls: Object.freeze(Array.from(calls.values(), ({ call }) => call)),
+      call: (toolCallId) => calls.get(toolCallId)?.call,
+      start(facts) {
+        if (started || record.ended) return;
+        started = true;
+        run(record, facts);
+      },
+      cancel(reason = "aborted") {
+        if (controller.signal.aborted) return;
+        lifetime.abortReason = reason;
+        controller.abort();
+      },
+      join: (toolCallId, joinOptions) => {
+        if (!nonEmptyString(toolCallId)) return Promise.resolve(blocked("invalid-input"));
+        return calls.get(toolCallId)?.call.claim(joinOptions) ?? Promise.resolve(blocked("unknown-call"));
+      },
     };
 
     const externalCleanups: (() => void)[] = [];
     const record: StepRecord = {
-      stepKey: capture.stepKey,
-      generation: input.generation,
+      stepKey: source.stepKey,
+
       cwd: input.cwd,
-      capture,
-      sessionFacts: input.sessionFacts,
       mode: input.mode,
-      signal: controller.signal,
+      signal,
       controller,
-      deadlineAt,
-      callOrder,
-      delivery,
+      calls,
       done,
       resolveDone,
       handle,
@@ -384,7 +289,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
   }
 
   function blockAll(step: StepRecord, reason: StepBlockedReason): readonly StepOutcome[] {
-    return step.callOrder.map(() => blocked(reason));
+    return step.handle.calls.map(() => blocked(reason));
   }
 
   /**
@@ -401,8 +306,8 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     if (port === undefined) return;
 
     const finalDecisions = new Map<string, "allow" | "deny">();
-    for (let index = 0; index < step.callOrder.length; index += 1) {
-      const callId = step.callOrder[index];
+    for (let index = 0; index < step.handle.calls.length; index += 1) {
+      const callId = step.handle.calls[index]!.toolCallId;
       const outcome = outcomes[index];
       if (outcome === undefined) continue;
       if (outcome.decision === "allow" || outcome.decision === "deny") {
@@ -415,7 +320,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
         // Releasing a candidate never changes the host decision.
       }
     }
-    if (finalDecisions.size === 0 || finalState === undefined) return;
+    if (finalDecisions.size === 0 || finalState === undefined || step.sessionFacts === undefined || step.signal.aborted) return;
 
     const calls = finalState.calls
       .filter((call) => finalDecisions.has(call.toolCallId))
@@ -431,15 +336,16 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
 
     const input: LearningFinalizeInput = Object.freeze({
       stepKey: step.stepKey,
-      sessionId: step.capture.sessionId,
+      sessionId: step.handle.sessionId,
       owner: step.sessionFacts.view.owner,
       calls,
       mode: step.mode,
       revisions: step.sessionFacts.revisions,
       signal: step.signal,
-      deadline: step.deadlineAt,
+      deadline: null,
     });
     queueMicrotask(() => queueMicrotask(() => {
+      if (disposed || step.signal.aborted) return;
       try {
         const returned = port.finalize(input);
         if (
@@ -462,9 +368,10 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
   ): void {
     if (step.ended) return;
     step.ended = true;
-    steps.delete(step.stepKey);
+    active.delete(step);
     step.detachAbort();
-    const finalOutcomes = step.delivery.finish(outcomes, finalState);
+    const finalOutcomes = Array.from(step.calls.values(), (call, index) =>
+      call.settle(outcomes[index] ?? blocked("no-result"), finalState));
     releaseLearning(step, finalOutcomes, finalState);
     step.resolveDone(finalOutcomes);
   }
@@ -474,8 +381,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     switch (status) {
       case "cancelled":
         return "chain-cancelled";
-      case "deadline":
-        return "chain-deadline";
       case "pending":
         return "approval-unavailable";
       default:
@@ -483,43 +388,41 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     }
   }
 
-  function handleChainResult(step: StepRecord, result: RunStepChainResult): void {
+  function handleChainResult(step: StepRecord, result: ChainCompletion | RunStepChainResult): void {
     if (step.ended) return;
     if (!result.ok) {
       finishStep(step, blockAll(step, "chain-failed"), undefined);
       return;
     }
+    adoptCallStates(step.calls, result.state);
+    if (!("results" in result)) {
+      finishStep(step, blockAll(step, endingReason(result.status)), result.state);
+      return;
+    }
     const byId = new Map<string, FinalCallResult>();
     for (const finalResult of result.results) byId.set(finalResult.toolCallId, finalResult);
     const missingReason = endingReason(result.status);
-    const outcomes = step.callOrder.map((callId): StepOutcome => {
-      const finalResult = byId.get(callId);
+    const outcomes = step.handle.calls.map(({ toolCallId }): StepOutcome => {
+      const finalResult = byId.get(toolCallId);
       if (finalResult === undefined) return blocked(missingReason);
-      return Object.freeze({ decision: finalResult.decision, result: finalResult });
+      return finalResult;
     });
     finishStep(step, outcomes, result.state);
   }
 
-  function begin(input: StepBeginInput): StepBeginResult {
-    if (disposed) return { ok: false, reason: "invalid-input" };
-    if (!isValidBeginInput(input)) return { ok: false, reason: "invalid-input" };
-    const existing = steps.get(input.capture.stepKey);
-    if (existing !== undefined) {
-      if (existing.generation !== input.generation) return { ok: false, reason: "generation-stale" };
-      return existing.capture.sessionId === input.capture.sessionId && existing.cwd === input.cwd
-        ? { ok: true, handle: existing.handle }
-        : { ok: false, reason: "capture-mismatch" };
-    }
+  function prepare(input: StepPrepareInput): ReturnType<StepRunner["prepare"]> {
+    if (disposed || !isValidPrepareInput(input)) return { ok: false, reason: "invalid-input" };
+    if (findActive(input.step.stepKey)) return { ok: false, reason: "duplicate-step" };
     // Capacity is decided before the chain starts: a rejected begin leaves no
     // pending call and no chain run behind.
-    if (steps.size >= limits.maxActiveSteps) return { ok: false, reason: "capacity" };
-    if (pendingCalls + input.capture.directCalls.length > limits.maxPendingCalls) {
+    if (active.size >= limits.maxActiveSteps) return { ok: false, reason: "capacity" };
+    if (pendingCalls + input.step.calls.length > limits.maxPendingCalls) {
       return { ok: false, reason: "capacity" };
     }
 
     const step = createStepRecord(input);
-    steps.set(step.stepKey, step);
-    pendingCalls += step.callOrder.length;
+    active.add(step);
+    pendingCalls += step.handle.calls.length;
 
     const external = input.signal;
     if (external !== undefined) {
@@ -533,35 +436,59 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
         step.externalCleanups.push(() => external.removeEventListener("abort", listener));
       }
     }
-    // Aborting before the chain starts ends the step without any chain work.
-    if (step.ended) return { ok: true, handle: step.handle };
+    return { ok: true, handle: step.handle };
+  }
 
+  function begin(input: StepBeginInput): StepBeginResult {
+    if (disposed || !isValidPrepareInput(input) ||
+        !(input.callUnits instanceof Map) || !Array.isArray(input.nodes) ||
+        !isRecord(input.sessionFacts) || !isRecord(input.sessionFacts.view)) {
+      return { ok: false, reason: "invalid-input" };
+    }
+    const existing = findActive(input.step.stepKey);
+    if (existing !== undefined) {
+      return existing.handle.sessionId === input.step.sessionId && existing.cwd === input.cwd
+        ? { ok: true, handle: existing.handle }
+        : { ok: false, reason: "capture-mismatch" };
+    }
+    const prepared = prepare(input);
+    if (prepared.ok) {
+      const facts = prepareAnalyzedCalls(input.step, input.callUnits);
+      if (facts.ok) prepared.handle.start({ ...input, state: facts.state });
+      else prepared.handle.cancel("chain-failed");
+    }
+    return prepared;
+  }
+
+  function run(step: StepRecord, input: StepStartInput): void {
+    const { state } = input;
+    const { handle } = step;
+    if (state.stepKey !== handle.stepKey || state.sessionId !== handle.sessionId ||
+        state.sourceEntryId !== handle.sourceEntryId || state.revision !== 1 || state.calls.length !== handle.calls.length ||
+        state.calls.some((call, index) => {
+          const original = handle.calls[index];
+          return original === undefined || call.toolCallId !== original.toolCallId ||
+            call.toolName !== original.toolName || call.parentToolCallId !== original.parentToolCallId ||
+            call.arguments !== original.arguments || call.hostExecutionRequest !== original.hostExecutionRequest ||
+            call.decision !== "unknown" || call.review !== undefined;
+        })) {
+      finishStep(step, blockAll(step, "capture-mismatch"), undefined);
+      return;
+    }
+    step.sessionFacts = input.sessionFacts;
+    adoptCallStates(step.calls, input.state);
+    if (input.onFinal !== undefined) step.onFinal = input.onFinal;
     const chainInput: RunStepChainInput = {
-      capture: step.capture,
-      units: input.units,
       nodes: input.nodes,
-      generation: step.generation,
-      mode: input.mode,
-      signal: step.signal,
-      deadlineAt: step.deadlineAt,
-      nodeTimeoutMs: limits.nodeTimeoutMs,
-      resultTtlMs: limits.resultTtlMs,
-      now,
-      human: input.human,
-      ...(input.sessionReviews === undefined ? {} : { sessionReviews: input.sessionReviews }),
-      bashPrograms: input.bashPrograms,
-      powershellPrograms: input.powershellPrograms,
-      selectedFilePaths: input.selectedFilePaths,
-      selectedShellTargets: input.selectedShellTargets,
-      onAudit: (event) => {
-        if (event.kind === "node") notifyAudit({ ...event, entry: sanitizeNodeAudit(event.entry) });
-        else if (event.kind === "call-change") notifyAudit({ ...event, changes: sanitizeCallChanges(event.changes) });
-        else if (event.kind === "review-change") notifyAudit({ ...event, changes: sanitizeReviewChanges(event.changes) });
-        else notifyAudit(event);
+      step: {
+        cwd: step.cwd,
+        state: input.state,
+        mode: step.mode,
+        signal: step.signal,
+        calls: step.calls,
       },
-      delivery: step.delivery,
     };
-    let chain: Promise<RunStepChainResult>;
+    let chain: Promise<ChainCompletion | RunStepChainResult>;
     try {
       chain = options.runChain(chainInput);
     } catch (error) {
@@ -576,12 +503,11 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       },
     );
 
-    return { ok: true, handle: step.handle };
   }
 
   /** Force every active step into its blocked terminal state. */
   function tearDownActive(reason: StepBlockedReason): void {
-    for (const step of [...steps.values()]) {
+    for (const step of [...active]) {
       step.lifetime.abortReason = reason;
       step.controller.abort();
     }
@@ -606,12 +532,13 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
 
   return {
     begin,
-    hasStep: (stepKey) => typeof stepKey === "string" && steps.has(stepKey),
+    prepare,
+    hasStep: (stepKey) => typeof stepKey === "string" && findActive(stepKey) !== undefined,
     invalidate,
     dispose,
     state: () => {
       return {
-        activeSteps: steps.size,
+        activeSteps: active.size,
         pendingCalls,
       };
     },

@@ -304,6 +304,29 @@ describe("global configuration scope", () => {
     expect(snapshot.revision).toBe(1);
   });
 
+  it("adopts a valid project edit while the global file is invalid", () => {
+    const harness = createHarness();
+    harness.writeGlobal({ mode: "full-access", policy: { tool: { read: "deny" } } });
+    harness.writeProject({ mode: "default" });
+    const owner = ownerFor(harness);
+    expect(owner.snapshot().config.mode).toBe("default");
+
+    harness.writeGlobalText("{");
+    harness.writeProject({ mode: "read-only" });
+    const staged = owner.update();
+    expect(owner.snapshot().config.mode).toBe("default");
+    expect(staged.snapshot.issues.some(issue => issue.file === harness.paths.globalConfigFile)).toBe(true);
+    expect(staged.snapshot.globalConfig.policy?.tool).toEqual({ read: "deny" });
+    harness.writeProjectText("{");
+    const latest = owner.update();
+    expect(latest.snapshot.issues.map(issue => issue.file)).toEqual([
+      harness.paths.globalConfigFile, harness.paths.projectConfigFile,
+    ]);
+    expect(latest.commit()).toBe(true);
+    expect(staged.commit()).toBe(false);
+    expect(owner.snapshot().config.mode).toBe("read-only");
+  });
+
   it("loads a valid global file and marks the source as global", () => {
     const harness = createHarness();
     harness.writeGlobal({ mode: "auto-review", piInfrastructureReadPaths: ["/cache"] });
@@ -373,7 +396,7 @@ describe("global configuration scope", () => {
     const owner = ownerFor(harness);
     const saveFailure = expectSaveFailure(owner.save({ mode: "read-only" }));
     expect(saveFailure.code).toBe("not-writable");
-    const updateFailure = expectSaveFailure(owner.update((current) => ({ ...current, mode: "read-only" })));
+    const updateFailure = expectSaveFailure(owner.saveChanges((current) => ({ ...current, mode: "read-only" })));
     expect(updateFailure.code).toBe("not-writable");
     expect(harness.globalFileContent()).toBe("{ not json");
   });
@@ -1167,7 +1190,7 @@ describe("global writes", () => {
     harness.writeGlobal({ mode: "default" });
     const owner = ownerFor(harness);
     let observed: ApprovalChainConfig | undefined;
-    const result = expectSaveSuccess(owner.update((current) => {
+    const result = expectSaveSuccess(owner.saveChanges((current) => {
       observed = current;
       return { ...current, mode: "auto-review" };
     }));
@@ -1194,7 +1217,7 @@ describe("global writes", () => {
       candidate.snapshot().nodeConfig.nodes.find((node) => node.id === "builtin/classifier-approver")?.enabled;
     expect(decisionEnabled(owner)).toBe(false);
 
-    expectSaveSuccess(owner.update(
+    expectSaveSuccess(owner.saveChanges(
       (current) => applyExperiments(
         current,
         { decision: true },
@@ -1259,7 +1282,7 @@ describe("global writes", () => {
     const harness = createHarness();
     harness.writeGlobal({ mode: "default" });
     const before = harness.globalFileContent();
-    const failure = expectSaveFailure(ownerFor(harness).update(() => {
+    const failure = expectSaveFailure(ownerFor(harness).saveChanges(() => {
       throw new Error("mutation-broken");
     }));
     expect(failure.code).toBe("invalid-config");

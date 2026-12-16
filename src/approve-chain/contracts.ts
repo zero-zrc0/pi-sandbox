@@ -38,9 +38,7 @@ export type {
   CallReviewRequest,
   CallState,
   CallSummary,
-  CaptureFailure,
-  CaptureStepResult,
-  CapturedDirectCall,
+  ToolCallFacts,
   Decision,
   FinalCallResult,
   MapCallReviewFailure,
@@ -53,14 +51,15 @@ export type {
   PublishFailure,
   PublishFinalResultsResult,
   ReviewDecision,
-  StepCapture,
-  StepCaptureInput,
+  StepIdentity,
+  StepInput,
+  StepInputDraft,
   StepState,
   UnitPreparation,
   UnitState,
 } from "./contracts/types";
 
-export { captureStep } from "./contracts/capture";
+export { InvalidStepInput, readStepInput } from "./contracts/step-input";
 export { prepareStep } from "./contracts/prepare";
 export { applyNodeResult, mapCallReview } from "./contracts/apply";
 export { publishFinalResults, readyCallResults } from "./contracts/publish";

@@ -10,7 +10,6 @@ import {
 } from "../nodes/ids";
 import type { Reason } from "./decision-reasons";
 import {
-  STATES,
   canTransitionCall,
   callDenied,
   freezeTree,
@@ -111,7 +110,6 @@ function commitAs(
   scope: ApplyScope,
 ): ApplyNodeResultResult {
   if (!scopeAccepts(scope, submission.node)) return { ok: false, reason: "invalid-node" };
-  if (!STATES.has(state)) return { ok: false, reason: "invalid-state" };
 
   let data: JsonValue;
   try {
@@ -321,7 +319,6 @@ function commitAs(
     calls,
   };
   const next = freezeTree(facts);
-  STATES.add(next);
   return {
     ok: true,
     state: next,
@@ -343,7 +340,6 @@ export function mapCallReview(  state: StepState,
   node: NodeIdentity,
   input: CallReviewRequest,
 ): MapCallReviewResult {
-  if (!STATES.has(state)) return { ok: false, reason: "invalid-state" };
   let nodeData: JsonValue;
   try {
     nodeData = freezeJson(node);

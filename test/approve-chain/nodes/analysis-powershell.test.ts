@@ -1,5 +1,5 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it, vi } from "vitest";
-import { captureStep } from "#approve-chain/contracts";
 import {
   analyzeStep,
   createPowerShellProgramProvider,
@@ -10,7 +10,7 @@ import { analyzePowerShellParse } from "#approve-chain/services/tool-analysis/ac
 
 function capturedCall(command: string) {
   const args = { command };
-  const captured = captureStep({
+  const captured = checkedStep({
     stepKey: "step-1",
     sessionId: "session-1",
     sourceEntryId: "entry-1",
@@ -24,7 +24,7 @@ function capturedCall(command: string) {
     }],
   });
   if (!captured.ok) throw new Error("valid PowerShell call was rejected");
-  return { capture: captured.capture, call: captured.capture.directCalls[0]! };
+  return { capture: captured.capture, call: captured.capture.calls[0]! };
 }
 
 function parsed(source: string, completeness: "complete" | "failed" = "complete"): PowerShellParseResult {
@@ -52,7 +52,7 @@ describe("PowerShell structure analysis", () => {
     const source = "Write-Output first; git status";
     const { capture, call } = capturedCall(source);
     const parser: PowerShellParserPort = { parse: vi.fn(async () => parsed(source)) };
-    const provider = createPowerShellProgramProvider(capture.directCalls, { parser });
+    const provider = createPowerShellProgramProvider(capture.calls, { parser });
 
     const units = await analyzeStep(capture, { getPowerShellParse: provider });
     const fragments = await fragmentsForCall(call, { getPowerShellParse: provider });
@@ -86,7 +86,7 @@ describe("PowerShell structure analysis", () => {
     const source = "git status";
     const { capture, call } = capturedCall(source);
     const parser: PowerShellParserPort = { parse: vi.fn(async () => parsed(source)) };
-    const provider = createPowerShellProgramProvider(capture.directCalls, { parser });
+    const provider = createPowerShellProgramProvider(capture.calls, { parser });
 
     expect(await provider({ ...call, toolCallId: "other-call" })).toBeUndefined();
     expect(await provider({ ...call, arguments: { command: "other command" } })).toBeUndefined();
@@ -99,7 +99,7 @@ describe("PowerShell structure analysis", () => {
     const parser: PowerShellParserPort = {
       parse: vi.fn(async () => ({ ok: false as const, reason: "timeout" })),
     };
-    const provider = createPowerShellProgramProvider(capture.directCalls, { parser });
+    const provider = createPowerShellProgramProvider(capture.calls, { parser });
 
     const units = await analyzeStep(capture, { getPowerShellParse: provider });
 
@@ -112,7 +112,7 @@ describe("PowerShell structure analysis", () => {
 
   it("extracts literal FileSystem targets without treating cmdlets as native executables", () => {
     const source = "Get-Content -LiteralPath input.txt";
-    const call = capturedCall(source).capture.directCalls[0]!;
+    const call = capturedCall(source).capture.calls[0]!;
     const result: PowerShellParseResult = {
       ok: true,
       summary: {
@@ -162,7 +162,7 @@ describe("PowerShell structure analysis", () => {
 
   it("keeps later path facts incomplete after the script changes location", () => {
     const source = "Set-Location subdir; Get-Content -LiteralPath input.txt";
-    const call = capturedCall(source).capture.directCalls[0]!;
+    const call = capturedCall(source).capture.calls[0]!;
     const result: PowerShellParseResult = {
       ok: true,
       summary: {
@@ -200,7 +200,7 @@ describe("PowerShell structure analysis", () => {
 
   it("uses source positions for prior changes even when parser facts are unordered", () => {
     const source = "x".repeat(64);
-    const call = capturedCall(source).capture.directCalls[0]!;
+    const call = capturedCall(source).capture.calls[0]!;
     const result: PowerShellParseResult = {
       ok: true,
       summary: {
@@ -243,7 +243,7 @@ describe("PowerShell structure analysis", () => {
   it("checks prior context changes with a single pass over long fact lists", () => {
     const count = 1_000;
     const source = "x".repeat(count + 1);
-    const call = capturedCall(source).capture.directCalls[0]!;
+    const call = capturedCall(source).capture.calls[0]!;
     let startReads = 0;
     const languageOperations = Array.from({ length: count }, (_, start) => new Proxy({
       kind: "file-read" as const,
@@ -280,7 +280,7 @@ describe("PowerShell structure analysis", () => {
 
   it("keeps a known web request destination incomplete because redirects can change it", () => {
     const source = "Invoke-WebRequest -Uri https://example.com";
-    const call = capturedCall(source).capture.directCalls[0]!;
+    const call = capturedCall(source).capture.calls[0]!;
     const result: PowerShellParseResult = {
       ok: true,
       summary: {

@@ -1,3 +1,4 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it } from "vitest";
 import { createRuleEvaluator, type Rule } from "#approve-chain/services/policy/rule";
 import { compileWildcard } from "#approve-chain/services/policy/wildcard-matcher";
@@ -10,8 +11,8 @@ import { createPolicyNode } from "#approve-chain/nodes/policy";
 import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
 import { projectRuleFacts } from "#approve-chain/nodes/policy/facts/rules";
 import type { NodeHost, StepContext } from "#approve-chain/runtime/run-step-chain";
-import { captureStep, prepareStep } from "#approve-chain/contracts";
-import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
+import { prepareStep } from "#approve-chain/contracts";
+import { readBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
 import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
 import { PermissionService } from "#approve-chain/services/permission-query/permissions-service";
@@ -22,10 +23,10 @@ import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/acce
 const rule = (surface: string, pattern: string, action: Rule["action"]): Rule => ({ surface, pattern, action, origin: "global", layer: "config" });
 const normalizer = () => new PathNormalizer(POSIX, "/work/project", { realpathSync: (p) => p, existsSync: () => false });
 function prepared(command: string, toolName = "bash", args: Record<string, unknown> = { command }) {
-  const capture = captureStep({ stepKey: "s", sessionId: "s", sourceEntryId: "e", manifestRevision: 0, complete: true,
+  const capture = checkedStep({ stepKey: "s", sessionId: "s", sourceEntryId: "e", manifestRevision: 0, complete: true,
     directCalls: [{ toolCallId: "c", toolName, arguments: args}] });
   if (!capture.ok) throw Error(capture.reason);
-  const call = capture.capture.directCalls[0]!;
+  const call = capture.capture.calls[0]!;
   const state = prepareStep(capture.capture, [{ toolCallId: call.toolCallId, unitId: "u",  reason: "test" }]);
   if (!state.ok) throw Error(state.reason);
   return state.state.calls[0]!;
@@ -131,7 +132,7 @@ describe("completion boundaries", () => {
     const program = await provider(call);
     expect(program!.externalAccesses().map((access) => [access.path.value(), access.effect.effect]))
       .toContainEqual(["/work/result.txt", "write"]);
-    const bashPrograms = await collectStepBashFacts({ calls: [call], provider });
+    const bashProgram = await readBashFacts(call, provider);
     const run = async (mode: "default" | "auto-review" | "read-only") => {
       const node = createPolicyNode({
         mode,
@@ -142,8 +143,7 @@ describe("completion boundaries", () => {
         resolveAssessment: createDefaultAssessmentResolver({ rules: [], getBashProgram: provider }),
       });
       return node.evaluate({
-        state: { calls: [call] },
-        bashPrograms,
+        state: { calls: [{ ...call, bashProgram }] },
       } as unknown as StepContext, {} as NodeHost);
     };
     for (const mode of ["default", "auto-review"] as const) {

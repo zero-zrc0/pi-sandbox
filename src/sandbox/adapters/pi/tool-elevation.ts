@@ -54,6 +54,7 @@ export interface SandboxBypassOptions {
     name: string,
     schema: TSchema,
   ) => HostToolDefinition | undefined;
+  readonly admitExecution?: (ctx: ExtensionToolContext) => Promise<() => void>;
   readonly pinExecution?: (ctx: ExtensionToolContext, toolCallId: string, toolName: string) => Promise<void>;
   readonly releaseExecution?: (ctx: ExtensionToolContext, toolCallId: string) => void;
   readonly prepareElevation: (name: string, args: JsonObject, tier: ToolElevation["tier"], ctx: ExtensionToolContext, toolCallId: string) =>
@@ -350,11 +351,13 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     ctx: ExtensionToolContext,
   ) {
     const targetToolCallId = `${toolCallId}:sandbox-bypass-target`;
-    await options.pinExecution?.(ctx, targetToolCallId, input.toolName);
+    const releaseAdmission = await options.admitExecution?.(ctx);
     try {
+      await options.pinExecution?.(ctx, targetToolCallId, input.toolName);
       return await executePinned(toolCallId, input, signal, onUpdate, ctx);
     } finally {
-      options.releaseExecution?.(ctx, targetToolCallId);
+      try { options.releaseExecution?.(ctx, targetToolCallId); }
+      finally { releaseAdmission?.(); }
     }
   }
 

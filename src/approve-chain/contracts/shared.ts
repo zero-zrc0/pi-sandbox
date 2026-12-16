@@ -1,13 +1,4 @@
-/**
- * The one module that owns the capture/state identity sets and the small
- * helpers the contract modules share.
- *
- * `CAPTURES` is filled by `captureStep` and read by `prepareStep`; `STATES` is
- * filled by `prepareStep` and `applyNodeResult` and read by `applyNodeResult`,
- * `readyCallResults`, `mapCallReview` and `publishFinalResults`. Identity is
- * object identity, so every contract module must import these exact instances.
- * Do not create a second set, a registry class or a state service.
- */
+/** Validation and immutable state helpers shared by the approval contract. */
 import type { JsonValue } from "../../json";
 import { isReasonCode, type Reason } from "./decision-reasons";
 import {
@@ -20,10 +11,6 @@ import {
 
 } from "./types";
 
-/** Capture objects created by `captureStep` in this process. */
-export const CAPTURES = new WeakSet<object>();
-/** Step-state objects created by `prepareStep`/`applyNodeResult` in this process. */
-export const STATES = new WeakSet<object>();
 
 export function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;

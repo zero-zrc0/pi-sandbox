@@ -1,9 +1,10 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { captureStep, type CallState } from "#approve-chain/contracts";
+import { type CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
 import type { ReviewView } from "#approve-chain/services/context/types";
 import { FileProjectRulesStore } from "#approve-chain/services/policy/project-rules/storage";
@@ -31,7 +32,7 @@ describe("project rule learning composition", () => {
     const view: ReviewView = { owner: "user-1", sessionId: "session-1", historyVersion: 1, captureSeq: 1,
       leafId: "leaf", branchRootId: "root", transcript: [], degraded: false,
       authorization: [{ id: "auth", sourceEntryId: "entry-1", text: "以后允许读取 file.txt" }] };
-    const capture = captureStep({ stepKey: "step-1", sessionId: "session-1", sourceEntryId: "source", manifestRevision: 0,
+    const capture = checkedStep({ stepKey: "step-1", sessionId: "session-1", sourceEntryId: "source", manifestRevision: 0,
       complete: true, directCalls: [{ toolCallId: "call-1", toolName: "read", arguments: { path: "file.txt" } }] });
     if (!capture.ok) throw new Error(capture.reason);
     const call = { toolCallId: "call-1", toolName: "read", arguments: { path: "file.txt" },
@@ -41,7 +42,7 @@ describe("project rule learning composition", () => {
     ] };
     try {
       const first = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view });
-      expect(await first.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("none");
+      expect(await first.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("none");
       const revisions = { owner: 1, navigation: 1, authorization: 1, projectRules: first.rulesRevision, intent: first.intentRevision };
       const attemptId = session.model!.beginAttempt();
       expect(session.model!.stage(attemptId, "call-1", { create: [{ effect: "allow", scope: "exact_action",
@@ -55,20 +56,20 @@ describe("project rule learning composition", () => {
       const loaded = await store.load();
       expect(loaded.kind).toBe("available");
       const next = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view });
-      expect(await next.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("allow");
-      expect(await next.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "other.txt") } } as never })).toBe("none");
+      expect(await next.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("allow");
+      expect(await next.policy!({ call: { ...call, selectedFilePath: join(directory, "other.txt") }, facts, step: {} as never })).toBe("none");
       expect(next.rulesRevision).toBe(1);
       const changedMode = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "default", view });
-      expect(await changedMode.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("none");
+      expect(await changedMode.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("none");
       session.onUserInput!();
       const waiting = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view });
-      expect(await waiting.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("none");
-      expect(await next.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("allow");
+      expect(await waiting.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("none");
+      expect(await next.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("allow");
       expect(resolveReconciliation).toBeDefined();
       resolveReconciliation!("still-applicable");
       await vi.waitFor(async () => {
         const after = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view });
-        expect(await after.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("allow");
+        expect(await after.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("allow");
       });
       session.onUserInput!();
       resolveReconciliation = undefined;
@@ -77,7 +78,7 @@ describe("project rule learning composition", () => {
       session.onUserInput!();
       stale("still-applicable");
       const afterNewInput = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view });
-      expect(await afterNewInput.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("none");
+      expect(await afterNewInput.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("none");
       if (loaded.kind !== "available") throw new Error("rule was not stored");
       const ruleId = loaded.file.rules[0]!.id;
       const revokeQuote = `以后撤销规则 ${ruleId}`;
@@ -85,7 +86,7 @@ describe("project rule learning composition", () => {
         authorization: [...view.authorization, { id: "auth-revoke", sourceEntryId: "entry-revoke", text: revokeQuote }] };
       session.onUserInput!();
       const revoking = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view: revokeView });
-      expect(await revoking.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("none");
+      expect(await revoking.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("none");
       const revokeRevisions = { owner: 1, navigation: 1, authorization: 2,
         projectRules: revoking.rulesRevision, intent: revoking.intentRevision };
       const revokeAttempt = session.model!.beginAttempt();
@@ -117,7 +118,7 @@ describe("project rule learning composition", () => {
     const view: ReviewView = { owner: "user-1", sessionId: "session-1", historyVersion: 1, captureSeq: 1,
       leafId: "leaf", branchRootId: "root", transcript: [], degraded: false,
       authorization: [{ id: "auth", sourceEntryId: "entry-deny", text: "以后禁止读取 file.txt" }] };
-    const capture = captureStep({ stepKey: "step-deny", sessionId: "session-1", sourceEntryId: "source", manifestRevision: 0,
+    const capture = checkedStep({ stepKey: "step-deny", sessionId: "session-1", sourceEntryId: "source", manifestRevision: 0,
       complete: true, directCalls: [{ toolCallId: "call-deny", toolName: "read", arguments: { path: "file.txt" } }] });
     if (!capture.ok) throw new Error(capture.reason);
     const call = { toolCallId: "call-deny", toolName: "read", arguments: { path: "file.txt" }, units: [{ unitId: "u1", reason: "read" }] } as unknown as CallState;
@@ -126,7 +127,7 @@ describe("project rule learning composition", () => {
     ] };
     try {
       const first = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view });
-      expect(await first.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("none");
+      expect(await first.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("none");
       const revisions = { owner: 1, navigation: 1, authorization: 1, projectRules: first.rulesRevision, intent: first.intentRevision };
       const attemptId = session.model!.beginAttempt();
       expect(session.model!.stage(attemptId, "call-deny", { create: [{ effect: "deny", scope: "exact_action",
@@ -138,7 +139,7 @@ describe("project rule learning composition", () => {
         deadline: Date.now() + 10_000 });
       expect(result).toMatchObject({ ok: true, committed: true });
       const next = await session.policyForStep!({ ctx, capture: capture.capture, publication, mode: "auto-review", view });
-      expect(await next.policy!({ call, facts, step: { selectedFilePaths: { [call.toolCallId]: join(directory, "file.txt") } } as never })).toBe("deny");
+      expect(await next.policy!({ call: { ...call, selectedFilePath: join(directory, "file.txt") }, facts, step: {} as never })).toBe("deny");
     } finally { session.dispose(); }
   });
 });

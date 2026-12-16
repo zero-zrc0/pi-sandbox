@@ -1,13 +1,13 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it, vi } from "vitest";
-import { captureStep } from "#approve-chain/contracts";
-import { collectStepPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
+import { readPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
 import type { PowerShellProgramProvider } from "#approve-chain/nodes/analysis";
 
 describe("PowerShell fact projection", () => {
   it("collects the same cached parse and binds it to the captured call ID", async () => {
     const commandText = "__pi_missing_external__ status";
     const args = { command: commandText };
-    const captured = captureStep({
+    const captured = checkedStep({
       stepKey: "step-1",
       sessionId: "session-1",
       sourceEntryId: "entry-1",
@@ -44,15 +44,10 @@ describe("PowerShell fact projection", () => {
       },
     };
     const provider: PowerShellProgramProvider = vi.fn(async () => result);
-    const views = await collectStepPowerShellFacts({
-      calls: captured.capture.directCalls,
-      provider,
-      cwd: "C:/workspace",
-    });
+    const view = await readPowerShellFacts(captured.capture.calls[0]!, provider, "C:/workspace");
 
     expect(provider).toHaveBeenCalledTimes(1);
-    expect(views && Object.getPrototypeOf(views)).toBeNull();
-    expect(views?.["call-1"]).toMatchObject({
+    expect(view).toMatchObject({
       toolCallId: "call-1",
       commandText,
       cwd: "C:/workspace",
@@ -68,12 +63,12 @@ describe("PowerShell fact projection", () => {
         }],
       },
     });
-    expect(Object.isFrozen(views?.["call-1"])).toBe(true);
-    expect(views?.["call-1"]?.result).toBe(result);
+    expect(Object.isFrozen(view)).toBe(true);
+    expect(view?.result).toBe(result);
     expect(Object.isFrozen(result.summary.programCalls[0]!.arguments)).toBe(true);
     expect(() => result.summary.programCalls[0]!.arguments.push("extra")).toThrow();
-    expect(Object.isFrozen(views?.["call-1"]?.analysis.programInvocations[0]?.argv)).toBe(true);
-    const argv = views?.["call-1"]?.analysis.programInvocations[0]?.argv;
+    expect(Object.isFrozen(view?.analysis.programInvocations[0]?.argv)).toBe(true);
+    const argv = view?.analysis.programInvocations[0]?.argv;
     if (argv?.status !== "known") throw new Error("expected known arguments");
     expect(Object.isFrozen(argv.value)).toBe(true);
   });

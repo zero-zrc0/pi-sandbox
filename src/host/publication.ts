@@ -1,12 +1,4 @@
-/**
- * Publication factory.
- *
- * One reload publishes one generation: it compiles the judgment inputs and the
- * node list from the same configuration candidate, then hands the host a frozen
- * publication. The approval side reads every judgment field from that object, so
- * a failed reload keeps serving the previous generation instead of falling back
- * to a live configuration.
- */
+/** Compile one effective configuration and start its approval nodes. */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getActiveAgentName } from "./active-agent";
 import { assembleModelNodes, captureModelRegistry, type ApproverConfig } from "./model-nodes";
@@ -18,7 +10,6 @@ import type {
   PublicationFactoryInput,
   PublicationFactoryPort,
 } from "./extension-ports";
-import type { PreparedApprovalNodePublication } from "#approve-chain/services/node-loader/manager";
 import { createLlmApproverNode } from "#approve-chain/nodes/llm-approver";
 import { createClassifierApproverNode } from "#approve-chain/nodes/classifier-approver";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
@@ -104,8 +95,27 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
 
   const publications: PublicationFactoryPort = {
     prepareReload(ctx: ExtensionContext, sessionId: string) {
-      const candidate = runtimeFor(ctx).owner.prepareReload({ sessionId });
-      return { configuration: candidate.snapshot, commit: () => candidate.commit() };
+      const runtime = runtimeFor(ctx);
+      let candidate;
+      try {
+        candidate = runtime.owner.update({ sessionId });
+      } catch (error) {
+        notify(ctx, error instanceof Error ? error.message : String(error), "warning");
+        throw error;
+      }
+      runtime.reportConfig.report(candidate.snapshot.issues);
+      let committed = false;
+      return {
+        get configuration() { return committed ? runtime.owner.snapshot({ sessionId }) : candidate.snapshot; },
+        commit() {
+          committed = candidate.commit();
+          return committed;
+        },
+      };
+    },
+    setMode(ctx, mode) {
+      const runtime = runtimeFor(ctx);
+      runtime.owner.setSessionMode(runtime.id, mode);
     },
     didReload(ctx: ExtensionContext) {
       const runtime = runtimeFor(ctx);
@@ -119,7 +129,9 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
       if (snapshot.source === "invalid") throw new Error("approval configuration is invalid");
       const debugEnabled = isReviewDebugEnabled(snapshot.nodeConfig.nodes);
       const agent = getActiveAgentName(input.ctx);
-      const policy = runtime.policyLoader.load(agent);
+      const loadedPolicy = runtime.policyLoader.load(agent, snapshot);
+      const policy = input.mcpServerNames === undefined ? loadedPolicy
+        : { ...loadedPolicy, mcpServerNames: input.mcpServerNames };
       const configuredJudge = snapshot.config.approver.judge;
       const modelPair = configuredJudge?.type === "pi-model" && configuredJudge.provider && configuredJudge.model
         ? { provider: configuredJudge.provider, id: configuredJudge.model }
@@ -135,7 +147,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
       const learningModel = !snapshot.config.learning.enabled || modelPair === undefined
         ? undefined : modelRegistry.find(modelPair.provider, modelPair.id);
       const modelNodes = assembleModelNodes({
-        generation: input.generation,
+
         effectiveNodes: snapshot.nodeConfig.nodes,
         approver: modelApprover(snapshot.config.approver),
         registry: modelRegistry,
@@ -196,7 +208,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         onEvent: (event) => {
           if (!debugEnabled) return;
           if (event.kind === "decision") {
-            reviewDebug({ event: "decision_request", sessionId: runtime.id, generation: event.generation,
+            reviewDebug({ event: "decision_request", sessionId: runtime.id,
               requests: event.requests, outcome: event.outcome, pendingCalls: event.pendingCalls,
               budgetTokens: event.budgetTokens, windowTokens: event.windowTokens, requestTokens: event.requestTokens,
               contextUpdate: event.contextUpdate, trimmed: event.trimmed, historyOmitted: event.historyOmitted,
@@ -204,20 +216,20 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
             return;
           }
           if (event.kind === "llm-context") {
-            reviewDebug({ event: "llm_context", sessionId: runtime.id, generation: event.generation,
+            reviewDebug({ event: "llm_context", sessionId: runtime.id,
               pendingCalls: event.pendingCalls, budgetTokens: event.budgetTokens, inputTokens: event.inputTokens,
               contextUpdate: event.contextUpdate, trimmed: event.trimmed, historyOmitted: event.historyOmitted,
               supplementaryCount: event.supplementaryCount });
             return;
           }
           if (event.kind === "llm-verdict") {
-            reviewDebug({ event: "llm_verdict", sessionId: runtime.id, generation: event.generation,
+            reviewDebug({ event: "llm_verdict", sessionId: runtime.id,
               step: event.stepKey, toolCallId: event.toolCallId, verdict: event.verdict,
               ...(event.reason === undefined ? {} : { reason: event.reason }) });
             return;
           }
           if (event.kind !== "decision-verdict") return;
-          reviewDebug({ event: "decision_verdict", sessionId: runtime.id, generation: event.generation,
+          reviewDebug({ event: "decision_verdict", sessionId: runtime.id,
             step: event.stepKey, toolCallId: event.toolCallId, modelVerdict: event.modelVerdict,
             confidence: event.confidence, verdict: event.verdict, reason: event.reason,
             reasonConfidence: event.reasonConfidence, reasonConflict: event.reasonConflict,
@@ -246,9 +258,9 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
           notify(input.ctx, `The decision judge ${judge.provider}/${judge.model} has no configured credentials, so every automatic review fails. Run \`pi auth login ${judge.provider}\`, or choose a judge whose provider is authenticated.`, "warning");
         }
       }
-      let nodeCandidate: PreparedApprovalNodePublication;
+      let loaded;
       try {
-        nodeCandidate = await runtime.nodeHost.prepare({
+        loaded = await runtime.nodeHost.load({
           plan: {
             effectiveNodes: snapshot.nodeConfig.nodes,
             nodeConfig: snapshot.nodeConfig,
@@ -262,52 +274,37 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         modelNodes.dispose();
         throw error;
       }
-      const loaded = nodeCandidate.publication;
       // Nodes and judgment inputs come from the same candidate, so one published
-      // generation answers every later step from this one snapshot.
+      // runtime answers every later step from this one snapshot.
       let judgmentInputs: ReturnType<typeof compileJudgmentInputs>;
       try {
         judgmentInputs = compileJudgmentInputs({
           configuration: snapshot.config,
-          effectiveNodes: loaded.effectiveNodes,
+          effectiveNodes: snapshot.nodeConfig.nodes,
           policy,
           ruleSource: runtime.manager,
           agent,
         });
       } catch (error) {
         modelNodes.dispose();
-        await nodeCandidate.dispose();
+        await loaded.dispose();
         throw error;
       }
       let disposed = false;
-      let committed = false;
       return {
-        generation: input.generation,
+
         nodes: [...loaded.bindings, ...modelNodes.nodes.map((binding) => {
           const node = binding.node;
           return { ...binding, timeoutMs: snapshot.config.approver.judge?.timeoutMs ?? snapshot.config.approver.timeoutMs,
-            node: createBuiltinApprovalNode(node.id, { evaluate: async (step: Parameters<typeof node.evaluate>[0], host: Parameters<typeof node.evaluate>[1]) => {
+            node: createBuiltinApprovalNode(node.id, { evaluate: async (step: import("#approve-chain/runtime/run-step-chain").StepContext, host: Parameters<typeof node.evaluate>[1]) => {
             const started = Date.now();
             const timeoutMs = snapshot.config.approver.judge?.timeoutMs ?? snapshot.config.approver.timeoutMs;
-            const controller = new AbortController();
-            const signal = AbortSignal.any([step.signal, controller.signal]);
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            let timedOut = false;
             if (debugEnabled) reviewDebug({ event: "review_start", sessionId: runtime.id,
-              node: node.id, step: step.capture.stepKey, timeoutMs });
+              node: node.id, step: step.state.stepKey, timeoutMs });
             try {
-              const timeout = new Promise<never>((_, reject) => {
-                timer = setTimeout(() => {
-                  timedOut = true;
-                  // Cancel the outstanding completion instead of letting it
-                  // run to completion after the review was abandoned.
-                  controller.abort();
-                  reject(new Error("reviewer-timeout"));
-                }, timeoutMs);
-              });
-              const result = await Promise.race([node.evaluate({ ...step, signal }, host), timeout]);
+              const result = await node.evaluate({ ...step, ...step.state }, host);
               if (debugEnabled) reviewDebug({ event: "review_end", sessionId: runtime.id,
-                node: node.id, step: step.capture.stepKey, durationMs: Date.now() - started,
+                node: node.id, step: step.state.stepKey, durationMs: Date.now() - started,
                 decisionCount: result.decisions.length, reviewCount: result.reviews?.length ?? 0 });
               return result;
             } catch (error) {
@@ -316,14 +313,12 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
               // the timeout in both cases so the log states why it failed.
               const chainTimeout = step.signal.aborted &&
                 step.signal.reason instanceof Error && step.signal.reason.message === "timeout";
-              const failure = timedOut || chainTimeout ? new Error("reviewer-timeout") : error;
+              const failure = chainTimeout ? new Error("reviewer-timeout") : error;
               if (debugEnabled) reviewDebug({ event: "review_error", sessionId: runtime.id,
-                node: node.id, step: step.capture.stepKey, durationMs: Date.now() - started,
+                node: node.id, step: step.state.stepKey, durationMs: Date.now() - started,
                 errorName: failure instanceof Error ? failure.name : "unknown",
                 errorMessage: failure instanceof Error ? failure.message.slice(0, 1_000) : String(failure).slice(0, 1_000) });
               throw failure;
-            } finally {
-              if (timer !== undefined) clearTimeout(timer);
             }
           } }) };
         })],
@@ -333,17 +328,11 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         intentRevision: intentRevision(runtime, policy),
         learningEnabled: snapshot.config.learning.enabled,
         ...(learningModel === undefined ? {} : { learningModel }),
-        commit() {
-          committed = nodeCandidate.commit();
-          return committed;
-        },
         async dispose() {
           if (disposed) return;
           disposed = true;
           modelNodes.dispose();
-          const warnings = committed
-            ? await runtime.nodeHost.retire(loaded.generation)
-            : await nodeCandidate.dispose();
+          const warnings = await loaded.dispose();
           for (const warning of warnings) notify(runtime.ctx, warning.message);
         },
       };

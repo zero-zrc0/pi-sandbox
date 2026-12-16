@@ -1,509 +1,95 @@
-/**
- * Phase 12 step facts capture.
- *
- * The resolver turns one host event into either a complete-manifest capture or
- * a per-call capture. The injected capture port is a recording fake: every
- * assertion compares the exact input object the resolver handed it against a
- * worked example from the spec, never against a re-implementation. Manifest
- */
 import { describe, expect, it } from "vitest";
 import type { ReviewStepManifest } from "#approve-chain/services/context/types";
-import type {
-  CaptureStepResult,
-  StepCapture,
-  StepCaptureInput,
-} from "#approve-chain/contracts";
-import {
-  PER_CALL_STEP_KEY_PREFIX,
-  createStepFacts,
-  type StepFactsCapturePort,
-  type StepFactsEvent,
-} from "../../src/host/step-facts";
+import { stepInputForEvent, type StepFactsEvent } from "../../src/host/step-facts";
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
-const SESSION_ID = "sess-1";
-const LS_ARGS = { command: "ls -la" };
-const READ_ARGS = { path: "/tmp/x" };
-const PWD_ARGS = { command: "pwd" };
-const HOST_REQUEST = { reason: "needs root", elevation: { tier: "host" as const } };
-
-const WORKED_CAPTURE: StepCapture = {
-  stepKey: "step-7",
-  sessionId: SESSION_ID,
-  sourceEntryId: "entry-9",
-  manifestRevision: 4,
-  complete: true,
-  directCalls: [],
+const run = { toolCallId: "run", toolName: "bash", arguments: { command: "pwd" } };
+const read = { toolCallId: "read", toolName: "read", arguments: { path: "notes.txt" } };
+const manifest: ReviewStepManifest = {
+  stepKey: "step-1", sourceEntryId: "entry-1", revision: 4, complete: true, directCalls: [run, read],
 };
+const event: StepFactsEvent = { sessionId: "session-1", toolCallId: run.toolCallId, toolName: run.toolName, input: run.arguments };
+const hostExecutionRequest = { reason: "host execution requested", elevation: { tier: "host" as const } };
 
-function buildManifest(overrides: Partial<ReviewStepManifest> = {}): ReviewStepManifest {
-  return {
-    stepKey: "step-7",
-    sourceEntryId: "entry-9",
-    revision: 4,
-    complete: true,
-    directCalls: [
-      { toolCallId: "call-ls", toolName: "bash", arguments: LS_ARGS },
-      {
-        toolCallId: "call-read",
-        toolName: "read",
-        arguments: READ_ARGS,
-        parentToolCallId: "parent-2",
-      },
-    ],
-    ...overrides,
-  };
-}
-
-function directEvent(overrides: Partial<StepFactsEvent> = {}): StepFactsEvent {
-  return {
-    sessionId: SESSION_ID,
-    toolCallId: "call-ls",
-    toolName: "bash",
-    input: LS_ARGS,
-    ...overrides,
-  };
-}
-
-interface RecordingPort {
-  readonly port: StepFactsCapturePort;
-  readonly inputs: StepCaptureInput[];
-}
-
-function recordingPort(
-  outcome: (input: StepCaptureInput) => CaptureStepResult = () => ({ ok: true, capture: WORKED_CAPTURE }),
-): RecordingPort {
-  const inputs: StepCaptureInput[] = [];
-  const port: StepFactsCapturePort = (input) => {
-    inputs.push(input);
-    return outcome(input);
-  };
-  return { port, inputs };
-}
-
-// ---------------------------------------------------------------------------
-// Complete-manifest path
-// ---------------------------------------------------------------------------
-
-describe("createStepFacts manifest path", () => {
-  it("captures a registered direct call from the complete manifest", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent({ input: LS_ARGS, hostExecutionRequest: HOST_REQUEST }),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
+describe("stepInputForEvent", () => {
+  it("builds immutable call facts from the complete manifest and attaches elevation only to the triggering call", () => {
+    const input = stepInputForEvent({ event: { ...event, hostExecutionRequest }, manifest, registeredTools: ["bash", "read"] });
+    expect(input).toEqual({
+      sessionId: "session-1", stepKey: "step-1", sourceEntryId: "entry-1",
+      calls: [{ ...run, hostExecutionRequest }, read],
     });
-
-    expect(result).toEqual({ ok: true, capture: WORKED_CAPTURE, source: "manifest" });
-    expect(recording.inputs).toHaveLength(1);
-    expect(recording.inputs[0]).toStrictEqual({
-      stepKey: "step-7",
-      sessionId: SESSION_ID,
-      sourceEntryId: "entry-9",
-      manifestRevision: 4,
-      complete: true,
-      directCalls: [
-        {
-          toolCallId: "call-ls",
-          toolName: "bash",
-          arguments: LS_ARGS,
-
-          hostExecutionRequest: HOST_REQUEST,
-        },
-        {
-          toolCallId: "call-read",
-          toolName: "read",
-          arguments: READ_ARGS,
-
-          parentToolCallId: "parent-2",
-        },
-      ],
-    });
+    expect(Object.isFrozen(input?.calls)).toBe(true);
+    expect(Object.isFrozen(input?.calls[0]?.arguments)).toBe(true);
   });
 
-  it("omits hostExecutionRequest when the event carries none", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    resolver.capture({
-      event: directEvent(),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
-    });
-
-    expect(recording.inputs[0]!.directCalls[0]).toStrictEqual({
-      toolCallId: "call-ls",
-      toolName: "bash",
-      arguments: LS_ARGS,
-
-    });
+  it("excludes a sibling Pi already blocked", () => {
+    const input = stepInputForEvent({ event, manifest, failedBeforeExecution: new Set(["read"]) });
+    expect(input?.calls).toEqual([run]);
   });
 
-  it("rejects a stale manifest revision", () => {
-    for (const revision of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const recording = recordingPort();
-      const resolver = createStepFacts({ capture: recording.port });
-
-      const result = resolver.capture({
-        event: directEvent(),
-        manifest: buildManifest({ revision }),
-        registeredTools: ["bash", "read"],
-      });
-
-      expect(result).toEqual({ ok: false, reason: "invalid" });
-      expect(recording.inputs).toHaveLength(0);
-    }
-  });
-
-  it("rejects a mutated tool name instead of falling back to per-call", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent({ toolName: "read" }),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
+  it("matches arguments independently of JSON key order", () => {
+    const input = stepInputForEvent({
+      event: { ...event, input: { timeout: 1, command: "pwd" } },
+      manifest: { ...manifest, directCalls: [{ ...run, arguments: { command: "pwd", timeout: 1 } }, read] },
     });
-
-    expect(result).toEqual({ ok: false, reason: "invalid" });
-    expect(recording.inputs).toHaveLength(0);
+    expect(input?.calls).toHaveLength(2);
   });
 
-  it("rejects different arguments instead of falling back", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent({ input: { command: "rm -rf /" } }),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
-    });
-
-    expect(result).toEqual({ ok: false, reason: "invalid" });
-    expect(recording.inputs).toHaveLength(0);
+  it.each([
+    { name: "negative manifest revision", manifest: { ...manifest, revision: -1 }, event },
+    { name: "fractional manifest revision", manifest: { ...manifest, revision: 1.5 }, event },
+    { name: "different tool name", manifest, event: { ...event, toolName: "read" } },
+    { name: "different arguments", manifest, event: { ...event, input: { command: "ls" } } },
+  ])("rejects $name", ({ manifest: invalidManifest, event: invalidEvent }) => {
+    expect(stepInputForEvent({ event: invalidEvent, manifest: invalidManifest })).toBeUndefined();
   });
 
-  it("matches equivalent object arguments regardless of key order", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-    const manifest = buildManifest({ directCalls: [{ toolCallId: "call-ls", toolName: "bash", arguments: { first: 1, nested: { x: 2, y: 3 } } }] });
-    const result = resolver.capture({
-      event: directEvent({ input: { nested: { y: 3, x: 2 }, first: 1 } }),
+  it("rejects an unregistered tool in the event or the manifest", () => {
+    expect(stepInputForEvent({ event, manifest, registeredTools: ["read"] })).toBeUndefined();
+    expect(stepInputForEvent({ event, manifest, registeredTools: ["bash"] })).toBeUndefined();
+  });
+
+  it("uses the rewritten arguments of a certified call and leaves sibling facts out", () => {
+    const input = stepInputForEvent({
       manifest,
-      registeredTools: ["bash"],
+      event: { ...event, input: { command: "/resolved/pwd" } },
+      sanctionedArgumentRewrite: call => call.toolCallId === run.toolCallId,
     });
-    expect(result).toMatchObject({ ok: true, source: "manifest" });
-  });
-
-  it("falls back per-call for a host-certified sanctioned rewrite", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-    const rewritten = { command: "ls -la /resolved-temporary-path" };
-
-    const result = resolver.capture({
-      event: directEvent({ input: rewritten }),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
-      sanctionedArgumentRewrite: (manifestCall) => manifestCall.arguments.command === "ls -la",
-    });
-
-    expect(result).toMatchObject({ ok: true, source: "per-call" });
-    expect(recording.inputs).toHaveLength(1);
-    expect(recording.inputs[0]!.stepKey).toBe("call:call-ls");
-    expect(recording.inputs[0]!.directCalls[0]).toStrictEqual({
-      toolCallId: "call-ls",
-      toolName: "bash",
-      arguments: rewritten,
-
+    expect(input).toEqual({
+      sessionId: "session-1", stepKey: "call:run", sourceEntryId: "run",
+      calls: [{ ...run, arguments: { command: "/resolved/pwd" } }],
     });
   });
 
-  it("still rejects different arguments the host does not certify", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent({ input: { command: "rm -rf /" } }),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
-      sanctionedArgumentRewrite: () => false,
-    });
-
-    expect(result).toEqual({ ok: false, reason: "invalid" });
-    expect(recording.inputs).toHaveLength(0);
-  });
-
-  it("rejects a manifest whose direct tool is not registered", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent(),
-      manifest: buildManifest(),
-      registeredTools: ["bash"],
-    });
-
-    expect(result).toEqual({ ok: false, reason: "invalid" });
-    expect(recording.inputs).toHaveLength(0);
-  });
-
-  it("accepts the manifest path when no tool registry is provided", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({ event: directEvent(), manifest: buildManifest() });
-
-    expect(result).toMatchObject({ ok: true, source: "manifest" });
-    expect(recording.inputs).toHaveLength(1);
-    expect(recording.inputs[0]!.manifestRevision).toBe(4);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Per-call fallback path
-// ---------------------------------------------------------------------------
-
-describe("createStepFacts per-call path", () => {
-  it("captures a brand-new call without a manifest", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: {
-        sessionId: SESSION_ID,
-        toolCallId: "call-new",
-        toolName: "bash",
-        input: PWD_ARGS,
-      },
-      registeredTools: ["bash"],
-    });
-
-    expect(result).toEqual({ ok: true, capture: WORKED_CAPTURE, source: "per-call" });
-    expect(recording.inputs).toHaveLength(1);
-    expect(recording.inputs[0]).toStrictEqual({
-      stepKey: "call:call-new",
-      sessionId: SESSION_ID,
-      sourceEntryId: "call-new",
-      manifestRevision: 0,
-      complete: true,
-      directCalls: [
-        {
-          toolCallId: "call-new",
-          toolName: "bash",
-          arguments: PWD_ARGS,
-
-        },
-      ],
+  it.each([
+    undefined,
+    { ...manifest, complete: false },
+    { ...manifest, directCalls: [] },
+    { ...manifest, directCalls: [read] },
+  ])("uses a single call when the manifest cannot establish a batch", (incomplete) => {
+    const input = stepInputForEvent({ event: { ...event, hostExecutionRequest }, manifest: incomplete });
+    expect(input).toEqual({
+      sessionId: "session-1", stepKey: "call:run", sourceEntryId: "run",
+      calls: [{ ...run, hostExecutionRequest }],
     });
   });
 
-  it("keeps a nested call independent even when the manifest lists it", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent({ toolCallId: "call-read", toolName: "read", input: READ_ARGS, parentToolCallId: "parent-9" }),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
-    });
-
-    expect(result).toMatchObject({ ok: true, source: "per-call" });
-    expect(recording.inputs[0]).toStrictEqual({
-      stepKey: "call:call-read",
-      sessionId: SESSION_ID,
-      sourceEntryId: "call-read",
-      manifestRevision: 0,
-      complete: true,
-      directCalls: [
-        {
-          toolCallId: "call-read",
-          toolName: "read",
-          arguments: READ_ARGS,
-
-          parentToolCallId: "parent-9",
-        },
-      ],
-    });
+  it("keeps a nested call independent of the assistant's direct calls", () => {
+    const input = stepInputForEvent({ event: { ...event, parentToolCallId: "parent" }, manifest });
+    expect(input?.stepKey).toBe("call:run");
+    expect(input?.calls).toEqual([{ ...run, parentToolCallId: "parent" }]);
   });
 
-  it("falls back per-call for an incomplete manifest", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent(),
-      manifest: buildManifest({ complete: false }),
-      registeredTools: ["bash", "read"],
-    });
-
-    expect(result).toMatchObject({ ok: true, source: "per-call" });
-    expect(recording.inputs[0]!.stepKey).toBe("call:call-ls");
-    expect(recording.inputs[0]!.manifestRevision).toBe(0);
+  it.each([
+    { sessionId: "" }, { toolCallId: "" }, { toolName: " " }, { parentToolCallId: "run" },
+    { input: null }, { input: "pwd" }, { input: ["pwd"] }, { input: new Date(0) }, { input: { invalid: 1n } },
+  ])("rejects invalid event facts", (invalid) => {
+    expect(stepInputForEvent({ event: { ...event, ...invalid }, manifest })).toBeUndefined();
   });
 
-  it("falls back per-call for a manifest without direct calls", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent(),
-      manifest: buildManifest({ directCalls: [] }),
-      registeredTools: ["bash", "read"],
-    });
-
-    expect(result).toMatchObject({ ok: true, source: "per-call" });
-    expect(recording.inputs[0]!.stepKey).toBe("call:call-ls");
-  });
-
-  it("falls back per-call when the event is outside the manifest", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent({ toolCallId: "call-other", toolName: "bash", input: PWD_ARGS }),
-      manifest: buildManifest(),
-      registeredTools: ["bash", "read"],
-    });
-
-    expect(result).toMatchObject({ ok: true, source: "per-call" });
-    expect(recording.inputs[0]!.stepKey).toBe("call:call-other");
-    expect(recording.inputs[0]!.sourceEntryId).toBe("call-other");
-  });
-
-  it("preserves hostExecutionRequest on the per-call capture", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    resolver.capture({
-      event: {
-        sessionId: SESSION_ID,
-        toolCallId: "call-new",
-        toolName: "bash",
-        input: PWD_ARGS,
-        hostExecutionRequest: HOST_REQUEST,
-      },
-    });
-
-    expect(recording.inputs[0]!.directCalls[0]!.hostExecutionRequest).toStrictEqual(HOST_REQUEST);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Event validation
-// ---------------------------------------------------------------------------
-
-describe("createStepFacts event validation", () => {
-  const manifest = buildManifest();
-
-  it("rejects events with a missing identity field", () => {
-    const cases: Partial<StepFactsEvent>[] = [
-      { sessionId: "" },
-      { sessionId: "  " },
-      { toolCallId: "" },
-      { toolName: "" },
-      { toolName: "   " },
-    ];
-
-    for (const overrides of cases) {
-      const recording = recordingPort();
-      const resolver = createStepFacts({ capture: recording.port });
-
-      const result = resolver.capture({ event: directEvent(overrides), manifest, registeredTools: ["bash", "read"] });
-
-      expect(result).toEqual({ ok: false, reason: "invalid" });
-      expect(recording.inputs).toHaveLength(0);
-    }
-  });
-
-  it("rejects inputs that are not JSON objects", () => {
-    const inputs: unknown[] = [null, "text", 42, true, ["ls"], new Date("2026-01-01T00:00:00.000Z")];
-
-    for (const input of inputs) {
-      const recording = recordingPort();
-      const resolver = createStepFacts({ capture: recording.port });
-
-      const result = resolver.capture({ event: directEvent({ input }), manifest });
-
-      expect(result).toEqual({ ok: false, reason: "invalid" });
-      expect(recording.inputs).toHaveLength(0);
-    }
-  });
-
-  it("rejects inputs that are not JSON-serializable", () => {
+  it("rejects cyclic arguments and duplicate tool IDs", () => {
     const cyclic: Record<string, unknown> = {};
-    cyclic["self"] = cyclic;
-    const inputs: unknown[] = [{ n: 1n }, cyclic];
-
-    for (const input of inputs) {
-      const recording = recordingPort();
-      const resolver = createStepFacts({ capture: recording.port });
-
-      const result = resolver.capture({ event: directEvent({ input }), manifest });
-
-      expect(result).toEqual({ ok: false, reason: "invalid" });
-      expect(recording.inputs).toHaveLength(0);
-    }
-  });
-
-  it("rejects a tool name that is not in the registered tool list", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    const result = resolver.capture({
-      event: directEvent({ toolName: "unknown-tool" }),
-      manifest: undefined,
-      registeredTools: ["bash", "read"],
-    });
-
-    expect(result).toEqual({ ok: false, reason: "invalid" });
-    expect(recording.inputs).toHaveLength(0);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Capture port outcomes
-// ---------------------------------------------------------------------------
-
-describe("createStepFacts capture port outcomes", () => {
-  it("maps a thrown capture failure to capture-failed", () => {
-    const resolver = createStepFacts({
-      capture: () => {
-        throw new Error("freeze failed");
-      },
-    });
-
-    expect(resolver.capture({ event: directEvent() })).toEqual({ ok: false, reason: "capture-failed" });
-  });
-
-  it("maps an incomplete-step port result to incomplete", () => {
-    const resolver = createStepFacts({ capture: () => ({ ok: false, reason: "incomplete-step" }) });
-
-    expect(resolver.capture({ event: directEvent() })).toEqual({ ok: false, reason: "incomplete" });
-  });
-
-  it("maps any other invalid port result to invalid", () => {
-    const resolver = createStepFacts({ capture: () => ({ ok: false, reason: "invalid-arguments" }) });
-
-    expect(resolver.capture({ event: directEvent() })).toEqual({ ok: false, reason: "invalid" });
-  });
-
-  it("calls the port exactly once per capture", () => {
-    const recording = recordingPort();
-    const resolver = createStepFacts({ capture: recording.port });
-
-    resolver.capture({ event: directEvent(), manifest: buildManifest(), registeredTools: ["bash", "read"] });
-
-    expect(recording.inputs).toHaveLength(1);
-  });
-});
-
-describe("PER_CALL_STEP_KEY_PREFIX", () => {
-  it("is the call: boundary used for per-call captures", () => {
-    expect(PER_CALL_STEP_KEY_PREFIX).toBe("call:");
+    cyclic.self = cyclic;
+    expect(stepInputForEvent({ event: { ...event, input: cyclic } })).toBeUndefined();
+    expect(stepInputForEvent({ event, manifest: { ...manifest, directCalls: [run, run] } })).toBeUndefined();
   });
 });

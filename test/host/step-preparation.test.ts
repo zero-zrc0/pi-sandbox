@@ -8,7 +8,7 @@
  * analysis" are observed effects rather than implementation details.
  */
 import { describe, expect, it } from "vitest";
-import type { StepCapture } from "#approve-chain/contracts";
+import type { StepInput } from "#approve-chain/contracts";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import type { ReviewerMode } from "#approve-chain/services/context/types";
 import type { SessionReviewPort } from "#approve-chain/runtime/run-step-chain";
@@ -44,15 +44,13 @@ function makeCall(
   };
 }
 
-function makeCapture(calls: readonly Record<string, unknown>[]): StepCapture {
+function makeCapture(calls: readonly Record<string, unknown>[]): StepInput {
   return {
     stepKey: "step-1",
     sessionId: SESSION_ID,
     sourceEntryId: "entry-1",
-    manifestRevision: 1,
-    complete: true,
-    directCalls: calls,
-  } as unknown as StepCapture;
+    calls: calls,
+  } as unknown as StepInput;
 }
 
 function judgment(overrides: Partial<JudgmentInputs> = {}): JudgmentInputs {
@@ -79,7 +77,7 @@ function judgment(overrides: Partial<JudgmentInputs> = {}): JudgmentInputs {
 
 function publication(overrides: Partial<PermissionPublication> = {}): PermissionPublication {
   return {
-    generation: 4,
+
     nodes: Object.freeze([]),
     judgmentInputs: judgment(),
     mode: "default",
@@ -113,16 +111,16 @@ function completePowerShellParse(): PowerShellParseResult {
 interface AnalysisRecorder {
   readonly port: AnalysisPort;
   readonly inputs: AnalysisStepInput[];
-  readonly analyzeCalls: StepCapture[];
+  readonly analyzeCalls: StepInput[];
 }
 
 function recordingAnalysis(options: {
   readonly bashPrograms?: BashProgramProvider;
   readonly powershellPrograms?: PowerShellProgramProvider;
-  readonly analyze?: (capture: StepCapture) => Promise<readonly never[]>;
+  readonly analyze?: (capture: StepInput) => ReturnType<AnalysisPort["analyze"]>;
 } = {}): AnalysisRecorder {
   const inputs: AnalysisStepInput[] = [];
-  const analyzeCalls: StepCapture[] = [];
+  const analyzeCalls: StepInput[] = [];
   return {
     inputs,
     analyzeCalls,
@@ -131,12 +129,10 @@ function recordingAnalysis(options: {
         inputs.push(input);
         analyzeCalls.push(capture);
         if (options.analyze !== undefined) return options.analyze(capture);
-        return [{
-          toolCallId: capture.directCalls[0]!.toolCallId,
-          unitId: `${capture.directCalls[0]!.toolCallId}:whole`,
-
+        return new Map(capture.calls.map(call => [call.toolCallId, [{
+          unitId: `${call.toolCallId}:whole`,
           reason: "structure:whole-call",
-        }] as never;
+        }]]));
       },
       stepAnalysis(_capture, input) {
         inputs.push(input);
@@ -204,7 +200,7 @@ describe("step preparation", () => {
 
     expect(result.kind).toBe("ready");
     if (result.kind !== "ready") return;
-    expect(result.value.powershellPrograms?.["call-1"]?.cwd).toBe(STEP_CWD);
+    expect(result.value.state.calls[0]?.powerShellProgram?.cwd).toBe(STEP_CWD);
   });
 
   it("assembles the builtin front and the published non-user nodes", async () => {
@@ -229,7 +225,6 @@ describe("step preparation", () => {
     if (result.kind !== "ready") return;
     expect(result.value.nodes.map((binding) => binding.node.id)).toEqual([
       "builtin/structure-analysis",
-      "builtin/identity",
       "builtin/policy",
       "user/one",
       "builtin/session-memory",
@@ -281,8 +276,8 @@ describe("step preparation", () => {
     // A failed parse only omits that call's view; the step still runs.
     expect(result.kind).toBe("ready");
     if (result.kind !== "ready") return;
-    expect(result.value.bashPrograms).toBeUndefined();
-    expect(result.value.units).toHaveLength(1);
+    expect(result.value.state.calls[0]?.bashProgram).toBeUndefined();
+    expect(result.value.state.calls[0]?.units).toHaveLength(1);
   });
 
   it("drops a failing PowerShell call and keeps the rest of the step ready", async () => {
@@ -305,7 +300,7 @@ describe("step preparation", () => {
     // continues without a PowerShell view.
     expect(result.kind).toBe("ready");
     if (result.kind !== "ready") return;
-    expect(result.value.powershellPrograms).toBeUndefined();
+    expect(result.value.state.calls[0]?.powerShellProgram).toBeUndefined();
   });
 
   it("fails the step when the structure analysis throws", async () => {
@@ -366,7 +361,7 @@ describe("step preparation", () => {
   });
 
   it("fails a step whose analysis produced no units", async () => {
-    const analysis = recordingAnalysis({ analyze: async () => [] });
+    const analysis = recordingAnalysis({ analyze: async () => new Map() });
     const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
 
     expect(await preparation.prepare(prepareInput())).toEqual({

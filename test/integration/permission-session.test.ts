@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -584,6 +584,32 @@ it("learns an explicit project denial and applies it to the next Pi batch", { ti
   expect(errors).toEqual([]);
 });
 
+it("adopts an atomically replaced permission file before the next request", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-sandbox-watch-config");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "full-access" });
+  t.onTestFinished(() => session.dispose());
+
+  const path = join(layout.workspace, "watched.txt");
+  const config = join(layout.agent, "extensions", "pi-sandbox", "config.json");
+  writeFileSync(`${config}.next`, JSON.stringify({ mode: "read-only", policy: { path_write: { [path]: "deny" } } }));
+  renameSync(`${config}.next`, config);
+  await vi.waitFor(() => {
+    expect(getPermissionsService(session.sessionManager.getSessionId())?.checkPermission("write", { path }).state).toBe("deny");
+  }, { timeout: 3_000 });
+
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path, content: "blocked" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Try writing watched.txt.");
+  expect(session.messages.find(message => message.role === "toolResult")).toMatchObject({ isError: true });
+  expect(existsSync(path)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
 it("finishes an approval already in progress when Pi reloads the session", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("pi-permission-live-reload");
   t.onTestFinished(() => removeTestLayout(layout));
@@ -768,7 +794,7 @@ it("loads an ApprovalNode from a separate SDK copy through a real Pi session", {
     "import { appendFileSync } from 'node:fs';",
     "export default class Restriction extends ApprovalNode {",
     `  constructor(context) { super(context); this.options = context.options; appendFileSync(${JSON.stringify(tracePath)}, context.id + ':' + context.options.reason + '\\n'); }`,
-    `  evaluate(step) { appendFileSync(${JSON.stringify(tracePath)}, 'called\\n'); return { decisions: step.state.calls.map(call => ({`,
+    `  evaluate(step) { appendFileSync(${JSON.stringify(tracePath)}, 'called\\n'); return { decisions: step.calls.map(call => ({`,
     "    toolCallId: call.toolCallId, decision: 'deny',",
     "    reason: { code: 'RULE_DENIED', detail: this.options.reason },",
     "  })) }; }",
@@ -865,7 +891,7 @@ it.for(["mjs", "js", "cjs", "json"] as const)("reloads a corrected local %s depe
   if (commonjs) {
     const jitiPath = createRequire(import.meta.url).resolve("jiti");
     writeFileSync(policyPath, extension === "json" ? '\uFEFF{"deny":false}\n' : "module.exports = false;\n");
-    writeFileSync(dependencyPath, `const deny = require('./policy.${policyExtension}')${extension === "json" ? ".deny" : ""}; const { createJiti } = require(${JSON.stringify(jitiPath)}); const { ApprovalNode } = createJiti(__filename)(${JSON.stringify(sdkPath)}); const { appendFileSync } = require('node:fs'); appendFileSync(${JSON.stringify(tracePath)}, deny ? 'restricted\\n' : 'valid\\n'); module.exports = class extends ApprovalNode { evaluate(step) { return { decisions: deny ? step.state.calls.map(call => ({ toolCallId: call.toolCallId, decision: 'deny', reason: { code: 'RULE_DENIED' } })) : [] }; } };\n`);
+    writeFileSync(dependencyPath, `const deny = require('./policy.${policyExtension}')${extension === "json" ? ".deny" : ""}; const { createJiti } = require(${JSON.stringify(jitiPath)}); const { ApprovalNode } = createJiti(__filename)(${JSON.stringify(sdkPath)}); const { appendFileSync } = require('node:fs'); appendFileSync(${JSON.stringify(tracePath)}, deny ? 'restricted\\n' : 'valid\\n'); module.exports = class extends ApprovalNode { evaluate(step) { return { decisions: deny ? step.calls.map(call => ({ toolCallId: call.toolCallId, decision: 'deny', reason: { code: 'RULE_DENIED' } })) : [] }; } };\n`);
   } else {
     writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'valid\\n'); export default class extends ApprovalNode { evaluate() { return { decisions: [] }; } }\n`);
   }
@@ -873,7 +899,7 @@ it.for(["mjs", "js", "cjs", "json"] as const)("reloads a corrected local %s depe
   expect(await attemptWrite("allowed")).toMatchObject({ isError: false });
   expect(readFileSync(target, "utf8")).toBe("allowed");
   if (commonjs) writeFileSync(policyPath, extension === "json" ? '\uFEFF{"deny":true}\n' : "module.exports = true;\n");
-  else writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'restricted\\n'); export default class extends ApprovalNode { evaluate(step) { return { decisions: step.state.calls.map(call => ({ toolCallId: call.toolCallId, decision: 'deny', reason: { code: 'RULE_DENIED' } })) }; } }\n`);
+  else writeFileSync(dependencyPath, `import { ApprovalNode } from ${JSON.stringify(sdkUrl)}; import { appendFileSync } from 'node:fs'; await Promise.resolve(); appendFileSync(${JSON.stringify(tracePath)}, 'restricted\\n'); export default class extends ApprovalNode { evaluate(step) { return { decisions: step.calls.map(call => ({ toolCallId: call.toolCallId, decision: 'deny', reason: { code: 'RULE_DENIED' } })) }; } }\n`);
   await runner.emitResourcesDiscover(layout.workspace, "reload");
   expect(await attemptWrite("denied")).toMatchObject({ isError: true, content: [{ text: "Danger denied." }] });
   expect(readFileSync(target, "utf8")).toBe("allowed");

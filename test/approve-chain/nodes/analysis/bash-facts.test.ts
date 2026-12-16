@@ -17,7 +17,7 @@ import type {
 import {
   BASH_FACT_KEYS,
   bashProgramFactsView,
-  collectStepBashFacts,
+  readBashFacts,
 } from "#approve-chain/nodes/analysis/bash-facts";
 
 // ---------------------------------------------------------------------------
@@ -185,7 +185,7 @@ describe("BASH_FACT_KEYS", () => {
 });
 
 // ---------------------------------------------------------------------------
-// collectStepBashFacts
+// readBashFacts
 // ---------------------------------------------------------------------------
 
 interface CallResult {
@@ -211,84 +211,23 @@ function request(toolCallId: string): BashProgramRequest {
   return { toolCallId, toolName: "bash", arguments: { command: "ls" } };
 }
 
-describe("collectStepBashFacts", () => {
-  it("returns one frozen null-prototype view per resolved call", async () => {
-    const first = fakeProgram("ls -la");
-    const second = fakeProgram("git status");
-    const { provider, calls } = fakeProvider(new Map([
-      ["call-1", { program: first.program }],
-      ["call-2", { program: second.program }],
-    ]));
+describe("readBashFacts", () => {
+  it("returns a frozen view for the supplied call and preserves parser references", async () => {
+    const program = fakeProgram("ls -la");
+    const { provider, calls } = fakeProvider(new Map([["call-1", { program: program.program }]]));
+    const view = await readBashFacts(request("call-1"), provider);
 
-    const views = await collectStepBashFacts({
-      calls: [request("call-1"), request("call-2")],
-      provider,
-    });
-
-    expect(calls).toEqual([request("call-1"), request("call-2")]);
-    expect(views).toBeDefined();
-    expect(Object.getPrototypeOf(views)).toBeNull();
-    expect(Object.isFrozen(views)).toBe(true);
-    expect(Object.keys(views!)).toEqual(["call-1", "call-2"]);
-    expect(views!["call-1"]!.commandText).toBe("ls -la");
-    expect(views!["call-1"]!.commands).toBe(first.commands);
-    expect(views!["call-2"]!.commandText).toBe("git status");
-    expect(views!["call-2"]!.externalAccesses).toBe(second.externals);
+    expect(calls).toEqual([request("call-1")]);
+    expect(Object.getPrototypeOf(view)).toBeNull();
+    expect(Object.isFrozen(view)).toBe(true);
+    expect(view?.commandText).toBe("ls -la");
+    expect(view?.commands).toBe(program.commands);
   });
 
-  it("omits a call whose provider answers undefined without retrying it", async () => {
-    const kept = fakeProgram("ls");
-    const { provider, calls } = fakeProvider(new Map([
-      ["call-1", { program: kept.program }],
-    ]));
-
-    const views = await collectStepBashFacts({
-      calls: [request("call-missing"), request("call-1")],
-      provider,
-    });
-
-    expect(calls).toHaveLength(2);
-    expect(Object.keys(views!)).toEqual(["call-1"]);
-    expect(views!["call-missing"]).toBeUndefined();
-  });
-
-  it("omits a call whose provider rejects after exactly one attempt", async () => {
-    const kept = fakeProgram("ls");
-    const { provider, calls } = fakeProvider(new Map([
-      ["call-broken", { reject: new Error("parse failed") }],
-      ["call-1", { program: kept.program }],
-    ]));
-
-    const views = await collectStepBashFacts({
-      calls: [request("call-broken"), request("call-1")],
-      provider,
-    });
-
-    expect(calls).toHaveLength(2);
-    expect(calls.map((call) => call.toolCallId)).toEqual(["call-broken", "call-1"]);
-    expect(Object.keys(views!)).toEqual(["call-1"]);
-  });
-
-  it("returns undefined when every call is omitted", async () => {
-    const { provider, calls } = fakeProvider(new Map([
-      ["call-a", { reject: new Error("parse failed") }],
-    ]));
-
-    const views = await collectStepBashFacts({
-      calls: [request("call-a"), request("call-b")],
-      provider,
-    });
-
-    expect(calls).toHaveLength(2);
-    expect(views).toBeUndefined();
-  });
-
-  it("returns undefined for an empty step", async () => {
-    const { provider, calls } = fakeProvider(new Map());
-
-    const views = await collectStepBashFacts({ calls: [], provider });
-
-    expect(calls).toEqual([]);
-    expect(views).toBeUndefined();
+  it("omits absent and rejected parse evidence without retrying the requests", async () => {
+    const { provider, calls } = fakeProvider(new Map([["broken", { reject: new Error("parse failed") }]]));
+    expect(await readBashFacts(request("absent"), provider)).toBeUndefined();
+    expect(await readBashFacts(request("broken"), provider)).toBeUndefined();
+    expect(calls).toEqual([request("absent"), request("broken")]);
   });
 });

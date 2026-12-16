@@ -102,7 +102,7 @@ export function createProjectRuleLearning(options: ProjectRuleLearningOptions): 
             } });
           let entry: { view: ReviewView; snapshot: LlmProjectRulesSnapshot; calls: Set<string> } | undefined;
           if (captured.snapshot !== undefined) {
-            entry = { view: input.view, calls: new Set(input.capture.directCalls.map(call => call.toolCallId)),
+            entry = { view: input.view, calls: new Set(input.capture.calls.map(call => call.toolCallId)),
               snapshot: Object.freeze({ rulesRevision: captured.snapshot.revision, intentRevision: captured.snapshot.intentRevision,
                 rules: Object.freeze(captured.snapshot.rules.map(rule => Object.freeze({ ...rule, match: freezeJson(rule.match) as JsonObject }))) }) };
             snapshots.set(input.capture.stepKey, entry);

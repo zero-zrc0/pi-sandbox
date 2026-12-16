@@ -8,11 +8,11 @@
  * releases its providers without explicit bookkeeping.
  *
  * Reuse key: the capture object, the published judgment-inputs reference and the
- * step `cwd` value. A publication generation hands out one stable inputs
+ * step `cwd` value. A runtime hands out one stable inputs
  * reference and one step resolves against one directory, so a capture is
  * normally analyzed once. The caller passes the live values (cwd, session rules,
  * session workspace paths, abort signal) separately from that reference, because
- * only the reference identifies a generation.
+ * only the reference identifies a runtime.
  *
  * Cancellation contract: the PowerShell provider binds the abort signal of the
  * preparation that created it, so a retry after a cancelled preparation must
@@ -21,7 +21,7 @@
  * first preparation for the same reason, so "always allow" recorded during one
  * step only changes the evaluator of the following steps.
  */
-import type { StepCapture } from "#approve-chain/contracts";
+import type { StepInput } from "#approve-chain/contracts";
 import type { PathFlavor } from "#approve-chain/services/path/path-flavor";
 import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { createRuleEvaluator, type Rule, type RuleEvaluator } from "#approve-chain/services/policy/rule";
@@ -58,13 +58,13 @@ export interface StepAnalysis {
 
 /** The live values a step supplies beside the stable judgment inputs. */
 export interface AnalysisCacheInput {
-  /** Stable for one publication generation; a reload publishes a new reference. */
+  /** Stable for one runtime; a reload publishes a new reference. */
   readonly judgment: AnalysisJudgmentInputs;
   /** The step working directory relative paths resolve against. */
   readonly cwd: string;
   readonly flavor: PathFlavor;
   readonly home: string;
-  /** Session-local directories treated as in-tree access for this generation. */
+  /** Session-local directories treated as in-tree access for this runtime. */
   readonly additionalLocalPaths: readonly string[];
   /** The session rules captured on first preparation of this step. */
   readonly sessionRules: readonly Rule[];
@@ -73,7 +73,7 @@ export interface AnalysisCacheInput {
 
 export interface AnalysisCache {
   /** The shared analysis of one capture; the first call of a capture builds it. */
-  analysisFor(capture: StepCapture, input: AnalysisCacheInput): StepAnalysis;
+  analysisFor(capture: StepInput, input: AnalysisCacheInput): StepAnalysis;
   dispose(): void;
 }
 
@@ -92,9 +92,9 @@ export function createAnalysisCache(options: AnalysisCacheOptions = {}): Analysi
   // An injected parser is owned by its caller, so only the default one is
   // disposed here.
   const disposeParser = options.parser === undefined ? () => (parser as PowerShellParser).dispose() : () => undefined;
-  const entries = new WeakMap<StepCapture, CaptureEntry>();
+  const entries = new WeakMap<StepInput, CaptureEntry>();
 
-  function build(capture: StepCapture, input: AnalysisCacheInput): StepAnalysis {
+  function build(capture: StepInput, input: AnalysisCacheInput): StepAnalysis {
     const evaluator = createRuleEvaluator(
       [...input.judgment.rules, ...input.sessionRules],
       input.flavor,
@@ -109,12 +109,12 @@ export function createAnalysisCache(options: AnalysisCacheOptions = {}): Analysi
     });
     return Object.freeze({
       evaluator,
-      bashPrograms: createBashProgramProvider(capture.directCalls, {
+      bashPrograms: createBashProgramProvider(capture.calls, {
         cwd: input.cwd,
         commandEffects: input.judgment.commandEffects,
         normalizer,
       }),
-      powershellPrograms: createPowerShellProgramProvider(capture.directCalls, {
+      powershellPrograms: createPowerShellProgramProvider(capture.calls, {
         parser,
         ...(input.judgment.shellAnalysis === undefined ? {} : { limits: input.judgment.shellAnalysis }),
         ...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -126,7 +126,7 @@ export function createAnalysisCache(options: AnalysisCacheOptions = {}): Analysi
     analysisFor(capture, input) {
       const entry = entries.get(capture);
       // A stale publication reference invalidates every directory of the
-      // capture: the new generation's rules must not be mixed with the old one.
+      // capture: the new runtime's rules must not be mixed with the old one.
       if (entry === undefined || entry.judgment !== input.judgment) {
         const value = build(capture, input);
         entries.set(capture, { judgment: input.judgment, byCwd: new Map([[input.cwd, value]]) });

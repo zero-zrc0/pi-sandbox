@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { extname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
@@ -105,7 +105,7 @@ export async function loadApprovalNodes(input: LoadApprovalNodesInput): Promise<
   const skippedDisabledIds: string[] = [];
   const declaredIds = new Set<string>();
   const importModule = input.importModule ?? (async (url: string): Promise<unknown> => {
-    const filename = fileURLToPath(url);
+    const filename = await realpath(fileURLToPath(url));
     const source = await readFile(filename, "utf8");
     const jiti = createJiti(import.meta.url, { moduleCache: false, fsCache: false, tryNative: false });
     const transform = jiti.options.transform!;

@@ -1,6 +1,7 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { captureStep, type CallState } from "#approve-chain/contracts";
+import { type CallState } from "#approve-chain/contracts";
 import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
 import type { ProjectRulesEvaluation } from "#approve-chain/services/policy/project-rules/service";
 import { captureProjectRulePolicy } from "../../src/host/project-rules/policy";
@@ -11,7 +12,7 @@ const call = { toolCallId: "one", toolName: "read", arguments: { path: "file.txt
 const facts: ChainCallFacts = { toolCallId: "one", toolName: "read", units: [
   { unitId: "one:0", toolName: "read", access: [{ kind: "read", path: "file.txt" }] },
 ] };
-const captured = captureStep({ stepKey: "step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0,
+const captured = checkedStep({ stepKey: "step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0,
   complete: true, directCalls: [{ toolCallId: "one", toolName: "read", arguments: { path: "file.txt" } }] });
 if (!captured.ok) throw new Error(captured.reason);
 
@@ -31,7 +32,7 @@ describe("batch project rule policy", () => {
     release();
     const result = await building;
     expect(result).toMatchObject({ rulesRevision: 3, intentRevision: 4 });
-    expect(await result.policy({ call, facts, step: { selectedFilePaths: { one: "/project/file.txt" } } as never })).toBe("none");
+    expect(await result.policy({ call: { ...call, selectedFilePath: "/project/file.txt" }, facts, step: {} as never })).toBe("none");
     expect(observe).toHaveBeenCalledWith(expect.objectContaining({ tool: expect.objectContaining({ origin: expect.stringContaining("builtin:read") }),
       execution: expect.objectContaining({ platform: "darwin" }) }));
   });
@@ -42,7 +43,7 @@ describe("batch project rule policy", () => {
     const result = await captureProjectRulePolicy({ capture: captured.capture, cwd: "/project", tools: [tool],
       execution: () => ({ platform: "linux", sandbox: { enabled: true, backend: "backend", configuration: {} } }),
       service: { capture: async () => ({ revision: 1, intentRevision: 1, evaluate: () => decision, snapshot: () => undefined }) } });
-    const evaluate = () => result.policy({ call, facts, step: { selectedFilePaths: { one: "/project/file.txt" } } as never });
+    const evaluate = () => result.policy({ call: { ...call, selectedFilePath: "/project/file.txt" }, facts, step: {} as never });
     expect(await evaluate()).toBe("none");
     decision = { ...decision, remainingAskScopeIds: [] };
     expect(await evaluate()).toBe("allow");

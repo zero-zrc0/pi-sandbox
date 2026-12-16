@@ -1,4 +1,4 @@
-const { readFileSync } = require("node:fs");
+const { readFileSync, realpathSync } = require("node:fs");
 const { readFile } = require("node:fs/promises");
 const { extname, isAbsolute, resolve } = require("node:path");
 const { findPackageJSON } = require("node:module");
@@ -11,7 +11,8 @@ module.exports = (module, localRequire, originalImport) => {
   const graph = module.parent?.[graphKey] ?? new Map();
   Object.defineProperty(module, graphKey, { value: graph });
   const keyFor = (filename) => {
-    const path = resolve(filename);
+    let path = resolve(filename);
+    try { path = realpathSync.native(path); } catch { /* Keep unresolved paths stable. */ }
     return process.platform === "win32" ? path.toLowerCase() : path;
   };
   graph.root ??= keyFor(module.filename);

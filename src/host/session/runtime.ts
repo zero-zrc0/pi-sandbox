@@ -99,7 +99,7 @@ export function runtimeFor(
   const manager = new PermissionManager({
     flavor,
     session: sessionRules,
-    loadPolicy: agent => policyLoader.load(agent),
+    loadPolicy: agent => policyLoader.load(agent, owner.snapshot({ sessionId: id })),
     shellTools: snapshot.config.shellTools,
   });
   const normalizer = new PathNormalizer(flavor, ctx.cwd, {
@@ -138,7 +138,7 @@ export function runtimeFor(
     notify: (message) => notify(runtime.ctx, message),
   });
   const reportPolicy = createPolicyIssueReporter({
-    readIssues: (agentName) => policyLoader.load(agentName || undefined).messages,
+    readIssues: (agentName) => policyLoader.load(agentName || undefined, owner.snapshot({ sessionId: id })).messages,
     notify: (message) => notify(runtime.ctx, message),
   });
   runtime = {

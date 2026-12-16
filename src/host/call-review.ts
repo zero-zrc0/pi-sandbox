@@ -1,5 +1,6 @@
+import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import type { Reason, StepCapture } from "#approve-chain/contracts";
+import type { Reason, StepInput, ToolCallFacts } from "#approve-chain/contracts";
 import type { ReviewCaptureResult } from "#approve-chain/services/context";
 import type {
   ExecutionBaselinePort,
@@ -12,10 +13,12 @@ import type { ToolElevationRequest } from "../approve-chain";
 import { createPermissionRequestId } from "./permission-request-id";
 import type { HumanPromptTarget } from "./human-approval";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
-import { effectiveMode, releasePreparedCall } from "./session/state";
-import type { HostSession, PermissionPublication, PreparationResult, PreparedStep, PreparingStep } from "./session/state";
-import type { StepOutcome } from "#approve-chain/index";
-import { createStepFacts } from "./step-facts";
+import { effectiveMode } from "./session/state";
+import type { HostSession, PermissionPublication } from "./session/state";
+import type { ApprovalChain, StepOutcome } from "#approve-chain/index";
+import type { BatchContext } from "#approve-chain/runtime/approval-chain";
+import type { Call } from "#approve-chain/runtime/step-calls";
+import type { StepHandle } from "#approve-chain/index";
 
 export type ReviewAnswer =
   | {
@@ -35,6 +38,11 @@ export interface SandboxReviewInput {
   readonly resolvedPath?: string;
 }
 
+export interface McpConfigurationCandidate {
+  readonly names: readonly string[];
+  commit(): void;
+}
+
 export interface SandboxPort {
   guard(
     event: ToolCallEvent,
@@ -42,21 +50,23 @@ export interface SandboxPort {
     review: (input?: SandboxReviewInput) => Promise<ReviewAnswer>,
   ): Promise<ReviewAnswer>;
   /** Pin every call in a captured batch to the execution resources of its first call. */
-  bindBatch?(event: ToolCallEvent, capture: StepCapture, ctx: ExtensionContext): void;
+  bindBatch?(event: ToolCallEvent, step: StepHandle, ctx: ExtensionContext): void | (() => void);
   /** Wait for this session's already captured calls to finish execution. */
   drainSession?(sessionId: string): Promise<void>;
   /** Refresh file-backed MCP configuration after a Pi reload starts. */
-  refreshMcp?(ctx: ExtensionContext): void;
+  refreshMcp?(ctx: ExtensionContext): void | Promise<void>;
+  prepareMcpConfiguration?(ctx: ExtensionContext, refresh: boolean): McpConfigurationCandidate | undefined;
+  prepareTurn?(ctx: ExtensionContext): Promise<void>;
   /** Prevent new MCP batches from binding before a server-change event is installed. */
-  beginMcpChange?(): void;
-  selectFileTargets?(calls: StepCapture["directCalls"], ctx: ExtensionContext): Readonly<Record<string, HumanPromptTarget>>;
+  beginMcpChange?(deferred?: boolean): void;
+  selectFileTargets?(calls: StepInput["calls"], ctx: ExtensionContext): Readonly<Record<string, HumanPromptTarget>>;
   effectiveBaseline?(
     event: ToolCallEvent,
     ctx: ExtensionContext,
     hostExecutionRequest?: ToolElevationRequest,
   ): ChainEffectiveBaseline | undefined;
   invalidate?(sessionId: string): void;
-  configurationChanged?(sessionId: string): void;
+  configurationChanged?(sessionId: string): void | Promise<void>;
   sanctionedArgumentRewrite?(
     toolName: string,
     originalInput: unknown,
@@ -67,6 +77,7 @@ export interface SandboxPort {
 
 export interface CallReviewOptions {
   readonly publication?: PermissionPublication;
+  readonly onShellTargetChanged?: () => void;
   readonly hostExecutionRequest?: ToolElevationRequest;
   readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
 }
@@ -156,12 +167,11 @@ export function createExecutionBaselinePort(
 }
 
 export function capturedCallMatches(
-  capture: StepCapture,
+  call: ToolCallFacts | undefined,
   event: ToolCallEvent,
   parentToolCallId: string | undefined,
   hostExecutionRequest: ToolElevationRequest | undefined,
 ): boolean {
-  const call = capture.directCalls.find((item) => item.toolCallId === event.toolCallId);
   try {
     return call !== undefined && call.toolName === event.toolName &&
       call.parentToolCallId === parentToolCallId &&
@@ -172,9 +182,23 @@ export function capturedCallMatches(
   }
 }
 
+export interface LoadBatchInput {
+  readonly approval: StepHandle;
+  readonly cwd: string;
+  readonly captured: Extract<ReviewCaptureResult, { readonly ok: true }>;
+  readonly owner: string;
+  readonly mode: PermissionPublication["mode"];
+  readonly publication: PermissionPublication;
+  readonly admit: (step: StepHandle) => {
+    readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
+    readonly release?: () => void;
+  };
+  readonly sessionReviews?: SessionReviewPort;
+  readonly executionBaseline?: ExecutionBaselinePort;
+}
+
 export interface CallReviewResolverDependencies {
   readonly options: { readonly sandbox?: SandboxPort };
-  readonly stepFacts: ReturnType<typeof createStepFacts>;
   readonly blockedAnswer: (code: Reason["code"], detail?: string) => {
     block: true;
     reason: string;
@@ -189,24 +213,14 @@ export interface CallReviewResolverDependencies {
   readonly audit: (event: SessionReviewAudit) => void;
   readonly resolveOwner: (session: HostSession) => string;
   readonly safeToolNames: () => readonly string[] | undefined;
-  readonly startPreparation: (
-    session: HostSession,
-    ctx: ExtensionContext,
-    input: {
-      readonly capture: StepCapture;
-      readonly captured: Extract<ReviewCaptureResult, { readonly ok: true }>;
-      readonly owner: string;
-      readonly mode: PermissionPublication["mode"];
-      readonly publication: PermissionPublication;
-      readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
-      readonly sessionReviews?: SessionReviewPort;
-      readonly executionBaseline?: ExecutionBaselinePort;
-    },
-  ) => PreparingStep;
+  readonly chain: ApprovalChain;
+  readonly auditError: (sessionId: string, area: string, error: unknown) => void;
+  readonly signalFor: (publication: PermissionPublication, ctx: ExtensionContext) => AbortSignal;
+  readonly loadBatch: (session: HostSession, ctx: ExtensionContext, input: LoadBatchInput) => ReturnType<BatchContext["load"]>;
   readonly auditStep: (
     session: HostSession,
     requestId: string,
-    prepared: Pick<PreparedStep, "stepKey" | "generation">,
+    prepared: Pick<StepHandle, "stepKey">,
     event: ToolCallEvent,
     outcome: StepOutcome,
   ) => void;
@@ -216,8 +230,6 @@ export interface CallReviewResolverDependencies {
   ) => ReviewAnswer;
 }
 
-
-
 export function createCallReviewResolver(dependencies: CallReviewResolverDependencies): (
   session: HostSession,
   ctx: ExtensionContext,
@@ -226,59 +238,52 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
 ) => Promise<ReviewAnswer> {
   const {
     options,
-    stepFacts,
     blockedAnswer,
     ensurePublication,
     audit,
     resolveOwner,
     safeToolNames,
-    startPreparation,
-    auditStep,
-    answerFor,
+    chain, signalFor, loadBatch, auditStep, answerFor,
   } = dependencies;
-  return async function resolveApproval(
-    session: HostSession,
-    ctx: ExtensionContext,
-    event: ToolCallEvent,
-    input: CallReviewOptions,
-  ): Promise<ReviewAnswer> {
-    const requestId = createPermissionRequestId();
-    session.ctx = ctx;
-    const parentToolCallId = nonEmpty((event as { parentToolCallId?: unknown }).parentToolCallId);
-    const deliverPrepared = async (prepared: PreparedStep): Promise<ReviewAnswer> => {
-      try {
-        const outcome = await prepared.handle.join(event.toolCallId, { cwd: ctx.cwd });
-        auditStep(session, requestId, prepared, event, outcome);
-        return answerFor(outcome, input.hostExecutionRequest);
-      } finally {
-        releasePreparedCall(session, prepared, event.toolCallId);
-      }
-    };
-    const fixed = session.preparedByCall.get(event.toolCallId);
-    if (fixed !== undefined) {
-      if (fixed.cwd !== ctx.cwd) {
-        releasePreparedCall(session, fixed, event.toolCallId);
-        return blockedAnswer("HOST_CHECK_FAILED");
-      }
-      return deliverPrepared(fixed);
-    }
 
-    // A failed reload can block new batches while an older batch is still
-    // preparing. Its sibling calls must continue joining that preparation.
-    const pending = [...session.preparing.values()].find((item) =>
-      item.capture.directCalls.some((call) => call.toolCallId === event.toolCallId));
-    if (pending !== undefined && pending.cwd === ctx.cwd) {
-      const result = await pending.promise;
-      return result.kind === "prepared" ? deliverPrepared(result.value) : blockedAnswer("HOST_CHECK_FAILED");
-    }
-
-    if (input.publication === undefined && session.publication === undefined) {
-      await ensurePublication(ctx, session, false);
-    }
+  function capture(session: HostSession, ctx: ExtensionContext, event: ToolCallEvent, input: CallReviewOptions): BatchContext | undefined {
     const publication = input.publication ?? session.publication;
-    if (publication === undefined) return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
+    if (!publication || publication !== session.publication || session.disposed) return;
+    const owner = resolveOwner(session);
+    const captured = session.memory.capture(owner);
+    if (!captured.ok) return;
     const mode = effectiveMode(session) ?? publication.mode;
+    const { sessionReviews, executionBaseline } = reviewPorts(session, ctx, event, input, mode);
+    return {
+      manifest: captured.view.manifest,
+      failedBeforeExecution: session.failedBeforeExecution,
+      registeredTools: safeToolNames(),
+      sanctionedArgumentRewrite: call => options.sandbox?.sanctionedArgumentRewrite?.(
+        call.toolName, call.arguments, event.input, ctx) === true,
+      mode,
+      signal: signalFor(publication, ctx),
+      onError: error => dependencies.auditError(session.id, "analysis", error),
+      load: approval => loadBatch(session, ctx, {
+        approval, cwd: ctx.cwd, captured, owner, mode, publication,
+        admit: approval => {
+          const release = options.sandbox?.bindBatch?.(event, approval, ctx);
+          try {
+            const selectedFileTargets = input.selectedFileTargets ?? (input.hostExecutionRequest === undefined
+              ? options.sandbox?.selectFileTargets?.(approval.calls, ctx)
+              : undefined);
+            return { selectedFileTargets, ...(release === undefined ? {} : { release }) };
+          } catch (error) {
+            release?.();
+            throw error;
+          }
+        },
+        ...(sessionReviews === undefined ? {} : { sessionReviews }),
+        ...(executionBaseline === undefined ? {} : { executionBaseline }),
+      }),
+    };
+  }
 
+  function reviewPorts(session: HostSession, ctx: ExtensionContext, event: ToolCallEvent, input: CallReviewOptions, mode: PermissionPublication["mode"]) {
     let effectiveBaseline: ChainEffectiveBaseline | undefined;
     const baselineProvider = options.sandbox?.effectiveBaseline;
     if (baselineProvider !== undefined) {
@@ -307,71 +312,43 @@ export function createCallReviewResolver(dependencies: CallReviewResolverDepende
           },
         });
 
-    const owner = resolveOwner(session);
-    const captured = session.memory.capture(owner);
-    if (!captured.ok) {
-      return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
+    return { sessionReviews, executionBaseline };
+  }
+
+  function verify(call: Call, session: HostSession, ctx: ExtensionContext, event: ToolCallEvent, input: CallReviewOptions, parent?: string): boolean {
+    if (!capturedCallMatches(call, event, parent, input.hostExecutionRequest)) {
+      const path = session.reviewPaths.get(call.toolCallId)?.resolvedPath;
+      if (event.toolName !== call.toolName || call.parentToolCallId !== parent ||
+          call.hostExecutionRequest !== undefined || input.hostExecutionRequest !== undefined ||
+          path === undefined || path !== call.selectedFilePath ||
+          options.sandbox?.sanctionedArgumentRewrite?.(call.toolName, call.arguments, event.input, ctx) !== true) return false;
     }
-    const registeredTools = safeToolNames();
-    const facts = stepFacts.capture({
-      event: {
-        sessionId: session.id,
-        toolCallId: event.toolCallId,
-        toolName: event.toolName,
-        input: event.input,
-        ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
-        ...(input.hostExecutionRequest === undefined ? {} : { hostExecutionRequest: input.hostExecutionRequest }),
-      },
-      ...(captured.view.manifest === undefined ? {} : { manifest: captured.view.manifest }),
-      failedBeforeExecution: session.failedBeforeExecution,
-      ...(registeredTools === undefined ? {} : { registeredTools }),
-      ...(options.sandbox?.sanctionedArgumentRewrite === undefined ? {} : {
-        sanctionedArgumentRewrite: (manifestCall) => options.sandbox!.sanctionedArgumentRewrite!(
-          manifestCall.toolName, manifestCall.arguments, event.input, ctx),
-      }),
+    if (call.shellAnalysis?.targets.targets.some(target => target.actualPath !== undefined &&
+        resolveHostPathIdentity(target.requestedPath) !== target.actualPath)) {
+      input.onShellTargetChanged?.();
+      return false;
+    }
+    return true;
+  }
+
+  return async function resolveApproval(session, ctx, event, input) {
+    session.ctx = ctx;
+    if (!chain.has(session.id, event.toolCallId) && !input.publication && !session.publication) {
+      await ensurePublication(ctx, session, false);
+    }
+    const parent = nonEmpty((event as { parentToolCallId?: unknown }).parentToolCallId);
+    const requestId = createPermissionRequestId();
+    const outcome = await chain.runChain({
+      sessionId: session.id, toolCallId: event.toolCallId, toolName: event.toolName, input: event.input,
+      parentToolCallId: parent, hostExecutionRequest: input.hostExecutionRequest,
+    }, {
+      cwd: ctx.cwd,
+      runner: session.runner,
+      capture: () => capture(session, ctx, event, input),
+      verify: call => verify(call, session, ctx, event, input, parent),
+      audit: (step, result) => auditStep(session, requestId, step, event, result),
     });
-    if (!facts.ok) {
-      return blockedAnswer("HOST_CHECK_FAILED");
-    }
-    const capture = facts.capture;
-    if (!capturedCallMatches(capture, event, parentToolCallId, input.hostExecutionRequest)) {
-      return blockedAnswer("HOST_CHECK_FAILED");
-    }
-    options.sandbox?.bindBatch?.(event, capture, ctx);
-
-    const deliver = async (result: PreparationResult): Promise<ReviewAnswer> => {
-      if (result.kind === "prepared") {
-        return deliverPrepared(result.value);
-      }
-      return blockedAnswer("HOST_CHECK_FAILED");
-    };
-
-    const prepared = session.prepared.get(capture.stepKey);
-    if (prepared !== undefined) {
-      if (prepared.cwd !== ctx.cwd) return blockedAnswer("HOST_CHECK_FAILED");
-      return deliver({ kind: "prepared", value: prepared });
-    }
-
-    const existing = session.preparing.get(capture.stepKey);
-    if (existing !== undefined) {
-      if (existing.cwd !== ctx.cwd) return blockedAnswer("HOST_CHECK_FAILED");
-      return deliver(await existing.promise);
-    }
-
-    const preparing = startPreparation(session, ctx, {
-      capture,
-      captured,
-      owner,
-      mode,
-      publication,
-      ...(input.selectedFileTargets !== undefined
-        ? { selectedFileTargets: input.selectedFileTargets }
-        : input.hostExecutionRequest !== undefined || options.sandbox?.selectFileTargets === undefined
-          ? {}
-          : { selectedFileTargets: options.sandbox.selectFileTargets(capture.directCalls, ctx) }),
-      ...(sessionReviews === undefined ? {} : { sessionReviews }),
-      ...(executionBaseline === undefined ? {} : { executionBaseline }),
-    });
-    return deliver(await preparing.promise);
+    if (outcome.decision === "blocked" && outcome.reason === "capture-mismatch") return blockedAnswer("HOST_CHECK_FAILED");
+    return answerFor(outcome, input.hostExecutionRequest);
   };
 }

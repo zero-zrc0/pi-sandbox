@@ -6,7 +6,7 @@ import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./appr
  *
  * This module owns one extension instance: it opens a session record per Pi
  * session, keeps that session's reviewer memory, reviewer context store,
- * step runner, mode reminder and publication generation, and answers every Pi
+ * step runner, mode reminder and runtime, and answers every Pi
  * `tool_call` through the frozen approval chain. Everything external is
  * injected — the config publication factory, the analysis and chain ports, the
  * model registry, the sandbox guard, the human selector and the audit sink — so
@@ -27,7 +27,6 @@ import type {
 import { formatPiSandboxError } from "../error-format";
 import { sentenceFor } from "#approve-chain/contracts/decision-reasons";
 import type {
-  StepCapture,
   Reason,
   ReasonCode,
 } from "#approve-chain/contracts";
@@ -35,37 +34,32 @@ import { isMcpAdapterTool } from "#approve-chain/services/tool-analysis/access-i
 import type {
   ExecutionBaselinePort,
   HumanApprover,
-  SessionReviewPort,
   StepContext,
 } from "#approve-chain/runtime/run-step-chain";
 import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
 import type {
   ReviewerSessionFacts,
-  ReviewCaptureResult,
 } from "#approve-chain/services/context";
 import { modeReminderText } from "./mode-reminder";
 import { getActiveAgentName } from "./active-agent";
-import type { ShellTargetReview } from "#approve-chain/services/context/types";
-import { resolveHostPathIdentity } from "#sandbox/filesystem/path";
 import {
   createHumanApprover,
   type HumanPromptTarget,
 } from "./human-approval";
 export { PATH_SESSION_TOOLS } from "./session-commands";
 export { humanPromptFacts } from "./human-approval";
-import { createStepFacts } from "./step-facts";
-import { createStepPreparation } from "./step-preparation";
-import { ApprovalNodeLoadError } from "#approve-chain/services/node-loader/loader";
+import { createStepPreparation } from "#approve-chain/services/node-loader/step-nodes";
+import type { BatchFacts } from "#approve-chain/runtime/approval-chain";
 import type { StepBlockedReason, StepOutcome } from "#approve-chain/index";
-import { sanitizeAuditReason } from "#approve-chain/runtime/step-runner";
-import { effectiveMode, releasePreparedCall } from "./session/state";
+import { driveStepChain } from "#approve-chain/runtime/run-step-chain";
+import { sanitizeAuditReason, withStepAudit } from "#approve-chain/services/audit/audit";
+import { ApprovalChain } from "#approve-chain/index";
+import type { McpConfigurationCandidate } from "./call-review";
+import { effectiveMode } from "./session/state";
 import type {
   HostSession,
   PermissionMode,
   PermissionPublication,
-  PreparingStep,
-  PreparationResult,
-  PreparedStep,
   PinnedPublication,
 } from "./session/state";
 import {
@@ -78,9 +72,10 @@ import {
   setHostSessionMode,
 } from "./session/lifecycle";
 import { createCallReviewResolver } from "./call-review";
-import type { ReviewAnswer, SandboxReviewInput } from "./call-review";
+import type { LoadBatchInput, ReviewAnswer, SandboxReviewInput } from "./call-review";
 import { createSandboxBypassReviewer } from "./sandbox-bypass-review";
 import type {
+  RunChainPort,
   AuditEvent,
   AuditSinkPort,
   HostState,
@@ -121,14 +116,10 @@ function blockedReason(code: ReasonCode, detail: string): Reason {
 
 function reasonForBlockedOutcome(reason: StepBlockedReason): Reason {
   switch (reason) {
-    case "deadline":
-    case "chain-deadline":
-      return blockedReason("APPROVAL_TIMEOUT", reason);
     case "approval-unavailable":
     case "disposed":
       return blockedReason("APPROVAL_CHANNEL_UNAVAILABLE", reason);
     case "invalid-input":
-    case "generation-stale":
     case "capture-mismatch":
     case "unknown-step":
     case "unknown-call":
@@ -148,27 +139,24 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   const promptTimeoutMs = options.promptTimeoutMs ?? DEFAULT_PROMPT_TIMEOUT_MS;
   const memoryPort = options.memory ?? defaultMemoryPort();
   const contextPort = options.contextStore ?? defaultContextStorePort();
-  const stepFacts = createStepFacts({ capture: options.captureStep });
   const stepPreparation = createStepPreparation({
     analysis: options.analysis,
     auditError,
     ...(options.sandboxRun === undefined ? {} : { sandboxRun: options.sandboxRun }),
-    mcpDiscovery: (capture) => capture.directCalls.some((call) => call.toolName === "mcp") &&
+    mcpDiscovery: (capture) => capture.calls.some((call) => call.toolName === "mcp") &&
       mcpAdapterToolRegistered(),
   });
+  const chain = new ApprovalChain(stepPreparation);
   const auditSink = options.audit;
+  const runChain: RunChainPort = input => withStepAudit(audit, () => (options.runChain ?? driveStepChain)(input));
   const sessions = new Map<string, HostSession>();
   const runningAgents = new Map<string, { readonly done: Promise<void>; readonly finish: () => void }>();
-  const reloadPublications = new Map<string, {
-    promise: Promise<PermissionPublication | undefined>;
-    waiters: Set<(publication: PermissionPublication | undefined) => void>;
-  }>();
+
   const finishAgent = (id: string): void => {
     const running = runningAgents.get(id);
     runningAgents.delete(id);
     if (running !== undefined) setImmediate(running.finish);
   };
-  const shellTargetReviews = new Map<string, Map<string, ShellTargetReview>>();
   const auditNotified = new Set<string>();
   let pi: ExtensionAPI | undefined;
   let disposed = false;
@@ -232,8 +220,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       contextPort,
       ...(options.learning === undefined ? {} : { learning: options.learning }),
       now,
-      runChain: options.runChain,
-      audit,
+      runChain,
       sendMessage,
       appendEntry,
     });
@@ -249,54 +236,15 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   // Publication lifecycle (§5)
   // -------------------------------------------------------------------------
 
-  function disposePublication(session: HostSession, publication: PermissionPublication, area: string): void {
+  const publicationLifetimes = new WeakMap<PermissionPublication, AbortController>();
+
+  async function disposePublication(session: HostSession, publication: PermissionPublication, area: string): Promise<void> {
+    publicationLifetimes.get(publication)?.abort();
     try {
-      const result = publication.dispose();
-      if (result instanceof Promise) void result.catch((error) => auditError(session.id, area, error));
+      await publication.dispose();
     } catch (error) {
       auditError(session.id, area, error);
     }
-  }
-
-  function retire(session: HostSession, publication: PermissionPublication): void {
-    // Move the live references of the old current publication into the retired
-    // table: the new publication starts with no references, so a later retire
-    // can never inherit them and leak the old generation.
-    const refs = session.currentRefs;
-    session.currentRefs = 0;
-    if (refs === 0) {
-      disposePublication(session, publication, "publication-retire");
-      return;
-    }
-    session.retired.set(publication.generation, { publication, refs });
-  }
-
-  function acquirePublication(session: HostSession, publication: PermissionPublication): boolean {
-    if (session.disposed) return false;
-    if (session.publication === publication) {
-      session.currentRefs += 1;
-      return true;
-    }
-    const entry = session.retired.get(publication.generation);
-    if (entry === undefined) return false;
-    session.retired.set(publication.generation, { publication, refs: entry.refs + 1 });
-    return true;
-  }
-
-  function releasePublication(session: HostSession, publication: PermissionPublication): void {
-    if (session.publication === publication) {
-      session.currentRefs = Math.max(0, session.currentRefs - 1);
-      return;
-    }
-    const entry = session.retired.get(publication.generation);
-    if (entry === undefined) return;
-    const refs = entry.refs - 1;
-    if (refs > 0) {
-      session.retired.set(publication.generation, { publication, refs });
-      return;
-    }
-    session.retired.delete(publication.generation);
-    disposePublication(session, publication, "publication-release");
   }
 
   function ensurePublication(
@@ -305,13 +253,15 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     force: boolean,
     modelOnly = false,
     model = ctx.model,
+    drained = false,
+    refreshMcp = false,
+    staged?: HostSession["pendingUpdate"],
   ): Promise<PermissionPublication | undefined> {
     const modelSnapshot = model === undefined ? undefined : { ...model };
     const task = session.reload.then(async (): Promise<PermissionPublication | undefined> => {
       if (session.disposed) return session.publication;
       if (!force && session.publicationBlocked) return undefined;
       if (!force && session.publication !== undefined) return session.publication;
-      const generation = session.generation + 1;
       const sessionPort: PublicationSession = {
         sessionId: session.id,
         context: session.context,
@@ -323,7 +273,9 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       let prepared: PreparedPublicationConfiguration | undefined;
       if (force && !modelOnly && options.publications.prepareReload !== undefined) {
         try {
-          prepared = await options.publications.prepareReload(ctx, session.id);
+          prepared = staged?.configuration === undefined
+            ? await options.publications.prepareReload(ctx, session.id)
+            : await staged.configuration;
         } catch (error) {
           auditError(session.id, "publication-prepare", error);
           return session.publication;
@@ -333,70 +285,68 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
           return session.publication;
         }
       }
-      let next: PermissionPublication;
+      let mcp: McpConfigurationCandidate | undefined;
       try {
-        next = await options.publications.publish({
-          generation,
-          previous: session.publication,
-          ctx,
-          model: modelSnapshot,
-          session: sessionPort,
-          ...(prepared === undefined ? {} : { configuration: prepared.configuration }),
-        });
+        if (force && !drained) await options.sandbox?.drainSession?.(session.id);
+        if (session.disposed) return undefined;
+        mcp = staged?.mcp ?? options.sandbox?.prepareMcpConfiguration?.(ctx, refreshMcp);
       } catch (error) {
-        auditError(session.id, "publication", error);
-        if (error instanceof ApprovalNodeLoadError) {
-          const previous = session.publication;
-          if (previous !== undefined) retire(session, previous);
-          session.publication = undefined;
-          session.generation = generation;
-          session.publicationBlocked = true;
-        }
-        return session.publication;
-      }
-      if (session.disposed) {
-        disposePublication(session, next, "publication-shutdown");
-        return session.publication;
-      }
-      if (!Number.isSafeInteger(next.generation) || next.generation !== generation) {
-        auditError(session.id, "publication", "publication returned an unexpected generation");
-        disposePublication(session, next, "publication-invalid");
+        auditError(session.id, "publication-prepare", error);
         return session.publication;
       }
       if (prepared !== undefined && !prepared.commit()) {
         auditError(session.id, "publication-commit", "reload candidate was superseded");
-        disposePublication(session, next, "publication-superseded");
-        return session.publication;
-      }
-      if (next.commit !== undefined && !next.commit()) {
-        auditError(session.id, "publication-commit", "publication candidate was superseded");
-        disposePublication(session, next, "publication-superseded");
         return session.publication;
       }
       const previous = session.publication;
       const previousMode = effectiveMode(session);
-      // Retire first: it moves the old live references aside and resets the
-      // current count, so the new publication starts unreferenced.
-      if (previous !== undefined) retire(session, previous);
+      session.publication = undefined;
+      if (previous !== undefined) await disposePublication(session, previous, "publication-restart");
+      if (session.disposed) return undefined;
+      let next: PermissionPublication;
+      try {
+        if (force && !modelOnly) await options.sandbox?.configurationChanged?.(session.id);
+        next = await options.publications.publish({
+          ctx,
+          model: modelSnapshot,
+          session: sessionPort,
+          ...(mcp === undefined ? {} : { mcpServerNames: mcp.names }),
+          ...(prepared === undefined ? {} : { configuration: prepared.configuration }),
+        });
+      } catch (error) {
+        auditError(session.id, "publication-startup", error);
+        session.publicationBlocked = true;
+        return undefined;
+      }
+      if (session.disposed) {
+        await disposePublication(session, next, "publication-shutdown");
+        return undefined;
+      }
+      mcp?.commit();
+      publicationLifetimes.set(next, new AbortController());
       session.publication = next;
       session.publicationBlocked = false;
-      session.generation = generation;
       const mode = effectiveMode(session) ?? next.mode;
       if (previousMode === undefined || previousMode !== mode) {
         const revision = session.reminder.noteModeChange(mode);
         audit({ kind: "mode-reminder", sessionId: session.id, revision, mode, sent: false });
       }
-      audit({ kind: "publication", sessionId: session.id, generation, mode });
+      audit({ kind: "publication", sessionId: session.id, mode });
       if (force && !modelOnly) {
-        try {
-          options.sandbox?.configurationChanged?.(session.id);
-        } catch (error) {
-          auditError(session.id, "sandbox-configuration", error);
-        }
         try {
           options.publications.didReload?.(ctx, session.id);
         } catch (error) {
           auditError(session.id, "publication-notify", error);
+        }
+      }
+      if (refreshMcp) {
+        try { await options.sandbox?.refreshMcp?.(ctx); }
+        catch (error) {
+          auditError(session.id, "mcp-startup", error);
+          session.publication = undefined;
+          session.publicationBlocked = true;
+          await disposePublication(session, next, "mcp-startup");
+          return undefined;
         }
       }
       return next;
@@ -405,32 +355,60 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     return task;
   }
 
-  function installPublicationGate(session: HostSession, publication: Promise<PermissionPublication | undefined>) {
-    const waiters = new Set<(publication: PermissionPublication | undefined) => void>();
-    let gate: { promise: Promise<PermissionPublication | undefined>; waiters: typeof waiters };
-    const promise = publication.then(value => {
-      if (reloadPublications.get(session.id) === gate) reloadPublications.delete(session.id);
-      for (const waiter of waiters) waiter(value);
-      waiters.clear();
-      return value;
-    }, error => {
-      if (reloadPublications.get(session.id) === gate) reloadPublications.delete(session.id);
-      for (const waiter of waiters) waiter(undefined);
-      waiters.clear();
-      throw error;
-    });
-    gate = { promise, waiters };
-    // A queued publication cannot retire this one until its waiting calls have
-    // acquired their references.
-    session.reload = promise.then(() => undefined, () => undefined);
-    reloadPublications.set(session.id, gate);
-    return gate;
+  function busy(session: HostSession): boolean {
+    return session.turn !== undefined || session.turnTransition !== undefined ||
+      runningAgents.has(session.id) || session.reviewing > 0 || session.runner.state().activeSteps > 0;
   }
 
   async function publishForNewBatches(ctx: ExtensionContext, session: HostSession, modelOnly = false, model = ctx.model): Promise<void> {
-    const gate = installPublicationGate(session, ensurePublication(ctx, session, true, modelOnly, model));
-    try { await gate.promise; }
-    finally { if (reloadPublications.get(session.id) === gate) reloadPublications.delete(session.id); }
+    await ensurePublication(ctx, session, true, modelOnly, model);
+  }
+
+  function queueUpdate(ctx: ExtensionContext, session: HostSession, model: ExtensionContext["model"], reload: boolean, refreshMcp = false): void {
+    const pending = session.pendingUpdate;
+    let configuration = pending?.configuration;
+    let mcp = pending?.mcp;
+    if (reload && options.publications.prepareReload !== undefined) {
+      configuration = (async () => {
+        try { return await options.publications.prepareReload?.(ctx, session.id); }
+        catch (error) {
+          auditError(session.id, "publication-prepare", error);
+          return undefined;
+        }
+      })();
+    }
+    if (refreshMcp) {
+      try { mcp = options.sandbox?.prepareMcpConfiguration?.(ctx, true); }
+      catch (error) { auditError(session.id, "mcp-configuration", error); }
+    }
+    session.pendingUpdate = {
+      reload: reload || pending?.reload === true,
+      refreshMcp: refreshMcp || pending?.refreshMcp === true,
+      model,
+      ...(configuration === undefined ? {} : { configuration }),
+      ...(mcp === undefined ? {} : { mcp }),
+    };
+  }
+
+  async function applyPendingUpdate(ctx: ExtensionContext, session: HostSession): Promise<void> {
+    // turn_end handlers finish in registration order. This runs at the next
+    // turn_start, after controlled execution has released undispatched siblings.
+    if (session.pendingUpdate === undefined && session.nextMode === undefined) return;
+    await options.sandbox?.drainSession?.(session.id);
+    const pending = session.pendingUpdate;
+    delete session.pendingUpdate;
+    const mode = session.nextMode;
+    delete session.nextMode;
+    if (pending !== undefined) {
+      await ensurePublication(ctx, session, true, !pending.reload, pending.model, true, pending.refreshMcp, pending);
+    }
+    if (mode !== undefined) await applySessionMode(session, ctx, mode);
+  }
+
+  async function applySessionMode(session: HostSession, ctx: ExtensionContext, mode: PermissionMode | null): Promise<void> {
+    options.publications.setMode?.(ctx, mode);
+    setHostSessionMode(sessions, session.id, mode, audit);
+    await options.sandbox?.configurationChanged?.(session.id);
   }
 
   // -------------------------------------------------------------------------
@@ -488,7 +466,6 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         ...(options.human === undefined ? {} : { human: options.human }),
         ...(options.selectHuman === undefined ? {} : { selectHuman: options.selectHuman }),
         ...(options.sessionPathApproval === undefined ? {} : { sessionPathApproval: options.sessionPathApproval }),
-        promptTimeoutMs,
       },
       text,
       audit,
@@ -517,8 +494,8 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       return blockedWithReason(reasonForBlockedOutcome(outcome.reason));
     }
     if (outcome.decision === "deny") {
-      const reviewDenial = outcome.result.reasons.find((entry) => entry.review?.decision === "deny")?.review?.reason;
-      const deniedReason = outcome.result.reasons.find((entry) => entry.decision === "deny")?.reason;
+      const reviewDenial = outcome.reasons.find((entry) => entry.review?.decision === "deny")?.review?.reason;
+      const deniedReason = outcome.reasons.find((entry) => entry.decision === "deny")?.reason;
       const reason = reviewDenial ?? deniedReason;
       return typeof reason === "object" && reason !== null
         ? blockedWithReason(reason)
@@ -560,14 +537,8 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   // -------------------------------------------------------------------------
 
   function invalidateHost(session: HostSession, reason: string): void {
-    session.invalidationRevision += 1;
-    for (const preparing of session.preparing.values()) {
-      preparing.cancel("evidence-changed");
-    }
+    chain.cancel(session.id);
     session.runner.invalidate();
-    session.prepared.clear();
-    session.preparing.clear();
-    session.preparedByCall.clear();
     session.handledToolCallIds.clear();
     session.pinned.clear();
     try {
@@ -578,90 +549,21 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     audit({ kind: "invalidate", sessionId: session.id, reason });
   }
 
-  function preparationIsCurrent(session: HostSession, preparing: PreparingStep): boolean {
-    return !session.disposed && !preparing.controller.signal.aborted &&
-      session.invalidationRevision === preparing.invalidationRevision &&
-      resolveOwner(session) === preparing.owner &&
-      session.preparing.get(preparing.stepKey) === preparing;
-  }
-
-  function startPreparation(
-    session: HostSession,
-    ctx: ExtensionContext,
-    input: {
-      readonly capture: StepCapture;
-      readonly captured: Extract<ReviewCaptureResult, { readonly ok: true }>;
-      readonly owner: string;
-      readonly mode: PermissionMode;
-      readonly publication: PermissionPublication;
-      readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
-      /** The session memory link; absent on non-approval paths. */
-      readonly sessionReviews?: SessionReviewPort;
-      /** The execution layer's per-call baseline; absent when the host cannot confine. */
-      readonly executionBaseline?: ExecutionBaselinePort;
-    },
-  ): PreparingStep {
-    let resolveWork!: (result: PreparationResult) => void;
-    let resolveCancelled!: (result: PreparationResult) => void;
-    const work = new Promise<PreparationResult>((resolve) => { resolveWork = resolve; });
-    const cancelled = new Promise<PreparationResult>((resolve) => { resolveCancelled = resolve; });
-    const controller = new AbortController();
-    let cancelledOnce = false;
-    let preparing!: PreparingStep;
-    preparing = {
-      stepKey: input.capture.stepKey,
-      capture: input.capture,
-      generation: input.publication.generation,
-      cwd: ctx.cwd,
-      invalidationRevision: session.invalidationRevision,
-      owner: input.owner,
-      mode: input.mode,
-      publication: input.publication,
-      captured: input.captured,
-      ...(input.selectedFileTargets === undefined ? {} : { selectedFileTargets: input.selectedFileTargets }),
-      ...(input.sessionReviews === undefined ? {} : { sessionReviews: input.sessionReviews }),
-      ...(input.executionBaseline === undefined ? {} : { executionBaseline: input.executionBaseline }),
-      controller,
-      promise: Promise.race([work, cancelled]),
-      cancel(reason) {
-        if (cancelledOnce) return;
-        cancelledOnce = true;
-        controller.abort();
-        resolveCancelled({ kind: "failed", reason });
-        if (session.preparing.get(preparing.stepKey) === preparing) {
-          session.preparing.delete(preparing.stepKey);
-        }
-      },
-    };
-    session.preparing.set(preparing.stepKey, preparing);
-    if (!acquirePublication(session, preparing.publication)) {
-      resolveWork({ kind: "failed", reason: "generation-stale" });
-      session.preparing.delete(preparing.stepKey);
-      return preparing;
-    }
-    void performPreparation(session, ctx, preparing).then(resolveWork, (error: unknown) => {
-      auditError(session.id, "preparation", error);
-      resolveWork({ kind: "failed", reason: "chain-failed" });
-    });
-    return preparing;
-  }
-
-  async function performPreparation(
-    session: HostSession,
-    ctx: ExtensionContext,
-    preparing: PreparingStep,
-  ): Promise<PreparationResult> {
+  async function loadBatch(session: HostSession, ctx: ExtensionContext, preparing: LoadBatchInput): Promise<BatchFacts | undefined> {
+    const { approval, admit } = preparing;
+    const { signal, stepKey } = approval;
     let transferred = false;
-    let pin: PinnedPublication | undefined;
     let abandonProjectRules: (() => void) | undefined;
-    const fail = (reason: string): PreparationResult => ({ kind: "failed", reason });
     try {
-      const signal = ctx.signal === undefined
-        ? preparing.controller.signal
-        : AbortSignal.any([ctx.signal, preparing.controller.signal]);
+      if (signal.aborted) return;
+      const { selectedFileTargets, release } = admit(approval);
+      if (release !== undefined) {
+        if (signal.aborted) release();
+        else signal.addEventListener("abort", release, { once: true });
+      }
       const paths = options.sessionPaths(session.id);
-      if (paths === undefined) return fail("approval-unavailable");
-      const projectRules = await session.learning.policyForStep?.({ ctx, capture: preparing.capture,
+      if (paths === undefined) return;
+      const projectRules = await session.learning.policyForStep?.({ ctx, capture: approval,
         publication: preparing.publication, mode: preparing.mode, view: preparing.captured.view });
       abandonProjectRules = projectRules?.dispose;
       // Reuse exactly the per-call reach read by policy, without querying the live sandbox again.
@@ -672,33 +574,29 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         if (baseline) baselines.set(request.toolCallId, baseline);
         return baseline;
       };
-      const facts = await stepPreparation.prepare({
+      const input: BatchFacts["input"] = {
+        human: [makeHuman(ctx, session, selectedFileTargets), {
+          timeoutMs: promptTimeoutMs,
+          ...(options.selectHuman === undefined && options.human === undefined ? { queue: session.humanQueue } : {}),
+        }],
         sessionId: session.id,
-        capture: preparing.capture,
+        capture: approval,
         publication: preparing.publication,
         mode: preparing.mode,
         cwd: preparing.cwd,
         workspaceDir: paths.workspaceDir,
+        ...(selectedFileTargets === undefined ? {} : { selectedFileTargets }),
         tempDir: paths.tempDir,
         signal,
         ...(preparing.sessionReviews === undefined ? {} : { sessionReviews: preparing.sessionReviews }),
         ...(readBaseline === undefined ? {} : { executionBaseline }),
         ...(projectRules?.policy === undefined ? {} : { projectRules: projectRules.policy }),
-        cancelled: () => preparing.controller.signal.aborted,
-        isCurrent: () => preparationIsCurrent(session, preparing),
+        cancelled: () => approval.signal.aborted,
+        isCurrent: () => !session.disposed && !signal.aborted && resolveOwner(session) === preparing.owner,
         evidenceCurrent: () =>
           session.memory.isCurrent(preparing.owner, preparing.captured.view, preparing.captured.revisions),
-      });
-      if (facts.kind === "failed") return fail(facts.reason);
-      const preparedFacts = facts.value;
-
-      if (preparedFacts.shellTargetReviews.size > 0) {
-        const sessionShellReviews = shellTargetReviews.get(session.id) ?? new Map<string, ShellTargetReview>();
-        for (const [callId, review] of preparedFacts.shellTargetReviews) {
-          sessionShellReviews.set(callId, review);
-        }
-        shellTargetReviews.set(session.id, sessionShellReviews);
-      }
+      };
+      if (signal.aborted) return;
 
       const sessionFacts: ReviewerSessionFacts = {
         view: preparing.captured.view,
@@ -710,90 +608,39 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
         mode: preparing.mode,
         execution: { cwd: preparing.cwd, workspace: paths.workspaceDir, baselines },
       };
-      pin = {
+      const pin = {
         publication: preparing.publication,
-        generation: preparing.generation,
         owner: preparing.owner,
         mode: preparing.mode,
         sessionFacts,
       };
-      session.pinned.set(preparing.stepKey, pin);
-      let begun;
-      try {
-        begun = session.runner.begin({
-          capture: preparing.capture,
-          units: preparedFacts.units,
-          nodes: preparedFacts.nodes,
-          generation: preparing.generation,
-          mode: preparing.mode,
-          cwd: preparing.cwd,
-          sessionFacts,
-          ...(preparedFacts.bashPrograms === undefined ? {} : { bashPrograms: preparedFacts.bashPrograms }),
-          ...(preparedFacts.powershellPrograms === undefined
-            ? {}
-            : { powershellPrograms: preparedFacts.powershellPrograms }),
-          ...(preparing.selectedFileTargets === undefined ? {} : { selectedFilePaths: Object.fromEntries(
-            Object.entries(preparing.selectedFileTargets).map(([id, target]) => [id, target.resolvedPath]),
-          ) }),
-          selectedShellTargets: Object.fromEntries([...preparedFacts.shellTargetReviews].flatMap(([id, review]) =>
-            review.unknown || review.targets.length === 0 || review.targets.some(target => target.actualPath === undefined || target.effect === "unknown")
-              ? [] : [[id, JSON.stringify(review.targets.map(target => [target.requestedPath, target.actualPath, target.effect]).sort())]])),
-          signal,
-          human: makeHuman(ctx, session, preparing.selectedFileTargets),
-          ...(preparing.sessionReviews === undefined
-            ? {}
-            : { sessionReviews: preparing.sessionReviews }),
-        });
-      } catch (error) {
-        auditError(session.id, "begin", error);
-        return fail("chain-failed");
-      }
-      if (!begun.ok) return fail(begun.reason);
-
-      const prepared: PreparedStep = {
-        stepKey: preparing.stepKey,
-        capture: preparing.capture,
-        generation: preparing.generation,
-        cwd: preparing.cwd,
-        handle: begun.handle,
-        calls: preparing.capture.directCalls.map((call) => call.toolCallId),
-      };
-      session.prepared.set(preparing.stepKey, prepared);
-      for (const call of prepared.calls) session.preparedByCall.set(call, prepared);
-      if (session.preparing.get(preparing.stepKey) === preparing) {
-        session.preparing.delete(preparing.stepKey);
-      }
+      session.pinned.set(stepKey, pin);
+      void approval.done.then(() => {
+        if (session.pinned.get(stepKey) === pin) session.pinned.delete(stepKey);
+      });
       transferred = true;
-      void begun.handle.done
-        .then(() => undefined, () => undefined)
-        .then(() => {
-          if (session.pinned.get(prepared.stepKey) === pin) session.pinned.delete(prepared.stepKey);
-          releasePublication(session, preparing.publication);
-        });
-      return { kind: "prepared", value: prepared };
+      return { input, sessionFacts, abandon: abandonProjectRules };
+    } catch (error) {
+      auditError(session.id, "preparation", error);
     } finally {
       if (!transferred) {
         try { abandonProjectRules?.(); } catch { /* Learning cleanup is advisory. */ }
-        if (pin !== undefined && session.pinned.get(preparing.stepKey) === pin) {
-          session.pinned.delete(preparing.stepKey);
-        }
-        releasePublication(session, preparing.publication);
-      }
-      if (session.preparing.get(preparing.stepKey) === preparing) {
-        session.preparing.delete(preparing.stepKey);
       }
     }
   }
 
   const resolveApproval = createCallReviewResolver({
     options,
-    stepFacts,
     blockedAnswer,
     ensurePublication,
     audit,
     resolveOwner,
     safeToolNames,
-    startPreparation,
+    chain,
+    auditError,
+    loadBatch,
+    signalFor: (publication, ctx) => AbortSignal.any([ctx.signal, publicationLifetimes.get(publication)?.signal]
+      .filter((signal): signal is AbortSignal => signal !== undefined)),
     auditStep,
     answerFor,
   });
@@ -819,11 +666,11 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   function auditStep(
     session: HostSession,
     requestId: string,
-    prepared: Pick<PreparedStep, "stepKey" | "generation">,
+    prepared: { readonly stepKey: string },
     event: ToolCallEvent,
     outcome: StepOutcome,
   ): void {
-    const denials = outcome.decision === "deny" ? outcome.result.reasons.flatMap((reason) => {
+    const denials = outcome.decision === "deny" ? outcome.reasons.flatMap((reason) => {
       const review = reason.review?.decision === "deny" ? reason.review : undefined;
       const nodeId = review?.nodeId ?? reason.nodeId;
       const detail = review?.reason ?? reason.reason;
@@ -835,7 +682,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       sessionId: session.id,
       requestId,
       stepKey: prepared.stepKey,
-      generation: prepared.generation,
+
       toolCallId: event.toolCallId,
       toolName: event.toolName,
       decision: outcome.decision,
@@ -878,14 +725,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   }
 
   async function handleToolCall(event: ToolCallEvent, ctx: ExtensionContext, publication?: PermissionPublication): Promise<ToolCallEventResult | undefined> {
-    let answer = await resolveToolCall(event, ctx, publication);
-    const sessionId = ctx.sessionManager.getSessionId();
-    const reviews = shellTargetReviews.get(sessionId);
-    const review = reviews?.get(event.toolCallId);
-    reviews?.delete(event.toolCallId);
-    if (reviews?.size === 0) shellTargetReviews.delete(sessionId);
-    if (answer === undefined && review?.targets.some(target => target.actualPath !== undefined &&
-      resolveHostPathIdentity(target.requestedPath) !== target.actualPath)) answer = blockedAnswer("HOST_CHECK_FAILED");
+    const answer = await resolveToolCall(event, ctx, publication);
     if (answer !== undefined && "block" in answer) auditDeny(ctx, event, answer);
     return toToolCallResult(answer);
   }
@@ -898,8 +738,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
     }
     const session = ensureSession(ctx);
     if (session === undefined) return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
-    const capturedCall = session.preparedByCall.has(event.toolCallId) || [...session.preparing.values()].some((preparing) =>
-      preparing.capture.directCalls.some((call) => call.toolCallId === event.toolCallId));
+    const capturedCall = chain.has(session.id, event.toolCallId);
     if (publication === undefined && session.publication === undefined && !capturedCall) {
       await ensurePublication(ctx, session, false);
     }
@@ -936,21 +775,52 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   // Sandbox bypass channel (§6)
   // -------------------------------------------------------------------------
 
-  const reviewSandboxBypass = createSandboxBypassReviewer({
+  const reviewBypass = createSandboxBypassReviewer({
     ensureSession,
     sessionUnavailableReason,
     auditDeny,
     resolveApproval,
-    getShellTargetReview: (sessionId, toolCallId) => shellTargetReviews.get(sessionId)?.get(toolCallId),
-    clearShellTargetReview: (sessionId, toolCallId) => {
-      const pendingReviews = shellTargetReviews.get(sessionId);
-      pendingReviews?.delete(toolCallId);
-      if (pendingReviews?.size === 0) shellTargetReviews.delete(sessionId);
-    },
     appendEntry,
   });
   // Pi event wiring (§7)
   // -------------------------------------------------------------------------
+
+  function activate(ctx: ExtensionContext, session: HostSession, bindTurn: boolean): Promise<void> {
+    if (session.turnTransition !== undefined) {
+      if (!bindTurn) return session.turnTransition;
+      return session.turnTransition.then(() => {
+        if (!session.disposed && session.turn === undefined) {
+          session.turn = {
+            mode: session.publication === undefined ? undefined : effectiveMode(session),
+            publication: session.publication,
+          };
+        }
+      });
+    }
+    const transition = Promise.resolve().then(async () => {
+      try {
+        await applyPendingUpdate(ctx, session);
+        await ensurePublication(ctx, session, false);
+        if (session.publication !== undefined) await options.sandbox?.prepareTurn?.(ctx);
+      } catch (error) {
+        auditError(session.id, "runtime-startup", error);
+        const previous = session.publication;
+        session.publication = undefined;
+        session.publicationBlocked = true;
+        if (previous !== undefined) await disposePublication(session, previous, "runtime-startup");
+      }
+      if (bindTurn && !session.disposed) {
+        session.turn = {
+          mode: session.publication === undefined ? undefined : effectiveMode(session),
+          publication: session.publication,
+        };
+      }
+    }).finally(() => {
+      if (session.turnTransition === transition) delete session.turnTransition;
+    });
+    session.turnTransition = transition;
+    return transition;
+  }
 
   function install(api: ExtensionAPI): void {
     pi = api;
@@ -959,29 +829,40 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       if (session === undefined) return;
       await ensurePublication(ctx, session, false);
     });
-    api.on("tool_call", async (event, ctx) => {
-      const id = ctx.sessionManager.getSessionId();
-      const session = sessions.get(id);
-      const captured = session?.preparedByCall.has(event.toolCallId) === true ||
-        [...(session?.preparing.values() ?? [])].some(preparing =>
-          preparing.capture.directCalls.some(call => call.toolCallId === event.toolCallId));
-      // A sibling already belongs to a captured batch. Only new batches need
-      // to wait for a publication that started after that capture.
-      let publication: PermissionPublication | undefined;
-      const gate = captured ? undefined : reloadPublications.get(id);
-      if (gate !== undefined && session !== undefined) {
-        await new Promise<void>(resolve => gate.waiters.add(value => {
-          if (value !== undefined && acquirePublication(session, value)) publication = value;
-          resolve();
-        }));
+    api.on("turn_start", async (_event, ctx) => {
+      const session = ensureSession(ctx);
+      if (session !== undefined) await activate(ctx, session, true);
+    });
+    api.on("context_with_system", (event, ctx) => {
+      const session = sessions.get(ctx.sessionManager.getSessionId());
+      const mode = session?.turn?.mode;
+      if (session === undefined || mode === undefined) return;
+      const messages = [...event.messages];
+      const first = messages[0];
+      if (first?.role === "system") {
+        messages[0] = { ...first, sections: { ...first.sections, "pi-sandbox-mode": modeReminderText(mode) } };
+      } else {
+        messages.unshift({ role: "system", content: modeReminderText(mode), timestamp: now() });
       }
+      return { messages };
+    });
+    api.on("tool_call", async (event, ctx) => {
+      const session = ensureSession(ctx);
+      if (session === undefined) return { block: true, reason: sessionUnavailableReason(ctx) };
+      if (session.turnTransition !== undefined) await session.turnTransition;
+      const captured = chain.has(session.id, event.toolCallId);
+      if (!captured && !busy(session) && (session.pendingUpdate !== undefined || session.nextMode !== undefined)) {
+        await activate(ctx, session, false);
+      }
+      session.reviewing += 1;
       try {
-        const result = await handleToolCall(event, ctx, publication);
+        if (!captured && session.turn === undefined) await session.reload;
+        const result = await handleToolCall(event, ctx, session.turn?.publication);
         return result?.block === true
           ? { ...result, reason: formatPiSandboxError(result.reason) }
           : result;
       } finally {
-        if (session !== undefined && publication !== undefined) releasePublication(session, publication);
+        session.reviewing -= 1;
       }
     });
     api.on("tool_execution_start", (event, ctx) => {
@@ -1026,19 +907,7 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
           }
           invalidateHost(session, "user-input");
         }
-        const mode = effectiveMode(session) ?? "default";
-        const state = session.reminder.handleInput({
-          mode,
-          source: event.source,
-          ...(event.streamingBehavior === undefined ? {} : { streamingBehavior: event.streamingBehavior }),
-        });
-        audit({
-          kind: "mode-reminder",
-          sessionId: session.id,
-          revision: session.reminder.state().revision,
-          mode,
-          sent: state,
-        });
+
       }
     });
     api.on("before_agent_start", async (_event, ctx) => {
@@ -1061,18 +930,31 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       if (event.reason !== "reload") return;
       const session = ensureSession(ctx);
       if (session === undefined) return;
-      await publishForNewBatches(ctx, session);
+      if (busy(session)) {
+        queueUpdate(ctx, session, ctx.model, true, true);
+        return;
+      }
+      await ensurePublication(ctx, session, true, false, ctx.model, false, true);
     });
     api.on("model_select", async (event, ctx) => {
       const session = sessions.get(ctx.sessionManager.getSessionId());
-      if (session === undefined || session.publicationBlocked) return;
+      if (session === undefined) return;
+      if (busy(session)) {
+        queueUpdate(ctx, session, event.model, false);
+        return;
+      }
       await publishForNewBatches(ctx, session, true, event.model);
     });
     api.on("mcp_servers_change", async (_event, ctx) => {
       const session = sessions.get(ctx.sessionManager.getSessionId());
       if (session === undefined) return;
-      options.sandbox?.beginMcpChange?.();
-      await publishForNewBatches(ctx, session);
+      const deferred = busy(session);
+      options.sandbox?.beginMcpChange?.(deferred);
+      if (deferred) {
+        queueUpdate(ctx, session, ctx.model, true, true);
+        return;
+      }
+      await ensurePublication(ctx, session, true, false, ctx.model, false, true);
     });
     api.on("session_tree", (_event, ctx) => {
       const session = sessions.get(ctx.sessionManager.getSessionId());
@@ -1099,13 +981,10 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       const session = sessions.get(id);
       if (session === undefined) return;
       session.failedBeforeExecution.clear();
-      for (const prepared of session.prepared.values()) {
-        if (prepared.capture.sourceEntryId !== event.messageEntryId) continue;
-        for (const callId of prepared.calls) {
-          if (session.preparedByCall.get(callId) !== prepared) continue;
-          session.handledToolCallIds.add(callId);
-          releasePreparedCall(session, prepared, callId);
-        }
+      const turn = session.turn;
+      delete session.turn;
+      for (const id of chain.cancel(session.id, turn === undefined ? event.messageEntryId : undefined)) {
+        session.handledToolCallIds.add(id);
       }
     });
     api.on("agent_end", (_event, ctx) => {
@@ -1114,13 +993,8 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       const session = sessions.get(id);
       if (session === undefined) return;
       session.failedBeforeExecution.clear();
-      for (const prepared of session.prepared.values()) {
-        for (const callId of prepared.calls) {
-          if (session.preparedByCall.get(callId) !== prepared) continue;
-          session.handledToolCallIds.add(callId);
-          releasePreparedCall(session, prepared, callId);
-        }
-      }
+      delete session.turn;
+      for (const id of chain.cancel(session.id)) session.handledToolCallIds.add(id);
       session.reminder.agentEnd(currentBranch(session));
     });
     api.on("session_shutdown", async (event, ctx) => {
@@ -1131,18 +1005,12 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
       if (event.reason === "reload") {
         const running = runningAgents.get(session.id);
         if (running !== undefined) {
-          const previous = session.publication;
-          const gate = installPublicationGate(session, ensurePublication(ctx, session, true));
-          try {
-            const current = await gate.promise;
-            if (current !== undefined && current !== previous) options.sandbox?.refreshMcp?.(ctx);
-          } finally {
-            if (reloadPublications.get(session.id) === gate) reloadPublications.delete(session.id);
-          }
+          queueUpdate(ctx, session, ctx.model, true, true);
           await running.done;
         }
         await options.sandbox?.drainSession?.(session.id);
       }
+      chain.cancel(session.id);
       await disposeHostSession(session, { sessions, auditError, disposePublication });
     });
   }
@@ -1152,25 +1020,45 @@ export function createPermissionExtension(options: PermissionExtensionOptions): 
   }
   async function dispose(): Promise<void> {
     disposed = true;
-    for (const session of [...sessions.values()]) await disposeHostSession(session, { sessions, auditError, disposePublication });
+    for (const session of [...sessions.values()]) {
+      chain.cancel(session.id);
+      await disposeHostSession(session, { sessions, auditError, disposePublication });
+    }
   }
 
   function setSessionMode(sessionId: string, mode: PermissionMode | null): void {
-    setHostSessionMode(sessions, sessionId, mode, audit);
+    const session = sessions.get(sessionId);
+    if (session === undefined || session.ctx === undefined) return;
+    if (busy(session)) session.nextMode = mode;
+    else void applySessionMode(session, session.ctx, mode).catch(error => auditError(sessionId, "mode", error));
   }
 
   return {
     install,
-    async reload(ctx) {
+    async reload(ctx, refreshMcp = false) {
       const session = ensureSession(ctx);
       if (session === undefined) return false;
+      if (busy(session)) {
+        queueUpdate(ctx, session, ctx.model, true, refreshMcp);
+        return true;
+      }
       const previous = session.publication;
-      await publishForNewBatches(ctx, session);
-      const current = session.publication;
+      const current = await ensurePublication(ctx, session, true, false, ctx.model, false, refreshMcp);
       return current !== undefined && current !== previous;
     },
     setSessionMode,
-    reviewSandboxBypass,
+    async admitExecution(ctx) {
+      const session = ensureSession(ctx);
+      if (session === undefined) return () => undefined;
+      if (session.turnTransition !== undefined) await session.turnTransition;
+      if (!busy(session) && (session.pendingUpdate !== undefined || session.nextMode !== undefined)) {
+        await activate(ctx, session, false);
+      }
+      session.reviewing += 1;
+      if (session.turn === undefined) await session.reload;
+      return () => { session.reviewing -= 1; };
+    },
+    reviewSandboxBypass: reviewBypass,
     state,
     dispose,
   };

@@ -1,7 +1,7 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it } from "vitest";
 import {
   applyNodeResult,
-  captureStep,
   prepareStep,
   readyCallResults,
   type CallSummary,
@@ -9,7 +9,7 @@ import {
 import { analyzeStep, createBashProgramProvider } from "#approve-chain/nodes/analysis";
 import { createPolicyNode } from "#approve-chain/nodes/policy";
 import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
-import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
+import { readBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
 
@@ -26,7 +26,7 @@ async function runChain(
   mode: "default" | "read-only" = "default",
 ): Promise<CallSummary> {
   const args = { command };
-  const capture = captureStep({
+  const capture = checkedStep({
     stepKey: "s",
     sessionId: "s",
     sourceEntryId: "e",
@@ -35,13 +35,13 @@ async function runChain(
     directCalls: [{ toolCallId: "c", toolName: "bash", arguments: args}],
   });
   if (!capture.ok) throw Error(capture.reason);
-  const provider = createBashProgramProvider(capture.capture.directCalls, {
+  const provider = createBashProgramProvider(capture.capture.calls, {
     normalizer: new PathNormalizer(POSIX, CWD, { realpathSync: (p) => p, existsSync: () => false }),
   });
   const units = await analyzeStep(capture.capture, { getBashProgram: provider });
   const prepared = prepareStep(capture.capture, units);
   if (!prepared.ok) throw Error(prepared.reason);
-  const bashPrograms = await collectStepBashFacts({ calls: capture.capture.directCalls, provider });
+  const calls = await Promise.all(prepared.state.calls.map(async call => ({ ...call, bashProgram: await readBashFacts(call, provider) })));
   const node = createPolicyNode({
     mode,
     cwd: CWD,
@@ -58,11 +58,10 @@ async function runChain(
   });
   const context = {
     capture: capture.capture,
-    state: prepared.state,
+    state: { ...prepared.state, calls },
     node: { id: node.id, position: "front", priority: null },
     signal: new AbortController().signal,
-    deadlineAt: null,
-    ...(bashPrograms === undefined ? {} : { bashPrograms }),
+
   };
   const result = await node.evaluate(context as never, {} as never);
   const applied = applyNodeResult(

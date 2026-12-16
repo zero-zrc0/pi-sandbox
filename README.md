@@ -23,7 +23,11 @@ Pi 工具调用可能同时读写文件、启动进程或联网，按工具名�
 
 `deny` 之后不能再写入；`allow`、`ask`、`escalate` 之间按后写覆盖，但 `escalate` 不能降回 `ask`。host 执行只由「最终 `allow` + host 执行请求」触发；`llm-approver`、`classifier-approver` 和 `human` 可以批准升级请求，`session-memory` 只能拒绝升级请求。
 
-内置节点是 `builtin/structure-analysis`、`builtin/identity`、`builtin/policy`、`builtin/session-memory`、`builtin/llm-approver`、`builtin/classifier-approver` 和 `builtin/human`；`builtin/policy` 内部按优先级运行责任链，`builtin/session-memory` 应用会话内已记住的批准和拒绝。旧内置 id 不再接受。
+内置节点是 `builtin/structure-analysis`、`builtin/policy`、`builtin/session-memory`、`builtin/llm-approver`、`builtin/classifier-approver` 和 `builtin/human`；`builtin/policy` 内部按优先级运行责任链，`builtin/session-memory` 应用会话内已记住的批准和拒绝。旧内置 id 不再接受。
+
+通过 `/permission` 保存的配置和外部文件改动在 Pi turn 之间生效。当前 turn 的提示、审批和工具执行继续使用同一份配置。同一会话中明确记住的授权在切换后仍可使用。
+
+自定义节点继承 `@sirzero/pi-sandbox/sdk` 的 `ApprovalNode`。在 `evaluate(step: ApprovalStepView)` 中通过 `step.calls` 读取调用参数、分析单元和 Shell 事实，并按 `toolCallId` 返回决定或复核。
 
 ## Quick start
 

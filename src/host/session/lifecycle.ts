@@ -11,6 +11,7 @@ import { createAskSessionMemory } from "#approve-chain/services/policy/ask-sessi
 import { createSessionCommandGrants } from "#approve-chain/services/policy/session-command-grants";
 import { createReviewerContextStore } from "#approve-chain/services/context/store";
 import { createReviewerSessionMemory } from "#approve-chain/services/context/session-memory";
+import { HumanApprovalQueue } from "#approve-chain/nodes/human";
 import { createModeReminder } from "../mode-reminder";
 import type { HostSession, HostSessionState, HostState, PermissionPublication } from "./state";
 import { effectiveMode } from "./state";
@@ -51,11 +52,10 @@ export function createHostSession(input: {
   readonly learning?: LearningPort;
   readonly now: () => number;
   readonly runChain: RunChainPort;
-  readonly audit: (event: AuditEvent) => void;
   readonly sendMessage: Parameters<typeof createModeReminder>[0]["api"]["sendMessage"];
   readonly appendEntry: Parameters<typeof createModeReminder>[0]["api"]["appendEntry"];
 }): HostSession {
-  const { ctx, memoryPort, contextPort, learning: learningPort, now, runChain, audit, sendMessage, appendEntry } = input;
+  const { ctx, memoryPort, contextPort, learning: learningPort, now, runChain, sendMessage, appendEntry } = input;
   const id = ctx.sessionManager.getSessionId();
   const memory = memoryPort.create({ host: installHost(ctx), now });
   const context = contextPort.create(now);
@@ -69,50 +69,9 @@ export function createHostSession(input: {
     learning,
     runner: createStepRunner({
       runChain,
-      now,
       ...(learning.stepRunner === undefined ? {} : { learning: learning.stepRunner }),
-      onAudit: (event) => {
-        if (event.kind === "node") {
-          audit({
-            kind: "chain-node",
-            sessionId: session.id,
-            generation: event.generation,
-            stepKey: event.stepKey,
-            nodeId: event.entry.nodeId,
-            outcome: event.entry.outcome,
-            ...(event.entry.reason === undefined ? {} : { reason: event.entry.reason }),
-          });
-        } else if (event.kind === "call-change") {
-          audit({
-            kind: "call-change",
-            sessionId: session.id,
-            generation: event.generation,
-            stepKey: event.stepKey,
-            changes: event.changes.map((change) => ({
-              toolCallId: change.toolCallId,
-              nodeId: change.nodeId,
-              revision: change.revision,
-              decision: change.decision,
-              ...(change.reason === undefined ? {} : { reason: change.reason }),
-            })),
-          });
-        } else if (event.kind === "review-change") {
-          audit({
-            kind: "review-change",
-            sessionId: session.id,
-            generation: event.generation,
-            stepKey: event.stepKey,
-            changes: event.changes.map((change) => ({
-              toolCallId: change.toolCallId,
-              nodeId: change.nodeId,
-              revision: change.revision,
-              decision: change.decision,
-              ...(change.reason === undefined ? {} : { reason: change.reason }),
-            })),
-          });
-        }
-      },
     }),
+    humanQueue: new HumanApprovalQueue(),
     reminder: createModeReminder({
       api: {
         sendMessage,
@@ -124,14 +83,8 @@ export function createHostSession(input: {
     publication: undefined,
     publicationBlocked: false,
     modeOverride: undefined,
-    generation: 0,
-    invalidationRevision: 0,
-    currentRefs: 0,
     reload: Promise.resolve(),
-    retired: new Map(),
-    prepared: new Map(),
-    preparing: new Map(),
-    preparedByCall: new Map(),
+    reviewing: 0,
     reviewPaths: new Map(),
     handledToolCallIds: new Set(),
     failedBeforeExecution: new Set(),
@@ -148,14 +101,11 @@ export async function disposeHostSession(
   input: {
     readonly sessions: Map<string, HostSession>;
     readonly auditError: (sessionId: string, area: string, error: unknown) => void;
-    readonly disposePublication: (session: HostSession, publication: PermissionPublication, area: string) => void;
+    readonly disposePublication: (session: HostSession, publication: PermissionPublication, area: string) => void | Promise<void>;
   },
 ): Promise<void> {
   if (session.disposed) return;
   session.disposed = true;
-  session.invalidationRevision += 1;
-  for (const preparing of session.preparing.values()) preparing.cancel("session-disposed");
-  session.preparing.clear();
   try {
     await session.reload;
   } catch {
@@ -184,19 +134,7 @@ export async function disposeHostSession(
   }
   const current = session.publication;
   session.publication = undefined;
-  if (current !== undefined) {
-    const refs = session.currentRefs;
-    session.currentRefs = 0;
-    if (refs === 0) input.disposePublication(session, current, "publication-shutdown");
-    else session.retired.set(current.generation, { publication: current, refs });
-  }
-  for (const [generation, entry] of [...session.retired]) {
-    if (entry.refs !== 0) continue;
-    session.retired.delete(generation);
-    input.disposePublication(session, entry.publication, "publication-shutdown");
-  }
-  session.prepared.clear();
-  session.preparedByCall.clear();
+  if (current !== undefined) await input.disposePublication(session, current, "publication-shutdown");
   session.pinned.clear();
   input.sessions.delete(session.id);
 }
@@ -206,7 +144,7 @@ export function hostState(sessions: ReadonlyMap<string, HostSession>): HostState
     const counters = session.runner.state();
     return {
       sessionId: session.id,
-      generation: session.generation,
+
       publication: session.publication === undefined ? "unavailable" : "ready",
       activeSteps: counters.activeSteps,
       pendingCalls: counters.pendingCalls,

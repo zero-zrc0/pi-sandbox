@@ -1,5 +1,6 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it } from "vitest";
-import { captureStep, prepareStep } from "#approve-chain/contracts";
+import { prepareStep } from "#approve-chain/contracts";
 import { deriveAccessFacts } from "#approve-chain/nodes/policy/facts/access";
 import { PermissionManager } from "#approve-chain/services/permission-query/permission-manager";
 import { PermissionResolver } from "#approve-chain/services/permission-query/permission-resolver";
@@ -85,13 +86,13 @@ describe("permission service and gate consistency", () => {
 describe("Bash path facts at the mode node consumer", () => {
   it("keeps an outside redirect target in the mode node facts with the default parsing path", async () => {
     const args = { command: "printf review > /review/result.txt" };
-    const capture = captureStep({
+    const capture = checkedStep({
       stepKey: "review-step", sessionId: "review-session", sourceEntryId: "review-source",
       manifestRevision: 0, complete: true,
       directCalls: [{ toolCallId: "review-call", toolName: "bash", arguments: args}],
     });
     if (!capture.ok) throw new Error(`capture failed: ${capture.reason}`);
-    const call = capture.capture.directCalls[0];
+    const call = capture.capture.calls[0];
     const prepared = prepareStep(capture.capture, [{
       toolCallId: call.toolCallId, unitId: "review-unit",  reason: "review",
     }]);

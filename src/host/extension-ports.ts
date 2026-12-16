@@ -1,3 +1,4 @@
+import type { AnalysisPort } from "#approve-chain/nodes/analysis/node";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -5,14 +6,10 @@ import type {
   SessionEntry,
   SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import type { StepAnalysis } from "#approve-chain/index";
-import type { JudgmentInputs } from "#config/judgment-inputs";
+import type { ApprovalChainAuditEvent } from "#approve-chain/services/audit/audit";
 import type {
-  CaptureStepResult,
   Reason,
-  StepCapture,
-  StepCaptureInput,
-  UnitPreparation,
+  StepInput,
 } from "#approve-chain/contracts";
 import type {
   ReviewerContextStore,
@@ -25,6 +22,7 @@ import type {
   HumanApprover,
   NodeBinding,
   RunStepChainInput,
+  ChainCompletion,
   RunStepChainResult,
 } from "#approve-chain/runtime/run-step-chain";
 import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
@@ -51,12 +49,11 @@ export interface PublicationSession {
 }
 
 export interface PublicationFactoryInput {
-  readonly generation: number;
-  readonly previous: PermissionPublication | undefined;
   readonly ctx: ExtensionContext;
   readonly model: ExtensionContext["model"];
   readonly session: PublicationSession;
   readonly configuration?: unknown;
+  readonly mcpServerNames?: readonly string[];
 }
 
 export interface PreparedPublicationConfiguration {
@@ -70,26 +67,11 @@ export interface PublicationFactoryPort {
     ctx: ExtensionContext,
     sessionId: string,
   ): PreparedPublicationConfiguration | undefined | Promise<PreparedPublicationConfiguration | undefined>;
+  setMode?(ctx: ExtensionContext, mode: PermissionMode | null): void;
   didReload?(ctx: ExtensionContext, sessionId: string): void;
 }
 
-/** The fixed context one step's analysis resolves against. */
-export interface AnalysisStepInput {
-  readonly cwd: string;
-  /** The published judgment inputs of this step's generation. */
-  readonly judgment: JudgmentInputs;
-  readonly signal?: AbortSignal;
-}
-
-/**
- * Per-step analysis: the structure units the chain starts from and the shared
- * evaluator and program providers the chain nodes read. Both answer the same
- * capture from one analysis, so a step parses its calls once.
- */
-export interface AnalysisPort {
-  analyze(capture: StepCapture, input: AnalysisStepInput): Promise<readonly UnitPreparation[]>;
-  stepAnalysis(capture: StepCapture, input: AnalysisStepInput): StepAnalysis;
-}
+export type { AnalysisPort, AnalysisStepInput } from "#approve-chain/nodes/analysis/node";
 
 /** Session directories the approval chain resolves its shell policy against. */
 export interface SessionPaths {
@@ -119,7 +101,7 @@ export interface LearningPort {
     /** The finalize/discard-side lifecycle the step runner consumes. */
     readonly stepRunner?: StepRunnerLearningPort;
     /** Freeze registry and execution facts for this batch before policy runs. */
-    readonly policyForStep?: (input: { readonly ctx: ExtensionContext; readonly capture: StepCapture;
+    readonly policyForStep?: (input: { readonly ctx: ExtensionContext; readonly capture: StepInput;
       readonly publication: PermissionPublication; readonly mode: PermissionMode; readonly view: ReviewView }) => Promise<{
         readonly policy?: PolicyNodeOptions["projectRules"];
         readonly rulesRevision: number;
@@ -141,21 +123,18 @@ export interface ReviewerHostSessionLike {
   buildSessionProjection?(): SessionProjection;
 }
 
-/** The injected frozen-capture constructor (`captureStep` in the wiring phase). */
-export type CaptureStepPort = (input: StepCaptureInput) => CaptureStepResult;
-
 /** The injected chain runner (`runStepChain` in the wiring phase). */
-export type RunChainPort = (input: RunStepChainInput) => Promise<RunStepChainResult>;
+export type RunChainPort = (input: RunStepChainInput) => Promise<ChainCompletion | RunStepChainResult>;
 
 export type AuditEvent =
-  | { readonly kind: "publication"; readonly sessionId: string; readonly generation: number; readonly mode: PermissionMode }
+  | ApprovalChainAuditEvent
+  | { readonly kind: "publication"; readonly sessionId: string; readonly mode: PermissionMode }
   | { readonly kind: "invalidate"; readonly sessionId: string; readonly reason: string }
   | {
       readonly kind: "step";
       readonly sessionId: string;
       readonly requestId: string;
       readonly stepKey: string;
-      readonly generation: number;
       readonly toolCallId: string;
       readonly toolName: string;
       readonly decision: StepOutcome["decision"];
@@ -198,47 +177,6 @@ export type AuditEvent =
       readonly requestId: string;
     }
   | {
-      readonly kind: "chain-node";
-      readonly sessionId: string;
-      readonly generation: number;
-      readonly stepKey: string;
-      readonly nodeId: string;
-      readonly outcome: "applied" | "noop" | "fault" | "timeout" | "cancelled";
-      readonly reason?: Reason;
-    }
-  | {
-      /**
-       * One accepted call decision: the node that wrote it, the revision it
-       * produced and the decision itself. The initial `unknown` batch names the
-       * structure-analysis node.
-       */
-      readonly kind: "call-change";
-      readonly sessionId: string;
-      readonly generation: number;
-      readonly stepKey: string;
-      readonly changes: readonly {
-        readonly toolCallId: string;
-        readonly nodeId: string;
-        readonly revision: number;
-        readonly decision: "allow" | "ask" | "deny" | "escalate" | "unknown";
-        readonly reason?: string | Reason;
-      }[];
-    }
-  | {
-      /** An accepted call-level review: the node that approved or denied it. */
-      readonly kind: "review-change";
-      readonly sessionId: string;
-      readonly generation: number;
-      readonly stepKey: string;
-      readonly changes: readonly {
-        readonly toolCallId: string;
-        readonly nodeId: string;
-        readonly revision: number;
-        readonly decision: "approve" | "deny";
-        readonly reason?: Reason;
-      }[];
-    }
-  | {
       /** One blocked tool call: the tool, its arguments and the blocking reason. */
       readonly kind: "deny";
       readonly sessionId: string;
@@ -256,8 +194,7 @@ export interface AuditSinkPort {
 export interface PermissionExtensionOptions {
   readonly publications: PublicationFactoryPort;
   readonly analysis: AnalysisPort;
-  readonly captureStep: CaptureStepPort;
-  readonly runChain: RunChainPort;
+  readonly runChain?: RunChainPort;
   readonly audit?: AuditSinkPort;
   readonly clock?: () => number;
   readonly memory?: MemoryPort;
@@ -280,7 +217,6 @@ export interface PermissionExtensionOptions {
   /** C2 claims of the execution layer for one step's workspace. */
   readonly sandboxRun?: (input: {
     readonly sessionId: string;
-    readonly generation: number;
     readonly workspaceRoot: string;
     readonly toolCallId?: string;
   }) => SandboxRunCapability | undefined;
@@ -288,8 +224,9 @@ export interface PermissionExtensionOptions {
 
 export interface PermissionExtension {
   install(api: ExtensionAPI): void;
-  reload(ctx: ExtensionContext): Promise<boolean>;
+  reload(ctx: ExtensionContext, refreshMcp?: boolean): Promise<boolean>;
   setSessionMode(sessionId: string, mode: PermissionMode | null): void;
+  admitExecution(ctx: ExtensionContext): Promise<() => void>;
   reviewSandboxBypass(
     input: SandboxBypassReviewInput,
     ctx: ExtensionToolContext,

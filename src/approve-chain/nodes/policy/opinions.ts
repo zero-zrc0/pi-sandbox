@@ -50,7 +50,7 @@ export function shellPolicyOpinions(
       node: "builtin/powershell",
       call,
       context,
-      view: context.powershellPrograms?.[call.toolCallId],
+      view: call.powerShellProgram,
       bashView: undefined,
       options: nodeOptions,
     }));
@@ -60,8 +60,8 @@ export function shellPolicyOpinions(
       node: "builtin/external-command",
       call,
       context,
-      view: context.powershellPrograms?.[call.toolCallId],
-      bashView: context.bashPrograms?.[call.toolCallId],
+      view: call.powerShellProgram,
+      bashView: call.bashProgram,
       ...(bashAnalysis === undefined ? {} : { bashAnalysis }),
       options: nodeOptions,
     }));

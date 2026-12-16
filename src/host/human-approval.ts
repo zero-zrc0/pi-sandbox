@@ -17,7 +17,6 @@ import { hasHostExecutionRequest } from "#approve-chain/contracts/shared";
 import { createPermissionRequestId } from "./permission-request-id";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
-import { shellTargetReview } from "#approve-chain/index";
 import { buildEditDiff, fallbackPreview, type DiffLine } from "./write-diff";
 
 const CANCEL_OPTION = "Cancel - do not approve";
@@ -120,15 +119,7 @@ function formatHumanTargetPaths(target: HumanPromptTarget, text: ApprovalText): 
 }
 
 function formatShellTargetPaths(request: HumanRequest, text: ApprovalText): readonly string[] {
-  const review = shellTargetReview({
-    call: request.call,
-    ...(request.bashPrograms?.[request.call.toolCallId] === undefined ? {} : {
-      bashView: request.bashPrograms[request.call.toolCallId],
-    }),
-    ...(request.powershellPrograms?.[request.call.toolCallId] === undefined ? {} : {
-      powershellView: request.powershellPrograms[request.call.toolCallId],
-    }),
-  });
+  const review = request.call.shellAnalysis?.targets;
   if (review === undefined) return [];
   const lines = review.targets.flatMap((target) => {
     const effect = target.effect === "read" ? "read" : target.effect === "write" ? "write"
@@ -386,7 +377,6 @@ export interface HumanApprovalOptions {
   readonly human?: HumanApprover;
   readonly selectHuman?: HumanSelectionPort["select"];
   readonly sessionPathApproval?: (request: SessionPathApprovalRequest) => SessionPathApproval | undefined;
-  readonly promptTimeoutMs: number;
 }
 
 interface HumanPromptAuditEvent {
@@ -407,7 +397,6 @@ export function createHumanApprover(input: {
   readonly audit: (event: HumanPromptAuditEvent) => void;
 }): HumanApprover {
   const { ctx, session, selectedFileTargets, options, text, audit } = input;
-  const promptTimeoutMs = options.promptTimeoutMs;
     if (options.human !== undefined) return options.human;
     return async (request: HumanRequest): Promise<HumanResponse> => {
       const unavailable: HumanResponse = { decision: "cancel" };
@@ -434,7 +423,7 @@ export function createHumanApprover(input: {
           response = undefined;
         }
         if (
-          response === undefined ||
+          request.signal.aborted || response === undefined ||
           (response.decision !== "approve" && response.decision !== "deny" && response.decision !== "cancel")
         ) {
           emit("cancel");
@@ -496,7 +485,7 @@ export function createHumanApprover(input: {
         const command = request.call?.arguments?.command;
         if (typeof command !== "string" || command.trim().length === 0) return;
         const units = await sessionCommandUnits(command, ctx.cwd);
-        if (units === undefined) return;
+        if (units === undefined || request.signal.aborted) return;
         try {
           if (decision === "allow") {
             const grants = suggestSessionCommandGrants(units);
@@ -509,7 +498,6 @@ export function createHumanApprover(input: {
           // Family memory is advisory and never changes the decision itself.
         }
       };
-      let timeout: ReturnType<typeof setTimeout> | undefined;
       let cancelPrompt: (() => void) | undefined;
       let picked: string | undefined;
       try {
@@ -519,13 +507,11 @@ export function createHumanApprover(input: {
           const finish = (value?: string): void => {
             if (settled) return;
             settled = true;
-            if (timeout !== undefined) clearTimeout(timeout);
             if (cancelPrompt !== undefined) request.signal.removeEventListener("abort", cancelPrompt);
             done(value);
           };
           cancelPrompt = () => finish(undefined);
           request.signal.addEventListener("abort", cancelPrompt, { once: true });
-          timeout = setTimeout(() => finish(undefined), promptTimeoutMs);
           if (request.signal.aborted) finish(undefined);
           const title = renderHumanTitle(promptRequest, ctx.cwd, (value) =>
             theme.fg("warning", theme.bold(value)) + (theme.getFgAnsi?.("accent") ?? ""), text);
@@ -547,9 +533,9 @@ export function createHumanApprover(input: {
         emit("cancel");
         return unavailable;
       } finally {
-        if (timeout !== undefined) clearTimeout(timeout);
         if (cancelPrompt !== undefined) request.signal.removeEventListener("abort", cancelPrompt);
       }
+      if (request.signal.aborted) picked = undefined;
       if (picked === text.approveOnce) {
         emit("approve");
         return { decision: "approve" };

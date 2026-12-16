@@ -1,7 +1,7 @@
 /**
  * Model-node assembly.
  *
- * A publication generation owns at most two model nodes: the LLM approver and
+ * A runtime owns at most two model nodes: the LLM approver and
  * the classifier approver. The assembly is a composition seam only: node
  * factories, the model registry, the context store and the completion seams are
  * injected, so this module never loads a node implementation, a config parser
@@ -61,7 +61,7 @@ const DEFAULT_CLASSIFIER_CONTEXT_BUDGET_TOKENS = 32_768;
 const DEFAULT_CLASSIFIER_ALLOW_THRESHOLD = 0.8;
 const DEFAULT_CLASSIFIER_DENY_THRESHOLD = 0.7;
 
-/** Read-only model registry slice a publication generation can consult. */
+/** Read-only model registry slice a runtime can consult. */
 export interface ModelRegistryPort {
   find(provider: string, modelId: string): Model<Api> | undefined;
   findClassifier(
@@ -70,7 +70,7 @@ export interface ModelRegistryPort {
   ): ClassifierModel<ClassifierApi> | undefined;
 }
 
-/** Capture the configured model records for one publication generation. */
+/** Capture the configured model records for one runtime. */
 export function captureModelRegistry(
   registry: ModelRegistryPort,
   model: { readonly provider: string; readonly modelId: string } | undefined,
@@ -142,13 +142,9 @@ export interface ApproverConfig {
   readonly decisionContextAcquisition?: "llm" | "decision";
 }
 
-/** One node audit event tagged with the publication generation that owns it. */
-export type ModelNodeEvent = (LlmNodeEvent | DecisionNodeEvent) & {
-  readonly generation: number;
-};
+export type ModelNodeEvent = LlmNodeEvent | DecisionNodeEvent;
 
 export interface ModelAssemblyInput {
-  readonly generation: number;
   readonly effectiveNodes: readonly EffectiveNode[];
   readonly approver: ApproverConfig;
   readonly registry: ModelRegistryPort;
@@ -175,7 +171,6 @@ export interface ModelAssemblyInput {
 }
 
 export interface ModelNodeAssembly {
-  readonly generation: number;
   readonly nodes: readonly NodeBinding[];
   /** Disposes both nodes once; idempotent. */
   dispose(): void;
@@ -224,23 +219,8 @@ function configuredModelPair(input: ModelAssemblyInput): ModelPair | undefined {
   return undefined;
 }
 
-/**
- * Audit events are bound to the generation of the assembly that created the
- * node. A later reload builds a new assembly, so it can never rewrite the
- * generation an already-recorded event belongs to.
- */
-function taggedEventSink(
-  input: ModelAssemblyInput,
-): ((event: LlmNodeEvent | DecisionNodeEvent) => void) | undefined {
-  const onEvent = input.onEvent;
-  if (onEvent === undefined) return undefined;
-  return (event) => {
-    onEvent({ ...event, generation: input.generation });
-  };
-}
-
 function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies {
-  const onEvent = taggedEventSink(input);
+  const onEvent = input.onEvent;
   return {
     context: input.context,
     resolveSession: input.resolveSession,
@@ -286,7 +266,7 @@ function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies
 function classifierDependencies(
   input: ModelAssemblyInput,
 ): DecisionApproverNodeDependencies {
-  const onEvent = taggedEventSink(input);
+  const onEvent = input.onEvent;
   return {
     context: input.context,
     resolveSession: input.resolveSession,
@@ -365,22 +345,26 @@ export function assembleModelNodes(input: ModelAssemblyInput): ModelNodeAssembly
   const bindings: NodeBinding[] = [];
   const nodes: (ChainNode & { dispose?: () => void })[] = [];
 
+  let disposed = false;
+  const onEvent = input.onEvent;
+  const dependencies = onEvent === undefined ? input : { ...input, onEvent: (event: ModelNodeEvent) => {
+    if (!disposed) onEvent(event);
+  } };
   for (const entry of input.effectiveNodes) {
     if (entry.enabled !== true) continue;
     if (entry.id === LLM_APPROVER_NODE_ID) {
-      const node = input.createLlmNode(llmDependencies(input));
+      const node = input.createLlmNode(llmDependencies(dependencies));
       nodes.push(node);
       bindings.push({ node, position: "post", priority: null });
     } else if (entry.id === CLASSIFIER_APPROVER_NODE_ID) {
-      const node = input.createClassifierNode(classifierDependencies(input));
+      const node = input.createClassifierNode(classifierDependencies(dependencies));
       nodes.push(node);
       bindings.push({ node, position: "post", priority: null });
     }
   }
 
-  let disposed = false;
   return {
-    generation: input.generation,
+
     nodes: bindings,
     dispose(): void {
       if (disposed) return;

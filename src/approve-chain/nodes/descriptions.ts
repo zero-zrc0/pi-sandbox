@@ -2,7 +2,6 @@ import type { EffectiveNode } from "./effective-nodes";
 import {
   BUILTIN_CLASSIFIER_APPROVER_NODE,
   BUILTIN_HUMAN_NODE,
-  BUILTIN_IDENTITY_NODE,
   BUILTIN_LLM_APPROVER_NODE,
   BUILTIN_POLICY_NODE,
   BUILTIN_REVIEW_DEBUG_NODE,
@@ -21,7 +20,6 @@ import {
  */
 export const BUILTIN_NODE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   [BUILTIN_STRUCTURE_ANALYSIS_NODE]: "Analyzes tool calls to understand command structure and access intent.",
-  [BUILTIN_IDENTITY_NODE]: "Resolves the acting agent identity for policy evaluation.",
   [BUILTIN_POLICY_NODE]: "Runs the responsibility chain: facts once, then one composed decision per call.",
   "builtin/powershell": "Enables the shell-policy adapter for PowerShell commands.",
   "builtin/external-command": "Enables the shell-policy adapter for external commands.",

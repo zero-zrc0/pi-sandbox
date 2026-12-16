@@ -1,17 +1,17 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it, vi } from "vitest";
 import {
   applyNodeResult,
-  captureStep,
   prepareStep,
   readyCallResults,
   type CallSummary,
 } from "#approve-chain/contracts";
 import { analyzeStep, createBashProgramProvider, createPowerShellProgramProvider } from "#approve-chain/nodes/analysis";
 import { createPolicyNode, type PolicyNodeOptions, type SandboxRunCapability } from "#approve-chain/nodes/policy";
-import { collectStepPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
+import { readPowerShellFacts } from "#approve-chain/nodes/analysis/powershell-facts";
 import type { ExecutionBaselinePort } from "#approve-chain/runtime/run-step-chain";
 import type { ToolElevationRequest } from "../../../src/approve-chain";
-import { collectStepBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
+import { readBashFacts } from "#approve-chain/nodes/analysis/bash-facts";
 import { createDefaultAssessmentResolver, type AssessmentResolver } from "#approve-chain/nodes/policy/assessment";
 import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { pathFlavorForPlatform, POSIX_PATH_FLAVOR as POSIX } from "#approve-chain/services/path/path-flavor";
@@ -54,7 +54,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
   const args = options.arguments ?? { command };
   const cwd = options.cwd ?? CWD;
   const platform = options.platform ?? "linux";
-  const capture = captureStep({
+  const capture = checkedStep({
     stepKey: "s",
     sessionId: "s",
     sourceEntryId: "e",
@@ -70,7 +70,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
     }],
   });
   if (!capture.ok) throw Error(capture.reason);
-  const provider = createBashProgramProvider(capture.capture.directCalls, {
+  const provider = createBashProgramProvider(capture.capture.calls, {
     normalizer: new PathNormalizer(platform === "linux" ? POSIX : pathFlavorForPlatform(platform), cwd, {
       realpathSync: (p) => p,
       existsSync: () => false,
@@ -80,7 +80,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
   const units = await analyzeStep(capture.capture, { getBashProgram: provider });
   const prepared = prepareStep(capture.capture, units);
   if (!prepared.ok) throw Error(prepared.reason);
-  const bashPrograms = await collectStepBashFacts({ calls: capture.capture.directCalls, provider });
+  const calls = await Promise.all(prepared.state.calls.map(async call => ({ ...call, bashProgram: await readBashFacts(call, provider) })));
   const rules = options.rules ?? [];
   const policyOptions: PolicyNodeOptions = {
     mode,
@@ -108,11 +108,10 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
   const node = createPolicyNode(policyOptions);
   const context = {
     capture: capture.capture,
-    state: prepared.state,
+    state: { ...prepared.state, calls },
     node: { id: node.id, position: "front", priority: null },
     signal: new AbortController().signal,
-    deadlineAt: null,
-    ...(bashPrograms === undefined ? {} : { bashPrograms }),
+
   };
   const result = await node.evaluate(context as never, {} as never);
   const applied = applyNodeResult(
@@ -132,7 +131,7 @@ async function decidePowerShell(
   platform: NodeJS.Platform = process.platform,
 ): Promise<CallSummary> {
   const args = { command };
-  const captured = captureStep({
+  const captured = checkedStep({
     stepKey: "powershell",
     sessionId: "s",
     sourceEntryId: "e",
@@ -144,12 +143,12 @@ async function decidePowerShell(
 
   const parser = new PowerShellParser();
   try {
-    const calls = captured.capture.directCalls;
+    const calls = captured.capture.calls;
     const provider = createPowerShellProgramProvider(calls, { parser });
     const units = await analyzeStep(captured.capture, { cwd, getPowerShellParse: provider });
     const prepared = prepareStep(captured.capture, units);
     if (!prepared.ok) throw Error(prepared.reason);
-    const powershellPrograms = await collectStepPowerShellFacts({ calls, provider, cwd });
+    const analyzedCalls = await Promise.all(prepared.state.calls.map(async call => ({ ...call, powerShellProgram: await readPowerShellFacts(call, provider, cwd) })));
     const node = createPolicyNode({
       mode: "default",
       cwd,
@@ -160,11 +159,10 @@ async function decidePowerShell(
     });
     const result = await node.evaluate({
       capture: captured.capture,
-      state: prepared.state,
+      state: { ...prepared.state, calls: analyzedCalls },
       node: { id: node.id, position: "front", priority: null },
-      powershellPrograms,
       signal: new AbortController().signal,
-      deadlineAt: null,
+
     } as never, {} as never);
     const applied = applyNodeResult(
       prepared.state,

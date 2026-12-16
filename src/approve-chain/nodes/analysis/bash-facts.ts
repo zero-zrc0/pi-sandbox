@@ -64,34 +64,11 @@ export function bashProgramFactsView(program: BashProgram): BashProgramFactsView
   return Object.freeze(view) as unknown as BashProgramFactsView;
 }
 
-/**
- * Collect the per-call fact views of one step through the shared provider.
- *
- * The provider is asked exactly once per call, including calls whose parse
- * fails: a missing program or a rejected parse only omits that call. When
- * every call is omitted the step has no Bash view at all.
- */
-export async function collectStepBashFacts(input: {
-  readonly calls: readonly BashProgramRequest[];
-  readonly provider: BashProgramProvider;
-}): Promise<Readonly<Record<string, BashProgramFactsView>> | undefined> {
-  const collected = await Promise.all(
-    input.calls.map(async (call): Promise<readonly [string, BashProgramFactsView] | undefined> => {
-      try {
-        const program = await input.provider(call);
-        if (program === undefined) return undefined;
-        return [call.toolCallId, bashProgramFactsView(program)] as const;
-      } catch {
-        return undefined;
-      }
-    }),
-  );
-
-  let views: Record<string, BashProgramFactsView> | undefined;
-  for (const entry of collected) {
-    if (entry === undefined) continue;
-    views ??= nullProtoRecord<BashProgramFactsView>();
-    views[entry[0]] = entry[1];
+export async function readBashFacts(call: BashProgramRequest, provider: BashProgramProvider): Promise<BashProgramFactsView | undefined> {
+  try {
+    const program = await provider(call);
+    return program === undefined ? undefined : bashProgramFactsView(program);
+  } catch {
+    return undefined;
   }
-  return views === undefined ? undefined : Object.freeze(views);
 }

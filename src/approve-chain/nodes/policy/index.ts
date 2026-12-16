@@ -114,9 +114,9 @@ export interface DerivedContext {
 
 /**
  * The fixed front policy node. Its position is the caller's responsibility:
- * the host binds it after `builtin/identity`, so user priority cannot move it.
+ * the host binds it after structure analysis, so user priority cannot move it.
  */
-export function createPolicyNode(options: PolicyNodeOptions): ChainNode {
+export function createPolicyNode(options: PolicyNodeOptions) {
   const platform = options.platform ?? process.platform;
   const cwd = options.cwd ?? process.cwd();
   const derived: DerivedContext = {
@@ -154,7 +154,7 @@ async function decideOneCall(
   const modeOverrides = modeOverrideOpinions(options.mode, callFacts.units, policyOpinions, options);
   const channel: ChainChannel = call.hostExecutionRequest === undefined ? "normal" : "elevation";
   const assessment = await assessmentOpinions(call, context, options);
-  const sandboxHandler = await sandboxDefaultRunHandler(callFacts, call, context, options);
+  const sandboxHandler = await sandboxDefaultRunHandler(callFacts, call, options);
 
   const result = await decideCall(callFacts, {
     mode: options.mode,
@@ -183,7 +183,7 @@ async function decideOneCall(
       reason: verdict.reason ?? { code: "UNKNOWN_DENIED", detail: "no handler supplied a denial reason" },
     };
   }
-  const parseFailure = await parseFailureReason(call, context, options);
+  const parseFailure = await parseFailureReason(call, options);
   const learned = call.hostExecutionRequest === undefined
     ? await options.projectRules?.({ call, facts: callFacts, step: context })
     : undefined;

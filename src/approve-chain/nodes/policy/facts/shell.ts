@@ -87,7 +87,10 @@ async function projectBashFacts(
   options: ShellFactsOptions,
 ): Promise<ShellFactsProjection> {
   const platform = options.platform ?? process.platform;
-  const analysis = analyzeBashProgramCalls({ call, view, platform });
+  const normalized = call.shellAnalysis;
+  const analysis = normalized?.shell === "bash"
+    ? { cwd: normalized.cwd, invocations: normalized.programInvocations, operations: normalized.operations }
+    : analyzeBashProgramCalls({ call, view, platform });
   const cwd = effectiveCwd(analysis.cwd, options.cwd);
   const access = await bashAccessFactsForView(call, view, modeNodeOptions(options, cwd), analysis);
   return freezeProjection({

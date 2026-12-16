@@ -1,3 +1,4 @@
+import { checkedStep } from "#approve-chain-test/step-fixture";
 import { describe, expect, it } from "vitest";
 import type {
   Api,
@@ -11,7 +12,6 @@ import type {
 } from "@earendil-works/pi-ai";
 import {
   applyNodeResult,
-  captureStep,
   prepareStep,
   readyCallResults,
   type NodeResult,
@@ -35,7 +35,6 @@ import { measureRequestTokens } from "#approve-chain/services/context/budget";
 import { estimateTextTokens } from "#approve-chain/services/context/budget";
 import { renderQuestion } from "@earendil-works/pi-ai/api/llama-cpp-classify";
 import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
-import finalPrompt from "../../../evaluation/jev-ab/final-zh.json";
 import { createReviewerContextStore } from "#approve-chain/services/context/store";
 import type { LlmNodeEvent, LlmReviewerProfile } from "#approve-chain/nodes/llm-approver/types";
 import type { StepContext } from "#approve-chain/runtime/run-step-chain";
@@ -118,7 +117,7 @@ interface PendingStepOptions {
 function pendingStep(nodeId: string, options: PendingStepOptions = {}): StepContext {
   const toolCallId = options.toolCallId ?? CALL_ID;
   const args = options.arguments ?? { path: "report.txt", content: "data" };
-  const captured = captureStep({
+  const captured = checkedStep({
     stepKey: "review-step",
     sessionId: view.sessionId,
     sourceEntryId: "review-entry",
@@ -156,11 +155,11 @@ function pendingStep(nodeId: string, options: PendingStepOptions = {}): StepCont
   });
   if (!asked.ok) throw new Error(asked.reason);
   return {
-    capture: captured.capture,
+
     state: asked.state,
     node: { id: nodeId, position: "post", priority: null },
     signal: new AbortController().signal,
-    deadlineAt: null,
+
   };
 }
 
@@ -175,7 +174,7 @@ function bulkPendingStep(nodeId: string, count: number): { step: StepContext; ca
 
     };
   });
-  const captured = captureStep({
+  const captured = checkedStep({
     stepKey: "large-review",
     sessionId: view.sessionId,
     sourceEntryId: "entry",
@@ -184,7 +183,7 @@ function bulkPendingStep(nodeId: string, count: number): { step: StepContext; ca
     directCalls,
   });
   if (!captured.ok) throw new Error(captured.reason);
-  const prepared = prepareStep(captured.capture, captured.capture.directCalls.map((call) => ({
+  const prepared = prepareStep(captured.capture, captured.capture.calls.map((call) => ({
     toolCallId: call.toolCallId,
     unitId: `${call.toolCallId}-unit`,
 
@@ -195,7 +194,7 @@ function bulkPendingStep(nodeId: string, count: number): { step: StepContext; ca
     node: { id: POLICY, priority: null },
     evaluatedRevision: prepared.state.revision,
     result: {
-      decisions: captured.capture.directCalls.map((call) => ({
+      decisions: captured.capture.calls.map((call) => ({
         toolCallId: call.toolCallId,
         decision: "ask" as const,
         reason: { code: "RULE_DENIED" as const, detail: "batch rule" },
@@ -205,13 +204,13 @@ function bulkPendingStep(nodeId: string, count: number): { step: StepContext; ca
   if (!asked.ok) throw new Error(asked.reason);
   return {
     step: {
-      capture: captured.capture,
+
       state: asked.state,
       node: { id: nodeId, position: "post", priority: null },
       signal: new AbortController().signal,
-      deadlineAt: null,
+
     },
-    callIds: captured.capture.directCalls.map(call => call.toolCallId),
+    callIds: captured.capture.calls.map(call => call.toolCallId),
   };
 }
 
@@ -386,8 +385,7 @@ describe("model reviewer nodes at call granularity", () => {
     } finally { node.dispose(); }
   });
 
-  it("uses the separately versioned final Chinese rubric", () => {
-    expect(REVIEW_PROMPT).toBe(finalPrompt.rubric);
+  it("keeps the superseded script exception out of the review rubric", () => {
     expect(REVIEW_PROMPT).not.toContain("助手自选脚本若有对应的成功完整读取且内容是常规本地操作，无需用户再点名。");
   });
 
@@ -795,7 +793,7 @@ describe("model reviewer nodes at call granularity", () => {
     });
     const result: NodeResult = await node.evaluate(pendingStep(CLASSIFIER_APPROVER), nodeHost());
     expect(state).toMatchObject({ rubric: REVIEW_PROMPT, messages: [], pendingCalls: [expect.any(Object)] });
-    expect(questions).toEqual(finalPrompt.questions);
+    expect(Object.keys(questions ?? {}).sort()).toEqual(["r_c0", "v_c0"]);
     expect(question).toMatchObject({
       type: "choice",
       instructions: "按规则判断 c0。",

@@ -7,7 +7,7 @@
  * the path flavor and home — are observed exactly as the cache receives them.
  */
 import { describe, expect, it } from "vitest";
-import type { StepCapture } from "#approve-chain/contracts";
+import type { StepInput } from "#approve-chain/contracts";
 import type { AnalysisCache, AnalysisCacheInput, StepAnalysis } from "#approve-chain/services/tool-analysis/analysis-cache";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { Rule } from "#approve-chain/services/policy/rule";
@@ -42,20 +42,18 @@ function judgment(sandboxEnabled: boolean): JudgmentInputs {
 
 const SESSION_RULES: readonly Rule[] = Object.freeze([]);
 
-function capture(): StepCapture {
+function capture(): StepInput {
   return {
     stepKey: "step-1",
     sessionId: "session-1",
     sourceEntryId: "entry-1",
-    manifestRevision: 1,
-    complete: true,
-    directCalls: [{
+    calls: [{
       toolCallId: "call-1",
       toolName: "bash",
       arguments: { command: "ls" },
 
     }],
-  } as unknown as StepCapture;
+  } as unknown as StepInput;
 }
 
 const STEP_ANALYSIS: StepAnalysis = Object.freeze({
@@ -132,7 +130,7 @@ describe("analysis port", () => {
 
   it("refuses to analyze a step of an unknown session", () => {
     const { port } = harness();
-    const unknown = { ...capture(), sessionId: "session-2" } as StepCapture;
+    const unknown = { ...capture(), sessionId: "session-2" } as StepInput;
 
     expect(() => port.stepAnalysis(unknown, { cwd: CWD, judgment: judgment(true) }))
       .toThrow("publication unavailable");

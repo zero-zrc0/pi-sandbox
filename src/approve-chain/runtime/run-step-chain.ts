@@ -1,35 +1,29 @@
 import {
   MAX_REASON_LENGTH,
   applyNodeResult,
-  mapCallReview,
-  prepareStep,
   publishFinalResults,
   readyCallResults,
-  type BashProgramFactsView,
   type CallDecisionState,
   type CallReviewEntry,
   type CallState,
   type CallSummary,
   type FinalCallResult,
   type Reason,
-  type StepCapture,
   type StepState,
   type CallDecisionEntry,
-  type UnitPreparation,
 } from "../contracts";
 import type { PermissionMode } from "../../contracts";
-import { isReasonCode } from "../contracts/decision-reasons";
-import type { PowerShellProgramFactsView } from "#approve-chain/services/tool-analysis/access-intent/powershell/analysis";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
-import { createStepProgramFacts, type StepProgramFacts } from "./program-facts";
-import { ApprovalNode, isApprovalNode } from "../nodes/approval-node";
+import { ApprovalNode, isApprovalNode, type ApprovalStepView } from "../nodes/approval-node";
+import { HumanApprovalNode } from "../nodes/human";
+import { recordStepAudit, type StepAuditEntry } from "../services/audit/audit";
+import { adoptCallStates, type PreparedCall } from "./step-calls";
 import {
   BUILTIN_HUMAN_NODE,
   BUILTIN_POLICY_NODE,
   BUILTIN_SESSION_MEMORY_NODE,
   isBuiltinModelNode,
 } from "../nodes/ids";
-import type { StepDelivery } from "./step-delivery";
 
 /**
  * Chain runtime.
@@ -48,9 +42,8 @@ export type ChainPosition = "front" | "user" | "post";
 
 const MAX_CHAIN_NODES = 128;
 const DEFAULT_NODE_TIMEOUT_MS = 30_000;
-const DEFAULT_RESULT_TTL_MS = 60_000;
 
-export type ChainNode = ApprovalNode;
+export type ChainNode = ApprovalNode<StepContext & ApprovalStepView>;
 
 export interface NodeBinding {
   readonly node: ChainNode;
@@ -59,8 +52,9 @@ export interface NodeBinding {
   readonly timeoutMs?: number;
 }
 
-export interface StepContext extends StepProgramFacts {
-  readonly capture: StepCapture;
+export interface StepContext {
+  readonly cwd?: string;
+  readonly mode?: PermissionMode;
   readonly state: StepState;
   readonly node: {
     readonly id: string;
@@ -68,16 +62,15 @@ export interface StepContext extends StepProgramFacts {
     readonly priority: number | null;
   };
   readonly signal: AbortSignal;
-  readonly deadlineAt: number | null;
   readonly targetCallIds?: readonly string[];
 }
 
 /**
  * One node end as the runtime observed it. The outcome covers every way an
  * actually started evaluate can end: an adopted result (applied/noop), an
- * invalid result or throw (fault), a node or step timeout, and a run that
- * stopped the node before it returned (cancelled). The reason is the runtime's
- * raw fault reason; the host applies the audit sanitization rules.
+ * invalid result or throw (fault), a node timeout, and a run that
+ * stopped the node before it returned (cancelled). The audit service sanitizes
+ * the runtime's fault reason.
  */
 export interface ChainAuditEntry {
   readonly kind: "node";
@@ -88,18 +81,6 @@ export interface ChainAuditEntry {
   readonly revisionAfter: number;
   readonly outcome: "applied" | "noop" | "fault" | "timeout" | "cancelled";
   readonly reason?: Reason;
-}
-
-/**
- * The structural input summary recorded when the runtime actually starts one
- * node's evaluate. It carries only identity and revision facts.
- */
-export interface ChainNodeStartEntry {
-  readonly kind: "node-start";
-  readonly nodeId: string;
-  readonly position: ChainPosition;
-  readonly priority: number | null;
-  readonly revision: number;
 }
 
 /** One call decision the runtime formally adopted, from the accepted submission. */
@@ -120,17 +101,6 @@ export interface ChainReviewChange {
   readonly reason?: Reason;
 }
 
-export type StepAuditEvent = {
-  readonly sessionId: string;
-  readonly generation: number;
-  readonly stepKey: string;
-} & (
-  | { readonly kind: "node"; readonly entry: ChainAuditEntry }
-  | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
-  | { readonly kind: "call-change"; readonly changes: readonly ChainCallChange[] }
-  | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] }
-);
-
 export interface NodeHost {
   readonly log: (entry: ChainAuditEntry) => void;
 }
@@ -149,8 +119,7 @@ export interface ChainFault {
   readonly reason: Reason;
 }
 
-export interface HumanRequest extends StepProgramFacts {
-  readonly capture: StepCapture;
+export interface HumanRequest {
   readonly call: CallState;
   readonly summary: CallSummary;
   readonly state: StepState;
@@ -201,12 +170,7 @@ export type ExecutionBaselinePort = (
   request: SessionReviewRequest,
 ) => ChainEffectiveBaseline | undefined;
 
-type HumanOutcome =
-  | { readonly kind: "response"; readonly response: HumanResponse }
-  | { readonly kind: "cancelled" }
-  | { readonly kind: "deadline" };
-
-export type ChainRunStatus = "completed" | "pending" | "cancelled" | "deadline";
+export type ChainRunStatus = "completed" | "pending" | "cancelled";
 
 export type OrderChainNodesResult =
   | { readonly ok: true; readonly nodes: readonly NodeBinding[] }
@@ -222,35 +186,16 @@ export type OrderChainNodesResult =
     };
 
 export interface RunStepChainInput {
-  readonly capture: StepCapture;
-  readonly units: readonly UnitPreparation[];
+  readonly step: Step;
   readonly nodes: readonly NodeBinding[];
-  readonly generation: number;
+}
+
+export interface Step {
+  readonly cwd?: string;
+  readonly state: StepState;
   readonly mode?: PermissionMode;
   readonly signal?: AbortSignal;
-  readonly deadlineAt?: number | null;
-  readonly nodeTimeoutMs?: number;
-  readonly resultTtlMs?: number;
-  readonly now?: () => number;
-  readonly human?: HumanApprover;
-  /**
-   * The host's scoped memory review; deny can reject an allow, approve resolves
-   * asks. This is the host→chain seam: `runStepChain` does not read the field
-   * itself, so it only reaches a chain implementation the host injects (and the
-   * tests that stub one). The assembled session-memory node gets the same port
-   * through its own options, once per call.
-   */
-  readonly sessionReviews?: SessionReviewPort;
-  readonly delivery?: StepDelivery;
-  readonly onAudit?: (event: StepAuditEvent) => void;
-  /**
-   * The host's per-call fact views for this step, keyed by
-   * toolCallId. The same indexes are shared for the entire run.
-   */
-  readonly bashPrograms?: Readonly<Record<string, BashProgramFactsView>>;
-  readonly powershellPrograms?: Readonly<Record<string, PowerShellProgramFactsView>>;
-  readonly selectedFilePaths?: Readonly<Record<string, string>>;
-  readonly selectedShellTargets?: Readonly<Record<string, string>>;
+  readonly calls?: ReadonlyMap<string, PreparedCall>;
 }
 
 export type RunStepChainResult =
@@ -273,18 +218,6 @@ export type RunStepChainResult =
       readonly detail?: string;
     };
 
-
-/**
- * Deliver one audit observation to the host. A failing observer must never
- * change the chain decision, so its errors are dropped here.
- */
-function notifyObserver(notify: () => void): void {
-  try {
-    notify();
-  } catch {
-    // An audit observer must never change the chain decision.
-  }
-}
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -351,7 +284,12 @@ export function orderChainNodes(
       return priority === 0 ? left.index - right.index : priority;
     })
     .map((entry) => entry.binding);
-  const post = snapshots.filter((binding) => binding.position === "post");
+  const post = snapshots.filter((binding) => binding.position === "post" && !(binding.node instanceof HumanApprovalNode));
+  const human = snapshots.find(binding => binding.node instanceof HumanApprovalNode);
+  if (human !== undefined) {
+    if (human.position !== "post") return { ok: false, reason: "invalid-position" };
+    post.push(human);
+  }
 
   return { ok: true, nodes: Object.freeze([...front, ...user, ...post]) };
 }
@@ -359,8 +297,8 @@ export function orderChainNodes(
 const HUMAN_NODE = Object.freeze({ id: BUILTIN_HUMAN_NODE, priority: null });
 const FAULT_NODE = Object.freeze({ id: "runtime/node-fault", priority: null });
 
-function isModelReviewer(binding: NodeBinding): boolean {
-  return isBuiltinModelNode(binding.node.id);
+function isPendingReviewer(binding: NodeBinding): boolean {
+  return isBuiltinModelNode(binding.node.id) || binding.node instanceof HumanApprovalNode;
 }
 
 /**
@@ -457,143 +395,23 @@ function applyFaultFallback(
   };
 }
 
-function validHumanResponse(value: unknown): HumanResponse | null {
-  if (!value || typeof value !== "object") return null;
-  const decision = (value as { decision?: unknown }).decision;
-  const candidate = (value as { reason?: unknown }).reason;
-  if (decision !== "approve" && decision !== "deny" && decision !== "cancel") {
-    return null;
-  }
-  if (candidate === undefined) return { decision };
-  if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) return null;
-  const reason = candidate as Record<string, unknown>;
-  if (!isReasonCode(reason.code) || (reason.detail !== undefined && typeof reason.detail !== "string")) {
-    return null;
-  }
-  return {
-    decision,
-    reason: {
-      code: reason.code,
-      ...(reason.detail === undefined ? {} : { detail: reason.detail }),
-    },
-  };
-}
-
-/**
- * Apply one human response to its call. Approve and deny are stored as reviews;
- * the call's rule decision is never rewritten by the human stage.
- */
-function applyHumanResponse(
-  state: StepState,
-  toolCallId: string,
-  response: HumanResponse,
-):
-  | {
-      readonly ok: true;
-      readonly state: StepState;
-      readonly reviews: readonly ChainReviewChange[];
-    }
-  | { readonly ok: false; readonly reason: string } {
-  if (response.decision === "approve") {
-    const mapped = mapCallReview(state, HUMAN_NODE, {
-      toolCallId,
-      decision: "approve",
-    });
-    if (!mapped.ok) return { ok: false, reason: mapped.reason };
-    const applied = applyNodeResult(state, mapped.submission);
-    if (!applied.ok) return { ok: false, reason: applied.reason };
-    return {
-      ok: true,
-      state: applied.state,
-      reviews: reviewChanges(HUMAN_NODE.id, applied.appliedReviews ?? [], applied.state.revision),
-    };
-  }
-
-  const call = state.calls.find((entry) => entry.toolCallId === toolCallId);
-  if (!call) return { ok: false, reason: "unknown-tool-call-id" };
-  const applied = applyNodeResult(state, {
-    node: HUMAN_NODE,
-    evaluatedRevision: state.revision,
-    result: {
-      decisions: [],
-      reviews: [{
-        toolCallId,
-        decision: "deny" as const,
-        reason: response.reason ?? { code: "HUMAN_DENIED" },
-      }],
-    },
-  });
-  if (!applied.ok) return { ok: false, reason: applied.reason };
-  return {
-    ok: true,
-    state: applied.state,
-    reviews: reviewChanges(HUMAN_NODE.id, applied.appliedReviews ?? [], applied.state.revision),
-  };
-}
-
 type PreparedChainRun = {
   readonly ok: true;
-  readonly capture: StepCapture;
   readonly state: StepState;
   readonly nodes: readonly NodeBinding[];
-  readonly generation: number;
-  readonly now: () => number;
-  readonly resultTtlMs: number;
-  readonly nodeTimeoutMs: number;
-  readonly deadlineAt: number | null;
   readonly signal: AbortSignal;
-  readonly facts: StepProgramFacts;
 } | Extract<RunStepChainResult, { readonly ok: false }>;
 
-function prepareChainRun(input: RunStepChainInput): PreparedChainRun {
-  if (
-    !input ||
-    typeof input !== "object" ||
-    !Number.isSafeInteger(input.generation) ||
-    input.generation < 0
-  ) {
-    return { ok: false, reason: "invalid-input" };
-  }
+function prepareChainRun(input: Step, nodes: readonly NodeBinding[]): PreparedChainRun {
+  if (!input || typeof input !== "object") return { ok: false, reason: "invalid-input" };
 
-  const capture = input.capture;
-  const generation = input.generation;
-
-  const ordered = orderChainNodes(input.nodes);
+  const ordered = orderChainNodes(nodes);
   if (!ordered.ok) {
     return { ok: false, reason: "invalid-input", detail: ordered.reason };
   }
 
-  const prepared = prepareStep(capture, input.units);
-  if (!prepared.ok) {
-    return { ok: false, reason: "prepare-failed", detail: prepared.reason };
-  }
-
-  const now = input.now ?? Date.now;
-  const nowMs = now();
-  if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
-    return { ok: false, reason: "invalid-input", detail: "now" };
-  }
-
-  const resultTtlMs = input.resultTtlMs ?? DEFAULT_RESULT_TTL_MS;
-  if (!Number.isSafeInteger(resultTtlMs) || resultTtlMs <= 0) {
-    return { ok: false, reason: "invalid-input", detail: "resultTtlMs" };
-  }
-
-  const nodeTimeoutMs = input.nodeTimeoutMs ?? DEFAULT_NODE_TIMEOUT_MS;
-  if (!Number.isSafeInteger(nodeTimeoutMs) || nodeTimeoutMs <= 0) {
-    return { ok: false, reason: "invalid-input", detail: "nodeTimeoutMs" };
-  }
-
-  const deadlineAt = input.deadlineAt ?? null;
-  if (deadlineAt !== null && (!Number.isSafeInteger(deadlineAt) || deadlineAt < 0)) {
-    return { ok: false, reason: "invalid-input", detail: "deadlineAt" };
-  }
-
   const signal = input.signal ?? new AbortController().signal;
-  return {
-    ok: true, capture, state: prepared.state, nodes: ordered.nodes, generation,
-    now, resultTtlMs, nodeTimeoutMs, deadlineAt, signal, facts: createStepProgramFacts(input),
-  };
+  return { ok: true, state: input.state, nodes: ordered.nodes, signal };
 }
 
 /** The summary decisions that still wait for a node or the human stage. */
@@ -605,43 +423,25 @@ function pendingSummaries(
     isPendingReview(summary) || (summary.decision === "unknown" && !policyCompleted));
 }
 
-function finishChainRun(
-  state: StepState,
-  results: readonly FinalCallResult[],
-  runs: readonly NodeRunRecord[],
-  faults: readonly ChainFault[],
-  status: ChainRunStatus,
-  policyCompleted: boolean,
-): RunStepChainResult {
-  return {
-    ok: true,
-    state,
-    results,
-    pendingToolCallIds: pendingSummaries(state, policyCompleted)
-      .map((summary) => summary.toolCallId),
-    runs,
-    faults,
-    status,
-  };
+export type ChainCompletion = Extract<RunStepChainResult, { ok: false }>
+  | { readonly ok: true; readonly state: StepState; readonly status: ChainRunStatus };
+
+interface ChainReport {
+  results: FinalCallResult[];
+  runs: NodeRunRecord[];
+  faults: ChainFault[];
 }
 
 type StepAuditIdentity = {
   readonly sessionId: string;
-  readonly generation: number;
   readonly stepKey: string;
 };
-
-type StepAuditPayload =
-  | { readonly kind: "node"; readonly entry: ChainAuditEntry }
-  | { readonly kind: "node-start"; readonly entry: ChainNodeStartEntry }
-  | { readonly kind: "call-change"; readonly changes: readonly ChainCallChange[] }
-  | { readonly kind: "review-change"; readonly changes: readonly ChainReviewChange[] };
 
 type PublishReadyResult =
   | { readonly ok: true }
   | {
       readonly ok: false;
-      readonly reason: "cancelled" | "deadline" | "publish-failed";
+      readonly reason: "cancelled" | "publish-failed";
       readonly detail?: string;
     };
 
@@ -658,41 +458,26 @@ type AppliedNodeResult = Extract<
 class StepChainRunner {
   private readonly identity: StepAuditIdentity;
   private readonly host: NodeHost;
-  private readonly capture: StepCapture;
   private readonly nodes: readonly NodeBinding[];
-  private readonly generation: number;
-  private readonly now: () => number;
-  private readonly resultTtlMs: number;
-  private readonly nodeTimeoutMs: number;
-  private readonly deadlineAt: number | null;
   private readonly signal: AbortSignal;
-  private readonly stepFacts: StepProgramFacts;
   private state: StepState;
-  private readonly runs: NodeRunRecord[] = [];
-  private readonly faults: ChainFault[] = [];
-  private readonly readyResults: FinalCallResult[] = [];
   private readonly publishedIds = new Set<string>();
   // A chain without a policy node treats initial unknown decisions as resolved.
   private policyCompleted: boolean;
 
   constructor(
-    private readonly input: RunStepChainInput,
+    private readonly input: Step,
     prepared: PreparedChainRunSuccess,
+    private readonly report?: ChainReport,
   ) {
-    this.capture = prepared.capture;
     this.state = prepared.state;
+    adoptCallStates(input.calls, this.state);
     this.nodes = prepared.nodes;
-    this.generation = prepared.generation;
-    this.now = prepared.now;
-    this.resultTtlMs = prepared.resultTtlMs;
-    this.nodeTimeoutMs = prepared.nodeTimeoutMs;
-    this.deadlineAt = prepared.deadlineAt;
+
     this.signal = prepared.signal;
-    this.stepFacts = prepared.facts;
     this.identity = {
-      sessionId: this.capture.sessionId,
-      generation: this.generation,
-      stepKey: this.capture.stepKey,
+      sessionId: this.state.sessionId,
+      stepKey: this.state.stepKey,
     };
     this.host = { log: (entry) => this.audit({ kind: "node", entry }) };
     this.policyCompleted = !this.nodes.some(
@@ -701,52 +486,33 @@ class StepChainRunner {
   }
 
   /** Run the ordered chain, handle human reviews, then publish all final calls. */
-  async run(): Promise<RunStepChainResult> {
+  async run(): Promise<ChainCompletion> {
     this.recordInitialCallChanges();
 
     const nodeOutcome = await this.executeNodes();
     if (nodeOutcome !== undefined) return nodeOutcome;
 
-    const initialPublish = this.publishInitialResults();
-    if (initialPublish !== undefined) return initialPublish;
-
-    const pending = pendingSummaries(this.state, this.policyCompleted);
-    const humanOutcome = await this.confirmHuman(pending);
-    if (humanOutcome !== undefined) return humanOutcome;
-
     if (this.signal.aborted) return this.stopped("cancelled");
-    if (this.deadlineReached()) return this.stopped("deadline");
 
     const finalPublish = this.publishReady(this.state);
     const publishFailure = this.resultForPublishFailure(finalPublish);
     if (publishFailure !== undefined) return publishFailure;
+    if (this.signal.aborted) return this.stopped("cancelled");
 
-    const remainingPending = pendingSummaries(this.state, this.policyCompleted);
-    return finishChainRun(
-      this.state,
-      this.readyResults,
-      this.runs,
-      this.faults,
-      remainingPending.length > 0 ? "pending" : "completed",
-      this.policyCompleted,
-    );
+    return { ok: true, state: this.state, status: this.pendingIds().length ? "pending" : "completed" };
   }
 
-  /** Attach stable run identity and send an audit event without affecting approval. */
-  private audit(event: StepAuditPayload): void {
-    notifyObserver(() => this.input.onAudit?.({ ...this.identity, ...event }));
+  pendingIds(): string[] {
+    return pendingSummaries(this.state, this.policyCompleted).map(call => call.toolCallId);
   }
 
-  /** Return the accumulated run state when cancellation or its deadline stops work. */
-  private stopped(status: "cancelled" | "deadline"): RunStepChainResult {
-    return finishChainRun(
-      this.state,
-      this.readyResults,
-      this.runs,
-      this.faults,
-      status,
-      this.policyCompleted,
-    );
+  private audit(event: StepAuditEntry): void {
+    recordStepAudit({ ...this.identity, ...event });
+  }
+
+  /** Return the accumulated run state when cancellation stops work. */
+  private stopped(status: "cancelled"): ChainCompletion {
+    return { ok: true, state: this.state, status };
   }
 
   /** Publish calls that are resolved at this point and deliver each result once. */
@@ -761,39 +527,23 @@ class StepChainRunner {
       .map((summary) => summary.toolCallId);
     if (toolCallIds.length === 0) return { ok: true };
     if (this.signal.aborted) return { ok: false, reason: "cancelled" };
-    const publishNow = this.now();
-    if (this.deadlineAt !== null && publishNow >= this.deadlineAt) {
-      return { ok: false, reason: "deadline" };
-    }
-    const published = publishFinalResults(publishState, {
-      toolCallIds,
-      generation: this.generation,
-      nowMs: publishNow,
-      ttlMs: this.resultTtlMs,
-    });
+    const published = publishFinalResults(publishState, { toolCallIds });
     if (!published.ok) {
       return { ok: false, reason: "publish-failed", detail: published.reason };
     }
     for (const result of published.results) {
       this.publishedIds.add(result.toolCallId);
-      this.readyResults.push(result);
-      this.input.delivery?.deliver(result, publishState);
+      this.report?.results.push(result);
+      this.input.calls?.get(result.toolCallId)?.settle(result, publishState);
     }
     return { ok: true };
   }
 
   /** Convert publication cancellation, deadline, or failure to the run result. */
-  private resultForPublishFailure(result: PublishReadyResult): RunStepChainResult | undefined {
+  private resultForPublishFailure(result: PublishReadyResult): ChainCompletion | undefined {
     if (result.ok) return undefined;
     if (result.reason === "cancelled") return this.stopped("cancelled");
-    if (result.reason === "deadline") return this.stopped("deadline");
     return { ok: false, reason: "publish-failed", detail: result.detail };
-  }
-
-  /** Publish initially resolved calls when a host delivery adapter is present. */
-  private publishInitialResults(): RunStepChainResult | undefined {
-    if (!this.input.delivery) return undefined;
-    return this.resultForPublishFailure(this.publishReady(this.state));
   }
 
   /** Audit the analysis-produced initial decisions before any approval node runs. */
@@ -809,7 +559,7 @@ class StepChainRunner {
   }
 
   /** Walk nodes in order, stopping when every call is denied or the run stops. */
-  private async executeNodes(): Promise<RunStepChainResult | undefined> {
+  private async executeNodes(): Promise<ChainCompletion | undefined> {
     for (let nodeIndex = 0; nodeIndex < this.nodes.length; nodeIndex += 1) {
       const binding = this.nodes[nodeIndex]!;
       const current = readyCallResults(this.state);
@@ -821,7 +571,6 @@ class StepChainRunner {
     }
 
     if (this.signal.aborted) return this.stopped("cancelled");
-    if (this.deadlineReached()) return this.stopped("deadline");
     return undefined;
   }
 
@@ -829,31 +578,44 @@ class StepChainRunner {
   private async executeNode(
     binding: NodeBinding,
     nodeIndex: number,
-  ): Promise<RunStepChainResult | undefined> {
+  ): Promise<ChainCompletion | undefined> {
+    if (binding.node instanceof HumanApprovalNode) {
+      const before = this.state.revision;
+      const pending = pendingSummaries(this.state, this.policyCompleted).filter(summary => isPendingReview(summary));
+      if (pending.length === 0) return undefined;
+      const node = binding.node;
+      const outcome = await this.runHumanNode(node, pending);
+      if (outcome !== undefined) {
+        if (this.signal.aborted) this.recordNodeEnd(binding, before, "cancelled");
+        return outcome;
+      }
+      const run: NodeRunRecord = {
+        nodeId: node.id, position: binding.position, priority: binding.priority,
+        revisionBefore: before, revisionAfter: this.state.revision,
+        outcome: before === this.state.revision ? "noop" : "applied",
+      };
+      this.report?.runs.push(run);
+      this.host.log({ kind: "node", ...run });
+      return outcome;
+    }
     const current = readyCallResults(this.state);
     const candidates = current.filter((summary) => summary.decision !== "deny" &&
       !this.publishedIds.has(summary.toolCallId) &&
-      (!isModelReviewer(binding) || isPendingReview(summary)));
+      (!isPendingReviewer(binding) || isPendingReview(summary)));
     const targets = new Set(candidates.map((summary) => summary.toolCallId));
     if (targets.size === 0) return undefined;
 
     const publishAfterNode = (): PublishReadyResult => this.publishReady(
       this.state,
       (summary) => summary.decision === "deny" ||
-        this.nodes.slice(nodeIndex + 1).every(isModelReviewer),
+        this.nodes.slice(nodeIndex + 1).every(isPendingReviewer),
     );
     if (this.signal.aborted) return this.stopped("cancelled");
-    if (this.deadlineReached()) return this.stopped("deadline");
 
     const revisionBefore = this.state.revision;
     const bindingTimeout = Number.isSafeInteger(binding.timeoutMs) && binding.timeoutMs! > 0
-      ? binding.timeoutMs! : this.nodeTimeoutMs;
-    const remaining = this.deadlineAt === null
-      ? bindingTimeout
-      : Math.min(bindingTimeout, this.deadlineAt - this.now());
-    if (remaining <= 0) return this.stopped("deadline");
-
-    return this.runNodeEvaluation(binding, targets, revisionBefore, remaining, publishAfterNode);
+      ? binding.timeoutMs! : DEFAULT_NODE_TIMEOUT_MS;
+    return this.runNodeEvaluation(binding, targets, revisionBefore, bindingTimeout, publishAfterNode);
   }
 
   /** Run one node under its timeout and translate cancellation, errors, and results. */
@@ -863,7 +625,7 @@ class StepChainRunner {
     revisionBefore: number,
     timeoutMs: number,
     publishAfterNode: () => PublishReadyResult,
-  ): Promise<RunStepChainResult | undefined> {
+  ): Promise<ChainCompletion | undefined> {
     const nodeController = new AbortController();
     const onOuterAbort = () => nodeController.abort(this.signal.reason);
     this.signal.addEventListener("abort", onOuterAbort, { once: true });
@@ -879,21 +641,20 @@ class StepChainRunner {
     let faultDetail: string | null = null;
 
     try {
-      this.auditNodeStart(binding, revisionBefore);
       const evaluation = Promise.resolve().then(() => ApprovalNode.prototype.execute.call(
         binding.node,
         Object.freeze({
-          capture: this.capture,
           state: this.state,
+          ...(this.input.cwd === undefined ? {} : { cwd: this.input.cwd }),
+          ...(this.input.mode === undefined ? {} : { mode: this.input.mode }),
           node: {
             id: binding.node.id,
             position: binding.position,
             priority: binding.priority,
           },
           signal: nodeController.signal,
-          deadlineAt: this.deadlineAt,
           targetCallIds: Object.freeze([...targets]),
-          ...this.stepFacts,
+
         }),
         this.host,
       ));
@@ -911,13 +672,6 @@ class StepChainRunner {
         this.recordNodeEnd(binding, revisionBefore, "cancelled");
         return this.stopped("cancelled");
       }
-      if (this.deadlineReached()) {
-        this.recordNodeEnd(binding, revisionBefore, "timeout", {
-          code: "APPROVAL_TIMEOUT",
-          detail: "approval deadline reached",
-        });
-        return this.stopped("deadline");
-      }
       faultDetail = error instanceof Error ? error.message : String(error);
     } finally {
       clearTimeout(timer);
@@ -927,25 +681,15 @@ class StepChainRunner {
     return this.applyNodeFault(binding, targets, revisionBefore, faultDetail, publishAfterNode);
   }
 
-  /** Emit the start event immediately before the node's evaluate method begins. */
-  private auditNodeStart(binding: NodeBinding, revision: number): void {
-    this.audit({ kind: "node-start", entry: {
-      kind: "node-start",
-      nodeId: binding.node.id,
-      position: binding.position,
-      priority: binding.priority,
-      revision,
-    } });
-  }
-
   /** Adopt an accepted node submission, record its changes, and publish eligible calls. */
   private adoptNodeResult(
     binding: NodeBinding,
     applied: AppliedNodeResult,
     revisionBefore: number,
     publishAfterNode: () => PublishReadyResult,
-  ): RunStepChainResult | undefined {
+  ): ChainCompletion | undefined {
     this.state = applied.state;
+    adoptCallStates(this.input.calls, this.state);
     if (binding.node.id === BUILTIN_POLICY_NODE) this.policyCompleted = true;
     if (applied.applied.length > 0) {
       this.audit({
@@ -969,8 +713,8 @@ class StepChainRunner {
         ? "applied"
         : "noop",
     };
-    this.runs.push(run);
-    notifyObserver(() => this.host.log({ kind: "node", ...run }));
+    this.report?.runs.push(run);
+    this.host.log({ kind: "node", ...run });
     return this.resultForPublishFailure(publishAfterNode());
   }
 
@@ -981,13 +725,13 @@ class StepChainRunner {
     revisionBefore: number,
     faultDetail: string | null,
     publishAfterNode: () => PublishReadyResult,
-  ): RunStepChainResult | undefined {
+  ): ChainCompletion | undefined {
     const timedOut = faultDetail === "timeout";
     const faultReason = boundedReason(
       timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_ERROR",
       `${binding.node.id}: ${faultDetail ?? "unknown failure"}`,
     );
-    this.faults.push({ nodeId: binding.node.id, reason: faultReason });
+    this.report?.faults.push({ nodeId: binding.node.id, reason: faultReason });
     const denyOnFault = binding.node.id === BUILTIN_POLICY_NODE ||
       binding.node.id === BUILTIN_SESSION_MEMORY_NODE;
     const fallback = applyFaultFallback(this.state, faultReason, targets, denyOnFault);
@@ -999,6 +743,7 @@ class StepChainRunner {
       };
     }
     this.state = fallback.state;
+    adoptCallStates(this.input.calls, this.state);
     if (binding.node.id === BUILTIN_POLICY_NODE) this.policyCompleted = true;
     if (fallback.changes.length > 0) {
       this.audit({ kind: "call-change", changes: fallback.changes });
@@ -1011,25 +756,25 @@ class StepChainRunner {
       revisionAfter: this.state.revision,
       outcome: "fault",
     };
-    this.runs.push(run);
+    this.report?.runs.push(run);
     // A timeout ends the evaluation without a result, so it has its own audit outcome.
-    notifyObserver(() => this.host.log({
+    this.host.log({
       kind: "node",
       ...run,
       outcome: timedOut ? "timeout" : "fault",
       reason: faultReason,
-    }));
+    });
     return this.resultForPublishFailure(publishAfterNode());
   }
 
-  /** Record the end of an evaluation stopped by cancellation or the step deadline. */
+  /** Record the end of an evaluation stopped by cancellation. */
   private recordNodeEnd(
     binding: NodeBinding,
     revision: number,
     outcome: "cancelled" | "timeout",
     reason?: Reason,
   ): void {
-    notifyObserver(() => this.host.log({
+    this.host.log({
       kind: "node",
       nodeId: binding.node.id,
       position: binding.position,
@@ -1038,139 +783,65 @@ class StepChainRunner {
       revisionAfter: revision,
       outcome,
       ...(reason === undefined ? {} : { reason }),
-    }));
+    });
   }
 
-  /** Ask the injected human adapter to resolve each pending call concurrently. */
-  private async confirmHuman(
+  /** Commit each response against the current state of its original call. */
+  private async runHumanNode(
+    node: HumanApprovalNode,
     pending: readonly CallSummary[],
-  ): Promise<RunStepChainResult | undefined> {
-    const approver = this.input.human;
-    if (pending.length === 0 || !approver) return undefined;
+  ): Promise<ChainCompletion | undefined> {
+    const snapshot = this.state;
+    const outcomes = await Promise.all(pending.map(async summary => {
+      const toolCallId = summary.toolCallId;
+      const result = await node.evaluate({
 
-    const completions = new Map(
-      pending.map((summary) => [this.requestHuman(summary, approver), summary] as const),
-    );
-    const remaining = new Set(completions.keys());
-    while (remaining.size > 0) {
-      const completion = await Promise.race(
-        [...remaining].map(async (promise) => ({ promise, outcome: await promise })),
-      );
-      remaining.delete(completion.promise);
-      const summary = completions.get(completion.promise);
-      if (!summary) continue;
-      const outcome = completion.outcome;
-      if (outcome.kind === "cancelled") return this.stopped("cancelled");
-      if (outcome.kind === "deadline") return this.stopped("deadline");
-
-      if (this.signal.aborted) return this.stopped("cancelled");
-      if (this.deadlineReached()) return this.stopped("deadline");
-
-      const applied = applyHumanResponse(this.state, summary.toolCallId, outcome.response);
+        state: snapshot,
+        ...(this.input.cwd === undefined ? {} : { cwd: this.input.cwd }),
+        node: { ...HUMAN_NODE, position: "post" },
+        signal: this.signal,
+        ...(this.input.mode === undefined ? {} : { mode: this.input.mode }),
+        targetCallIds: [toolCallId],
+      });
+      if (this.signal.aborted ||
+          !readyCallResults(this.state).some(call => call.toolCallId === toolCallId && isPendingReview(call))) return;
+      if (result.decisions.length !== 0 || result.reviews?.length !== 1 || result.reviews[0]?.toolCallId !== toolCallId) {
+        this.report?.faults.push({ nodeId: node.id, reason: { code: "APPROVAL_ERROR", detail: "invalid human submission scope" } });
+        return;
+      }
+      const applied = applyNodeResult(this.state, {
+        node: HUMAN_NODE, evaluatedRevision: this.state.revision, result,
+      });
       if (!applied.ok) {
-        this.faults.push({
-          nodeId: HUMAN_NODE.id,
-          reason: boundedReason("APPROVAL_ERROR", applied.reason),
-        });
-        break;
+        this.report?.faults.push({ nodeId: node.id, reason: boundedReason("APPROVAL_ERROR", applied.reason) });
+        return;
       }
       this.state = applied.state;
-      // A review is audited only after its submission has been accepted.
-      if (applied.reviews.length > 0) {
-        this.audit({ kind: "review-change", changes: applied.reviews });
-      }
-      if (this.input.delivery) {
-        const publishFailure = this.resultForPublishFailure(this.publishReady(this.state));
-        if (publishFailure !== undefined) return publishFailure;
-      }
-    }
-    return undefined;
+      adoptCallStates(this.input.calls, this.state);
+      this.audit({ kind: "review-change", changes: reviewChanges(node.id, applied.appliedReviews ?? [], this.state.revision) });
+      return this.resultForPublishFailure(this.publishReady(this.state));
+    }));
+    if (this.signal.aborted) return this.stopped("cancelled");
+    return outcomes.find(outcome => outcome !== undefined);
   }
 
-  /** Build one human request and enforce cancellation and the shared deadline around it. */
-  private async requestHuman(
-    pendingSummary: CallSummary,
-    approver: HumanApprover,
-  ): Promise<HumanOutcome> {
-    if (this.signal.aborted) return { kind: "cancelled" };
-    if (this.deadlineReached()) return { kind: "deadline" };
-
-    const call = this.state.calls.find(
-      (entry) => entry.toolCallId === pendingSummary.toolCallId,
-    );
-    if (!call) {
-      return {
-        kind: "response",
-        response: { decision: "deny", reason: { code: "HOST_CHECK_FAILED", detail: "unknown-tool-call-id" } },
-      };
-    }
-
-    const humanController = new AbortController();
-    const onHumanAbort = () => humanController.abort(this.signal.reason);
-    this.signal.addEventListener("abort", onHumanAbort, { once: true });
-    const humanAborted = new Promise<never>((_, reject) => {
-      const rejectAbort = () => reject(humanController.signal.reason ?? new Error("aborted"));
-      if (humanController.signal.aborted) rejectAbort();
-      else humanController.signal.addEventListener("abort", rejectAbort, { once: true });
-    });
-    const humanRemaining = this.deadlineAt === null ? null : this.deadlineAt - this.now();
-    if (humanRemaining !== null && humanRemaining <= 0) {
-      this.signal.removeEventListener("abort", onHumanAbort);
-      return { kind: "deadline" };
-    }
-    const humanTimer = humanRemaining === null
-      ? null
-      : setTimeout(
-          () => humanController.abort(new Error("deadline")),
-          humanRemaining,
-        );
-    const request: HumanRequest = Object.freeze({
-      capture: this.capture,
-      call,
-      summary: pendingSummary,
-      state: this.state,
-      ...this.stepFacts,
-      ...(this.input.mode === undefined ? {} : { mode: this.input.mode }),
-      signal: humanController.signal,
-    });
-
-    let raw: HumanResponse;
-    try {
-      const response = Promise.resolve().then(() => approver(request));
-      response.catch(() => undefined);
-      raw = await Promise.race([response, humanAborted]);
-    } catch {
-      if (this.signal.aborted) return { kind: "cancelled" };
-      if (this.deadlineReached()) return { kind: "deadline" };
-      raw = { decision: "deny", reason: { code: "APPROVAL_ERROR", detail: "human adapter failed" } };
-    } finally {
-      if (humanTimer !== null) clearTimeout(humanTimer);
-      this.signal.removeEventListener("abort", onHumanAbort);
-    }
-
-    if (this.signal.aborted) return { kind: "cancelled" };
-    if (this.deadlineReached()) return { kind: "deadline" };
-    return {
-      kind: "response",
-      response: validHumanResponse(raw) ?? {
-        decision: "deny",
-        reason: { code: "APPROVAL_ERROR", detail: "invalid human response" },
-      },
-    };
-  }
-
-  /** Check the shared run deadline using the injected clock. */
-  private deadlineReached(): boolean {
-    return this.deadlineAt !== null && this.now() >= this.deadlineAt;
-  }
 }
 
 /**
- * Prepare one step, run its ordered approval chain, and publish final per-call
- * decisions through the configured delivery adapter.
+ * Run the ordered approval chain and settle each call as its decision becomes final.
  */
-export async function runStepChain(input: RunStepChainInput): Promise<RunStepChainResult> {
-  const prepared = prepareChainRun(input);
+export async function driveStepChain(input: RunStepChainInput): Promise<ChainCompletion> {
+  const prepared = prepareChainRun(input.step, input.nodes);
   if (!prepared.ok) return prepared;
-  return new StepChainRunner(input, prepared).run();
+  return new StepChainRunner(input.step, prepared).run();
+}
+
+/** Standalone diagnostics for callers without live call promises. */
+export async function runStepChain(input: RunStepChainInput): Promise<RunStepChainResult> {
+  const prepared = prepareChainRun(input.step, input.nodes);
+  if (!prepared.ok) return prepared;
+  const report: ChainReport = { results: [], runs: [], faults: [] };
+  const runner = new StepChainRunner(input.step, prepared, report);
+  const result = await runner.run();
+  return result.ok ? { ...result, ...report, pendingToolCallIds: runner.pendingIds() } : result;
 }
