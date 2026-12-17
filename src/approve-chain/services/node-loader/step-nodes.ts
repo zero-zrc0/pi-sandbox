@@ -58,6 +58,9 @@ export type StepPreparationResult =
   | { readonly kind: "failed"; readonly reason: string };
 
 export interface StepPreparationInput {
+  readonly analysis: AnalysisPort;
+  readonly sandboxCapabilities?: ReadonlyMap<string, SandboxRunCapability>;
+  readonly mcpDiscovery?: boolean;
   readonly human?: HumanNodeOptions;
   readonly sessionMemory?: SessionMemory;
   readonly sessionId: string;
@@ -83,19 +86,6 @@ export interface StepPreparationInput {
   readonly evidenceCurrent: () => boolean;
 }
 
-export interface StepPreparationDependencies {
-  readonly analysis: AnalysisPort;
-  readonly auditError: (sessionId: string, area: string, error: unknown) => void;
-  /** C2 claims of the execution layer; absent when it cannot confine the step. */
-  readonly sandboxRun?: (input: {
-    readonly sessionId: string;
-    readonly workspaceRoot: string;
-    readonly toolCallId?: string;
-  }) => SandboxRunCapability | undefined;
-  /** True when Pi registered `mcp` as an adapter tool for this session. */
-  readonly mcpDiscovery: (capture: StepInput) => boolean;
-}
-
 export interface StepPreparation {
   prepare(input: StepPreparationInput): Promise<StepPreparationResult>;
 }
@@ -107,8 +97,6 @@ function assembleNodes(
   input: StepPreparationInput,
   judgment: JudgmentInputs,
   shared: StepAnalysis,
-  mcpDiscovery: boolean,
-  sandboxClaims?: StepPreparationDependencies["sandboxRun"],
 ): readonly NodeBinding[] {
   const ordered = orderPublishedNodes(input.publication.nodes);
   const userBindings = ordered.filter((binding) => binding.position === "user");
@@ -116,11 +104,6 @@ function assembleNodes(
   const mcpCandidates = new Map(input.capture.calls.map((call) => [call.toolCallId,
     normalizeToolTargets(call.toolName, call.arguments, { mcpConfigServers: judgment.mcpServerNames }).targets]));
   const mcpTargets = (call: { readonly toolCallId: string }) => mcpCandidates.get(call.toolCallId) ?? [];
-  const sandboxRun = sandboxClaims?.({
-    sessionId: input.capture.sessionId,
-    workspaceRoot: input.cwd,
-    ...(input.capture.calls[0] === undefined ? {} : { toolCallId: input.capture.calls[0].toolCallId }),
-  });
   const front = createChainFrontBindings({
     analysis,
     policy: {
@@ -129,7 +112,7 @@ function assembleNodes(
       rules: judgment.rules,
       evaluator: shared.evaluator,
       mcpTargets,
-      mcpDiscovery,
+      mcpDiscovery: input.mcpDiscovery,
       resolveAssessment: createDefaultAssessmentResolver({
         rules: judgment.rules,
         evaluator: shared.evaluator,
@@ -148,7 +131,7 @@ function assembleNodes(
       workspaceRoot: input.cwd,
       workspaceBulkDeleteAction: SANDBOX_BULK_DELETE_ACTION,
       ...(input.executionBaseline === undefined ? {} : { executionBaseline: input.executionBaseline }),
-      ...(sandboxRun === undefined ? {} : { sandboxRun }),
+      sandboxCapabilities: input.sandboxCapabilities,
       ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
     },
   });
@@ -172,10 +155,10 @@ function assembleNodes(
   ]);
 }
 
-export function createStepPreparation(dependencies: StepPreparationDependencies): StepPreparation {
+export function createStepPreparation(audit: { error(sessionId: string, area: string, error: unknown): void }): StepPreparation {
   async function prepare(input: StepPreparationInput): Promise<StepPreparationResult> {
     const analysis = new AnalysisNode();
-    const result = await analysis.analyze(input, dependencies);
+    const result = await analysis.analyze(input, audit);
     if (result.kind === "failed") return result;
     return {
       kind: "ready",
@@ -186,8 +169,6 @@ export function createStepPreparation(dependencies: StepPreparationDependencies)
           input,
           input.publication.judgmentInputs,
           result.shared,
-          dependencies.mcpDiscovery(input.capture),
-          dependencies.sandboxRun,
         ),
       }),
     };

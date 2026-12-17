@@ -6,7 +6,7 @@
  * unknown. Existing asks, escalations and denies remain unchanged.
  */
 import type { CallState } from "#approve-chain/contracts";
-import type { ChainCallFacts } from "#approve-chain/nodes/policy/evaluation/facts";
+import { hasCompleteShellAnalysis } from "../analysis/shell-completeness";
 import type { Handler } from "#approve-chain/nodes/policy/evaluation/run";
 import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
 import { createSandboxReceipt } from "#approve-chain/nodes/policy/evaluation/receipt";
@@ -15,31 +15,15 @@ import { createSandboxDefaultRunHandler } from "#approve-chain/nodes/policy/eval
 /** How long a C2 receipt stays valid; it is issued and checked in one decision. */
 const SANDBOX_RECEIPT_TTL_MS = 60_000;
 
-export async function sandboxDefaultRunHandler(
-  call: ChainCallFacts,
+export function sandboxDefaultRunHandler(
   sourceCall: CallState,
   options: PolicyNodeOptions,
-): Promise<Handler | undefined> {
-  const capability = options.sandboxRun;
+): Handler | undefined {
+  const capability = options.sandboxCapabilities?.get(sourceCall.toolCallId);
   if (capability === undefined || !capability.available) return undefined;
-  if (options.mode !== "default" && options.mode !== "auto-review") return undefined;
   const modePolicy = options.shellPolicy?.modes?.[options.mode];
-  if (modePolicy?.defaultPolicy === "ask") return undefined;
-  if (call.toolName === "bash") {
-    try {
-      const program = await options.getBashProgram?.(sourceCall);
-      if (program === undefined || !program.parsed || program.parseUnresolved) return undefined;
-    } catch {
-      return undefined;
-    }
-  } else if (call.toolName === "powershell") {
-    const view = sourceCall.powerShellProgram;
-    if (view === undefined || view.toolCallId !== sourceCall.toolCallId ||
-      view.commandText !== sourceCall.arguments.command || !view.result.ok ||
-      view.result.summary.completeness !== "complete") return undefined;
-  } else {
-    return undefined;
-  }
+  if (modePolicy && "defaultPolicy" in modePolicy && modePolicy.defaultPolicy === "ask") return undefined;
+  if (!hasCompleteShellAnalysis(sourceCall)) return undefined;
   const issuedAtMs = Date.now();
   const receipt = createSandboxReceipt({
     sessionId: capability.sessionId,

@@ -1,15 +1,11 @@
 import type { ReviewEvidence } from "#approve-chain/services/context/review-evidence";
 import type { AnalysisPort } from "#approve-chain/nodes/analysis/node";
 import type {
-  ExtensionAPI,
   ExtensionContext,
-  ExtensionToolContext,
   SessionEntry,
   SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import type { ApprovalChainAuditEvent } from "#approve-chain/services/audit/audit";
 import type {
-  Reason,
   StepInput,
 } from "#approve-chain/contracts";
 import type {
@@ -24,12 +20,11 @@ import type {
   RunStepChainResult,
 } from "#approve-chain/runtime/run-step-chain";
 import type { ProjectRulesPort } from "../review/model-nodes";
-import type { PolicyNodeOptions, SandboxRunCapability } from "#approve-chain/nodes/policy";
-import type { StepOutcome, StepRunnerLearningPort } from "#approve-chain/index";
-import type { PermissionMode, PermissionPublication, HostState } from "../session/state";
+import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
+import type { StepRunnerLearningPort } from "#approve-chain/index";
+import type { PermissionMode, PermissionPublication } from "../session/state";
 import type { SandboxPort } from "../review/call-review";
 import type { HumanUI, PathSession } from "#approve-chain/nodes/human";
-import type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "../review/sandbox-bypass-review";
 
 export type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "../session/state";
 export type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "../review/call-review";
@@ -58,6 +53,7 @@ export interface PreparedPublicationConfiguration {
 }
 
 export interface PublicationFactoryPort {
+  changes?(ctx: ExtensionContext): "permissions" | "mcp" | undefined;
   publish(input: PublicationFactoryInput): Promise<PermissionPublication>;
   prepareReload?(
     ctx: ExtensionContext,
@@ -69,8 +65,9 @@ export interface PublicationFactoryPort {
 
 export type { AnalysisPort, AnalysisStepInput } from "#approve-chain/nodes/analysis/node";
 
-/** Session directories the approval chain resolves its shell policy against. */
-export interface SessionPaths {
+/** Session resources used to prepare one approval batch. */
+export interface SessionResources {
+  readonly analysis: AnalysisPort;
   readonly pathSession?: PathSession;
   /** Persistent per-session workspace; may be granted as a local path. */
   readonly workspaceDir: string;
@@ -123,76 +120,11 @@ export interface ReviewerHostSessionLike {
 /** The injected chain runner (`runStepChain` in the wiring phase). */
 export type RunChainPort = (input: RunStepChainInput) => Promise<ChainCompletion | RunStepChainResult>;
 
-export type AuditEvent =
-  | ApprovalChainAuditEvent
-  | { readonly kind: "publication"; readonly sessionId: string; readonly mode: PermissionMode }
-  | { readonly kind: "invalidate"; readonly sessionId: string; readonly reason: string }
-  | {
-      readonly kind: "step";
-      readonly sessionId: string;
-      readonly requestId: string;
-      readonly stepKey: string;
-      readonly toolCallId: string;
-      readonly toolName: string;
-      readonly decision: StepOutcome["decision"];
-      readonly reason?: string | Reason;
-      readonly denials?: readonly { readonly nodeId: string; readonly reason?: string | Reason }[];
-    }
-  | {
-      readonly kind: "execution";
-      readonly sessionId: string;
-      readonly phase: "start" | "end";
-      readonly toolCallId: string;
-      readonly toolName: string;
-      readonly parentToolCallId?: string;
-      readonly isError?: boolean;
-    }
-  | {
-      readonly kind: "mode-reminder";
-      readonly sessionId: string;
-      readonly revision: number;
-      readonly mode: PermissionMode;
-      readonly sent: boolean;
-    }
-  | {
-      readonly kind: "human";
-      readonly sessionId: string;
-      readonly toolCallId: string;
-      readonly toolName?: string;
-      readonly decision: "approve" | "deny" | "cancel";
-      /** True for an unresolved escalation of a host-execution request. */
-      readonly escalation: boolean;
-    }
-  | {
-      /** An `ask` decision reused from the session memory (design §5.6). */
-      readonly kind: "session-decision";
-      readonly sessionId: string;
-      readonly toolCallId: string;
-      readonly toolName: string;
-      readonly decision: "allow" | "deny";
-      /** Request id of the human prompt that recorded the decision. */
-      readonly requestId: string;
-    }
-  | {
-      /** One blocked tool call: the tool, its arguments and the blocking reason. */
-      readonly kind: "deny";
-      readonly sessionId: string;
-      readonly toolCallId: string;
-      readonly toolName: string;
-      readonly arguments?: Readonly<Record<string, unknown>>;
-      readonly reason?: Reason;
-    }
-  | { readonly kind: "error"; readonly sessionId: string; readonly area: string; readonly detail: string };
+export type { AuditEvent, AuditSinkPort } from "../../audit-events";
 
-export interface AuditSinkPort {
-  write(event: AuditEvent): void;
-}
-
-export interface PermissionExtensionOptions {
-  readonly publications: PublicationFactoryPort;
-  readonly analysis: AnalysisPort;
+export interface SessionOptions {
+  readonly publications?: PublicationFactoryPort;
   readonly runChain?: RunChainPort;
-  readonly audit?: AuditSinkPort;
   readonly clock?: () => number;
   readonly memory?: MemoryPort;
   readonly contextStore?: ContextStorePort;
@@ -202,27 +134,5 @@ export interface PermissionExtensionOptions {
   readonly humanUI?: HumanUI;
   /** Default local prompt timeout for the built-in human selector. */
   readonly promptTimeoutMs?: number;
-  /** Session directories the step facts and the shell policy resolve against. */
-  readonly sessionPaths: (sessionId: string) => SessionPaths | undefined;
-  /** C2 claims of the execution layer for one step's workspace. */
-  readonly sandboxRun?: (input: {
-    readonly sessionId: string;
-    readonly workspaceRoot: string;
-    readonly toolCallId?: string;
-  }) => SandboxRunCapability | undefined;
+  readonly resources?: (sessionId: string) => SessionResources | undefined;
 }
-
-export interface PermissionExtension {
-  install(api: ExtensionAPI): void;
-  reload(ctx: ExtensionContext, refreshMcp?: boolean): Promise<boolean>;
-  setSessionMode(sessionId: string, mode: PermissionMode | null): void;
-  admitExecution(ctx: ExtensionContext): Promise<() => void>;
-  reviewSandboxBypass(
-    input: SandboxBypassReviewInput,
-    ctx: ExtensionToolContext,
-  ): Promise<SandboxBypassReviewAnswer>;
-  state(): HostState;
-  dispose(): Promise<void>;
-}
-
-// ---------------------------------------------------------------------------

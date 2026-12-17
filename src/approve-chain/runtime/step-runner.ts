@@ -108,6 +108,7 @@ export interface StepRunnerLearningPort {
 }
 
 export interface StepRunnerOptions {
+  readonly audit?: RunStepChainInput["audit"];
   readonly runChain: (input: RunStepChainInput) => Promise<ChainCompletion | RunStepChainResult>;
   readonly learning?: StepRunnerLearningPort;
 }
@@ -479,6 +480,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     adoptCallStates(step.calls, input.state);
     if (input.onFinal !== undefined) step.onFinal = input.onFinal;
     const chainInput: RunStepChainInput = {
+      audit: options.audit,
       nodes: input.nodes,
       step: {
         cwd: step.cwd,

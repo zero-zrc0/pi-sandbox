@@ -1,12 +1,7 @@
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type {
-  AuditEvent,
-  ContextStorePort,
-  LearningPort,
-  MemoryPort,
-  ReviewerHostSessionLike,
-  RunChainPort,
-} from "../pi/extension-ports";
+import type { AuditEvent, ReviewerHostSessionLike, SessionOptions } from "../pi/extension-ports";
+import type { SessionRegistry } from "./registry";
+import { driveStepChain } from "#approve-chain/runtime/run-step-chain";
 import { createAskSessionMemory } from "#approve-chain/services/policy/ask-session-memory";
 import { createSessionCommandGrants } from "#approve-chain/services/policy/session-command-grants";
 import { createReviewerContextStore } from "#approve-chain/services/context/store";
@@ -16,14 +11,6 @@ import { createModeReminder } from "./mode-reminder";
 import type { HostSession, HostSessionState, HostState, PermissionPublication } from "./state";
 import { effectiveMode } from "./state";
 import { createStepRunner } from "#approve-chain/index";
-
-export function defaultMemoryPort(): MemoryPort {
-  return { create: ({ host, now }) => createReviewerSessionMemory({ host, now }) };
-}
-
-export function defaultContextStorePort(): ContextStorePort {
-  return { create: (now) => createReviewerContextStore({ now }) };
-}
 
 function installHost(ctx: ExtensionContext): ReviewerHostSessionLike {
   const manager = ctx.sessionManager;
@@ -45,21 +32,17 @@ export function currentBranch(session: HostSession): readonly SessionEntry[] {
   }
 }
 
-export function createHostSession(input: {
-  readonly ctx: ExtensionContext;
-  readonly memoryPort: MemoryPort;
-  readonly contextPort: ContextStorePort;
-  readonly learning?: LearningPort;
-  readonly now: () => number;
-  readonly runChain: RunChainPort;
-  readonly sendMessage: Parameters<typeof createModeReminder>[0]["api"]["sendMessage"];
-  readonly appendEntry: Parameters<typeof createModeReminder>[0]["api"]["appendEntry"];
-}): HostSession {
-  const { ctx, memoryPort, contextPort, learning: learningPort, now, runChain, sendMessage, appendEntry } = input;
+export function createHostSession(
+  ctx: ExtensionContext,
+  sessions: SessionRegistry,
+  options: Pick<SessionOptions, "memory" | "contextStore" | "clock" | "learning" | "runChain">,
+): HostSession {
   const id = ctx.sessionManager.getSessionId();
-  const memory = memoryPort.create({ host: installHost(ctx), now });
-  const context = contextPort.create(now);
-  const learning = learningPort?.create({ sessionId: id, now, ctx }) ?? { dispose: () => undefined };
+  const now = options.clock ?? Date.now;
+  const host = installHost(ctx);
+  const memory = options.memory?.create({ host, now }) ?? createReviewerSessionMemory({ host, now });
+  const context = options.contextStore?.create(now) ?? createReviewerContextStore({ now });
+  const learning = options.learning?.create({ sessionId: id, now, ctx }) ?? { dispose: () => undefined };
   const session: HostSession = {
     id,
     memory,
@@ -68,14 +51,15 @@ export function createHostSession(input: {
     context,
     learning,
     runner: createStepRunner({
-      runChain,
+      runChain: options.runChain ?? driveStepChain,
+      audit: sessions.audit,
       ...(learning.stepRunner === undefined ? {} : { learning: learning.stepRunner }),
     }),
     humanQueue: new HumanApprovalQueue(),
     reminder: createModeReminder({
       api: {
-        sendMessage,
-        appendEntry,
+        sendMessage: sessions.pi.sendMessage,
+        appendEntry: sessions.pi.appendEntry,
         getBranch: () => currentBranch(session),
       },
       now,
@@ -99,7 +83,6 @@ export function createHostSession(input: {
 export async function disposeHostSession(
   session: HostSession,
   input: {
-    readonly sessions: Map<string, HostSession>;
     readonly auditError: (sessionId: string, area: string, error: unknown) => void;
     readonly disposePublication: (session: HostSession, publication: PermissionPublication, area: string) => void | Promise<void>;
   },
@@ -136,11 +119,10 @@ export async function disposeHostSession(
   session.publication = undefined;
   if (current !== undefined) await input.disposePublication(session, current, "publication-shutdown");
   session.pinned.clear();
-  input.sessions.delete(session.id);
 }
 
-export function hostState(sessions: ReadonlyMap<string, HostSession>): HostState {
-  const states: HostSessionState[] = [...sessions.values()].map((session) => {
+export function hostState(sessions: Iterable<HostSession>): HostState {
+  const states: HostSessionState[] = [...sessions].map((session) => {
     const counters = session.runner.state();
     return {
       sessionId: session.id,
@@ -155,13 +137,12 @@ export function hostState(sessions: ReadonlyMap<string, HostSession>): HostState
 }
 
 export function setHostSessionMode(
-  sessions: ReadonlyMap<string, HostSession>,
-  sessionId: string,
+  session: HostSession,
   mode: HostSession["modeOverride"] | null,
   audit: (event: AuditEvent) => void,
 ): void {
-  const session = sessions.get(sessionId);
-  if (session === undefined || session.disposed) return;
+  if (session.disposed) return;
+  const sessionId = session.id;
   const previous = effectiveMode(session);
   session.modeOverride = mode ?? undefined;
   const current = effectiveMode(session);

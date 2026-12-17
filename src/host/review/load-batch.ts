@@ -1,3 +1,4 @@
+import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExecutionBaselinePort } from "#approve-chain/runtime/run-step-chain";
@@ -11,7 +12,7 @@ import { pinReviewFacts } from "#approve-chain/services/context/review-evidence"
 import { resolveOwner } from "../session/active-agent";
 
 export async function loadBatch(
-  { options, audit, auditError, text }: Pick<ReviewHost, "options" | "audit" | "auditError" | "text">,
+  { options, audit: { write: audit, error: auditError }, text, pi }: ReviewHost,
   session: HostSession,
   ctx: ExtensionContext,
   preparing: LoadBatchInput,
@@ -36,8 +37,8 @@ export async function loadBatch(
       if (signal.aborted) release();
       else signal.addEventListener("abort", release, { once: true });
     }
-    const paths = options.sessionPaths(session.id);
-    if (paths === undefined) return;
+    const resources = options.resources(session.id);
+    if (resources === undefined) return;
     const projectRules = await session.learning.policyForStep?.({ ctx, capture: approval,
       publication: preparing.publication, mode: preparing.mode, view: preparing.captured.view });
     abandonProjectRules = projectRules?.dispose;
@@ -49,7 +50,19 @@ export async function loadBatch(
       if (baseline) baselines.set(request.toolCallId, baseline);
       return baseline;
     };
+    const sandboxCapabilities = new Map<string, SandboxRunCapability>();
+    for (const { toolCallId } of approval.calls) {
+      const capability = options.sandbox?.sandboxCapability?.(session.id, toolCallId);
+      if (capability?.available && capability.planRevision !== undefined) {
+        sandboxCapabilities.set(toolCallId, {
+          ...capability, planRevision: capability.planRevision, sessionId: session.id, workspaceRoot: preparing.cwd,
+        });
+      }
+    }
     const input: BatchFacts["input"] = {
+      sandboxCapabilities,
+      analysis: resources.analysis,
+      mcpDiscovery: approval.calls.some(call => call.toolName === "mcp") && pi.mcpAdapterToolRegistered(),
       human: {
         ui: options.humanUI ?? new PiHumanUI(ctx, text),
         cwd: ctx.cwd,
@@ -61,7 +74,7 @@ export async function loadBatch(
         },
         audit,
         ...(selectedFileTargets === undefined ? {} : { selectedFileTargets }),
-        ...(paths.pathSession === undefined ? {} : { paths: paths.pathSession }),
+        ...(resources.pathSession === undefined ? {} : { paths: resources.pathSession }),
         ...(options.promptTimeoutMs === undefined ? {} : { timeoutMs: options.promptTimeoutMs }),
         ...(options.humanUI === undefined ? { queue: session.humanQueue } : {}),
       },
@@ -78,9 +91,9 @@ export async function loadBatch(
       publication: preparing.publication,
       mode: preparing.mode,
       cwd: preparing.cwd,
-      workspaceDir: paths.workspaceDir,
+      workspaceDir: resources.workspaceDir,
       ...(selectedFileTargets === undefined ? {} : { selectedFileTargets }),
-      tempDir: paths.tempDir,
+      tempDir: resources.tempDir,
       signal,
       ...(readBaseline === undefined ? {} : { executionBaseline }),
       ...(projectRules?.policy === undefined ? {} : { projectRules: projectRules.policy }),
@@ -99,7 +112,7 @@ export async function loadBatch(
         intent: projectRules?.intentRevision ?? preparing.publication.intentRevision,
       },
       mode: preparing.mode,
-      execution: { cwd: preparing.cwd, workspace: paths.workspaceDir, baselines },
+      execution: { cwd: preparing.cwd, workspace: resources.workspaceDir, baselines },
     };
     pinReviewFacts(session.pinned, approval, preparing.owner, sessionFacts);
     transferred = true;

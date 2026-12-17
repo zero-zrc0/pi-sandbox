@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { runStepChain as executeChain, orderChainNodes } from "../../src/approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { createStepCalls } from "#approve-chain/runtime/step-calls";
-import { withStepAudit, type ApprovalChainAuditEvent } from "#approve-chain/services/audit/audit";
+import type { ApprovalChainAuditEvent } from "#approve-chain/services/audit/audit";
 import { ApprovalNode } from "../../src/sdk";
 function runStepChain({ human, nodes, units, capture, analyze, audit, ...input }: Omit<Step, "state"> & {
   capture: import("#approve-chain/contracts").StepInput;
@@ -26,9 +26,9 @@ function runStepChain({ human, nodes, units, capture, analyze, audit, ...input }
   const prepared = prepareAnalyzedCalls(capture, callUnits);
   if (!prepared.ok) return Promise.resolve({ ok: false as const, reason: "prepare-failed" as const, detail: prepared.reason });
   const state = analyze === undefined ? prepared.state : Object.freeze({ ...prepared.state, calls: Object.freeze(prepared.state.calls.map(analyze)) });
-  return withStepAudit(audit?.write, () => executeChain({ step: { ...input, state }, nodes: human === undefined ? nodes : [
+  return executeChain({ audit, step: { ...input, state }, nodes: human === undefined ? nodes : [
     ...nodes, { node: new HumanApprovalNode({ ui: { select: human }, cwd: process.cwd() }), position: "post", priority: null },
-  ] }));
+  ] });
 }
 
 

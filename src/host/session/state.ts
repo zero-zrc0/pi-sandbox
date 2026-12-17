@@ -13,7 +13,7 @@ import type { SessionCommandGrants } from "#approve-chain/services/policy/sessio
 import type { HumanPromptTarget } from "#approve-chain/nodes/human";
 import type { ModeReminder } from "./mode-reminder";
 import type { StepRunner } from "#approve-chain/index";
-import type { LearningPort, PreparedPublicationConfiguration } from "../pi/extension-ports";
+import type { LearningPort } from "../pi/extension-ports";
 
 export type PermissionMode = ReviewerMode;
 
@@ -60,14 +60,10 @@ export interface HostSession {
   modeOverride: PermissionMode | undefined;
   turn?: { readonly mode: PermissionMode | undefined; readonly publication: PermissionPublication | undefined };
   turnTransition?: Promise<void>;
-  nextMode?: PermissionMode | null;
-  pendingUpdate?: {
-    readonly reload: boolean;
-    readonly refreshMcp: boolean;
-    readonly model: ExtensionContext["model"];
-    readonly configuration?: Promise<PreparedPublicationConfiguration | undefined>;
-    readonly mcp?: import("../review/call-review").McpConfigurationCandidate;
-  };
+  agentRun?: PromiseWithResolvers<void>;
+  refresh?: "permissions" | "mcp";
+  selectedModel?: ExtensionContext["model"];
+  selectedMode?: PermissionMode | null;
   reload: Promise<unknown>;
   reviewing: number;
   readonly reviewPaths: Map<string, HumanPromptTarget>;

@@ -8,25 +8,23 @@ import type { SessionManager } from "../session/manager";
 
 export async function onToolCall(
   host: ReviewHost,
-  sessionManager: ReviewSessions & Pick<SessionManager, "ensureSession" | "sessionUnavailableReason" | "busy" | "activate">,
+  sessionManager: ReviewSessions & Pick<SessionManager, "ensureSession" | "sessionUnavailableReason" | "prepareStandalone">,
   event: ToolCallEvent,
   ctx: ExtensionContext,
 ): Promise<ToolCallEventResult | undefined> {
-  const { options, chain, audit, auditError } = host;
-  const { ensureSession, sessionUnavailableReason, ensurePublication, busy, activate } = sessionManager;
+  const { options, chain, audit } = host;
+  const { ensureSession, sessionUnavailableReason, ensurePublication, prepareStandalone } = sessionManager;
 
   const session = ensureSession(ctx);
   if (session === undefined) return { block: true, reason: sessionUnavailableReason(ctx) };
-  if (session.turnTransition !== undefined) await session.turnTransition;
   const captured = chain.has(session.id, event.toolCallId);
-  if (!captured && !busy(session) && (session.pendingUpdate !== undefined || session.nextMode !== undefined)) {
-    await activate(ctx, session, false);
-  }
+  const preparing = captured ? session.turnTransition : prepareStandalone(ctx, session);
+  if (preparing) await preparing;
   session.reviewing += 1;
   try {
     if (!captured && session.turn === undefined) await session.reload;
     const answer = await resolveToolCall(session.turn?.publication);
-    if (answer !== undefined && "block" in answer) auditDeny(audit, ctx, event, answer);
+    if (answer !== undefined && "block" in answer) auditDeny(audit.write, ctx, event, answer);
     const result = toToolCallResult(answer);
     return result?.block === true
       ? { ...result, reason: formatPiSandboxError(result.reason) }
@@ -41,7 +39,7 @@ export async function onToolCall(
     if (options.bypassToolName !== undefined && event.toolName === options.bypassToolName) return undefined;
     const capturedCall = chain.has(session.id, event.toolCallId);
     if (publication === undefined && session.publication === undefined && !capturedCall) {
-      await ensurePublication(ctx, session, false);
+      await ensurePublication(ctx, session);
     }
     if (publication === undefined && session.publication === undefined && !capturedCall) {
       return blockedAnswer("APPROVAL_CHANNEL_UNAVAILABLE");
@@ -67,7 +65,7 @@ export async function onToolCall(
       }
       return await review();
     } catch (error) {
-      auditError(session.id, "tool-call", error);
+      audit.error(session.id, "tool-call", error);
       return blockedAnswer("APPROVAL_ERROR");
     }
   }

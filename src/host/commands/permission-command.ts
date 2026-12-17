@@ -19,7 +19,7 @@ import {
   ADD_PROVIDER,
   type PermissionOption,
 } from "../ui/permission-ui";
-import type { PermissionExtension } from "../pi/extension-ports";
+import type { SessionManager } from "../session/manager";
 import type { SessionRegistry } from "../session/registry";
 import { formatPermissionStatus, handlePermissionCommand, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
@@ -30,14 +30,14 @@ import type { createControlledExecution } from "#sandbox/adapters/pi/controlled-
 
 export interface PermissionCommandDeps {
   readonly sessions: Pick<SessionRegistry, "get">;
-  readonly host: PermissionExtension;
+  readonly manager: Pick<SessionManager, "reload" | "setSessionMode">;
   readonly bypass: ReturnType<typeof createSandboxBypass>;
   readonly sandboxRuntime: SandboxRuntimeManager;
   readonly execution: ReturnType<typeof createControlledExecution>;
 }
 
 export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCommandDeps): void {
-  const { sessions, host, bypass, sandboxRuntime, execution } = deps;
+  const { sessions, manager, bypass, sandboxRuntime, execution } = deps;
   api.registerCommand("permission", {
     description: "Inspect permission settings and change the current approval mode.",
     getArgumentCompletions: permissionArgumentCompletions,
@@ -50,7 +50,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
           return;
         }
         while (true) {
-          const snapshot = runtime.owner.snapshot({ sessionId: runtime.id });
+          const snapshot = runtime.snapshot;
           const decision = snapshot.nodeConfig.nodes.some(
             (node) => node.id === "builtin/classifier-approver" && node.enabled,
           );
@@ -133,7 +133,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
                 if (wantSandbox && sandboxRuntime.state().status !== "ready") await prepareSandboxRuntime(sandboxRuntime, ctx);
                 continue;
               }
-              result = runtime.owner.saveChanges(
+              result = runtime.config.saveChanges(
                 (current) => applyExperiments(current, {
                   decision: appliedDecision,
                   sandboxEnabled: wantSandbox,
@@ -142,19 +142,17 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
                     mode: approvalMode,
                   } : {}),
                 }, judge),
-                { sessionId: runtime.id },
               );
             } else if (decision) {
               // Approver model with the Decision reviewer active: pick the classifier (judge).
               const chosen = await selectDecisionJudge(ctx, config.judge);
               if (chosen === undefined) continue;
-              result = runtime.owner.saveChanges(
+              result = runtime.config.saveChanges(
                 (current) => applyExperiments(
                   current,
                   { decision: true },
                   chosen,
                 ),
-                { sessionId: runtime.id },
               );
             } else {
               const models = ctx.modelRegistry.getAvailable();
@@ -180,7 +178,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               }
               const chosen = selected === "session" ? undefined : models[Number(selected)];
               if (selected !== "session" && chosen === undefined) continue;
-              result = runtime.owner.saveChanges((current) => {
+              result = runtime.config.saveChanges((current) => {
                 const { provider: _provider, model: _model, judge: _judge, ...rest } = current.approver;
                 return {
                   ...current,
@@ -197,17 +195,17 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
                     },
                   },
                 };
-              }, { sessionId: runtime.id });
+              });
             }
 
             if (!result.ok) {
               notify(ctx, `Permission settings could not be saved: ${result.messages.map((entry) => entry.message).join("\n")}`);
               continue;
             }
-            if (!(await host.reload(ctx))) {
+            if (!(await manager.reload(ctx))) {
               notify(ctx, "Settings saved, but approval chain reload failed.", "warning");
             } else {
-              const effectiveConfig = runtime.owner.snapshot({ sessionId: runtime.id }).config;
+              const effectiveConfig = runtime.snapshot.config;
               bypass.syncMode(effectiveConfig.mode, runtime.id, effectiveConfig.experimental.sandboxEnabled);
               if (effectiveConfig.experimental.sandboxEnabled) {
                 if (!sandboxEnabled || sandboxRuntime.state().status !== "ready") {
@@ -232,7 +230,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
       }
 
       if (!trimmed && ctx.hasUI) {
-        const current = runtime.owner.snapshot({ sessionId: runtime.id }).config.mode;
+        const current = runtime.snapshot.config.mode;
         const modes = [
           ["read-only", "Deny writes and network access"],
           ["default", "Ask about external writes and network access"],
@@ -246,14 +244,14 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
         const index = choices.indexOf(selected);
         const mode = modes[index]?.[0];
         if (mode === undefined) return;
-        host.setSessionMode(runtime.id, mode);
+        manager.setSessionMode(runtime.id, mode);
         notify(ctx, `Approval mode "${mode}" applies from the next turn of this session.`, "info");
         return;
       }
 
       handlePermissionCommand(args, {
         sessionId: runtime.id,
-        snapshot: (sessionId) => runtime.owner.snapshot({ sessionId }),
+        snapshot: () => runtime.snapshot,
         notify: (message) => notify(ctx, message, "info"),
       });
     },

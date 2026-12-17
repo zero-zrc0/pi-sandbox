@@ -1,3 +1,6 @@
+import { createSessionManager, type SessionManager } from "../../src/host/session/manager";
+import { SessionRegistry } from "../../src/host/session/registry";
+import { installEvents } from "../../src/host/pi/events";
 import { HumanApprovalNode } from "#approve-chain/nodes/human";
 /**
  * Phase 12 host integration.
@@ -18,7 +21,7 @@ import type {
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import {
-  createPermissionExtension,
+  type SessionOptions,
   humanPromptFacts,
   type AnalysisPort,
   type AuditEvent,
@@ -26,7 +29,6 @@ import {
   type ContextStorePort,
   type LearningPort,
   type MemoryPort,
-  type PermissionExtension,
   type PermissionPublication,
   type PublicationFactoryInput,
   type PublicationFactoryPort,
@@ -34,7 +36,7 @@ import {
   type SandboxPort,
   type PathSession,
 } from "../../src/host/pi/index";
-import { orderPublishedNodes } from "../../src/host/review/step-preparation";
+import { orderPublishedNodes } from "#approve-chain/services/node-loader/step-nodes";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { BashProgramProvider } from "#approve-chain/nodes/analysis";
 import { createRuleEvaluator } from "#approve-chain/services/policy/rule";
@@ -484,7 +486,7 @@ async function waitFor(predicate: () => boolean, label: string): Promise<void> {
   throw new Error(`timed out waiting for ${label}`);
 }
 interface Harness {
-  readonly extension: PermissionExtension;
+  readonly extension: SessionManager;
   readonly api: FakeApi;
   readonly chain: FakeChain;
   readonly publications: PublicationsHarness;
@@ -511,7 +513,7 @@ function nodeBinding(
 
 async function harness(options: {
   readonly modes?: readonly PermissionPublication["mode"][];
-  readonly humanUI?: Parameters<typeof createPermissionExtension>[0]["humanUI"];
+  readonly humanUI?: SessionOptions["humanUI"];
   readonly tools?: readonly { name: string }[];
   readonly onAnalyze?: (capture: StepInput) => void;
   readonly publications?: PublicationFactoryPort;
@@ -541,10 +543,17 @@ async function harness(options: {
   const chain = makeChain(options.onChainInput);
   const audit: AuditEvent[] = [];
   const api = makeApi(options.tools ?? [{ name: "bash" }, { name: "write" }], options.toolRegistryFailure === true);
-  const extension = createPermissionExtension({
-    sessionPaths: () => ({ ...fakeSessionPaths(), ...(options.pathSession && { pathSession: options.pathSession }) }),
+  const sessions = new SessionRegistry(api.api, {
+    observer: {
+      write: (event) => {
+        audit.push(event);
+        options.auditSink?.write(event);
+      },
+    },
+  });
+  const extension = createSessionManager(sessions, {
+    resources: () => ({ analysis, ...fakeSessionPaths(), ...(options.pathSession && { pathSession: options.pathSession }) }),
     publications: options.publications ?? publications.port,
-    analysis,
     runChain: options.runChain === null ? undefined : options.runChain ?? chain.port,
     memory: { create: () => memoryInstance } satisfies MemoryPort,
     ...(options.humanUI === undefined ? {} : { humanUI: options.humanUI }),
@@ -552,14 +561,8 @@ async function harness(options: {
     ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
     ...(options.bypassToolName === undefined ? {} : { bypassToolName: options.bypassToolName }),
     ...(options.learning === undefined ? {} : { learning: options.learning }),
-    audit: {
-      write: (event) => {
-        audit.push(event);
-        options.auditSink?.write(event);
-      },
-    },
   });
-  extension.install(api.api);
+  installEvents(api.api, extension);
   await api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
   return {
     extension,
@@ -695,6 +698,27 @@ describe("host publication lifecycle (§5)", () => {
     expect(await call).toBeUndefined();
   });
 
+  it("checks once per turn, reuses unchanged nodes and refreshes standalone executions", async () => {
+    const publications = makePublications(["default", "read-only"]);
+    const changes = vi.fn<NonNullable<PublicationFactoryPort["changes"]>>(() => undefined);
+    const h = await harness({ publications: { ...publications.port, changes } });
+    for (const id of ["one", "two"]) {
+      await h.fire("turn_start", { type: "turn_start" });
+      const release = await h.extension.admitExecution(h.ctx);
+      release();
+      await h.fire("turn_end", { type: "turn_end", messageEntryId: id });
+    }
+    expect(changes).toHaveBeenCalledTimes(2);
+    expect(publications.inputs).toHaveLength(1);
+    expect(publications.disposed).toEqual([]);
+
+    changes.mockReturnValueOnce("permissions");
+    const release = await h.extension.admitExecution(h.ctx);
+    release();
+    expect(publications.disposed).toEqual([1]);
+    expect(h.extension.state().sessions[0]?.mode).toBe("read-only");
+  });
+
   it("binds mode before the request and applies the latest selection at the next turn", async () => {
     const configurationChanged = vi.fn();
     const h = await harness({ sandbox: { guard: async (_event, _ctx, review) => review(), configurationChanged } });
@@ -801,16 +825,14 @@ describe("host publication lifecycle (§5)", () => {
         }),
     };
     const api = makeApi();
-    const extension = createPermissionExtension({
-    sessionPaths: fakeSessionPaths,
+    const extension = createSessionManager(new SessionRegistry(api.api), {
+      resources: () => ({ ...fakeSessionPaths(), analysis: makeAnalysis() }),
       publications: port,
-      analysis: makeAnalysis(),
       runChain: makeChain().port,
       memory: { create: () => makeFakeMemory().memory },
       contextStore,
-      audit: { write: () => undefined },
     });
-    extension.install(api.api);
+    installEvents(api.api, extension);
     const starting = api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
     await waitFor(() => release !== undefined, "deferred publication start");
     const shutdown = api.fire("session_shutdown", { type: "session_shutdown", reason: "new" }, ctx);
@@ -909,16 +931,14 @@ describe("host tool call processing (§6)", () => {
     const session = makeSession();
     const ctx = makeContext(session);
     const api = makeApi();
-    const extension = createPermissionExtension({
-    sessionPaths: fakeSessionPaths,
+    const extension = createSessionManager(new SessionRegistry(api.api), {
+      resources: () => ({ ...fakeSessionPaths(), analysis: makeAnalysis() }),
       publications: { publish: async () => { throw new Error("no config"); } },
-      analysis: makeAnalysis(),
       runChain: makeChain().port,
       memory: { create: () => makeFakeMemory().memory },
       contextStore,
-      audit: { write: () => undefined },
     });
-    extension.install(api.api);
+    installEvents(api.api, extension);
     await api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
     const answer = await api.fire("tool_call", { type: "tool_call", toolCallId: "call-1", toolName: "bash", input: { command: "ls" } } as unknown as ToolCallEvent, ctx);
     expect(answer).toEqual({ block: true, reason: "Approval channel unavailable." });

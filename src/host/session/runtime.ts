@@ -1,14 +1,7 @@
-/**
- * Per-session host runtime.
- *
- * One Pi session owns one configuration owner, policy loader, permission manager
- * and permission service, plus the directories and path language its steps
- * resolve against. The directories are computed once here so a later step never
- * re-derives them, and the normalizer keeps the creation-time configuration that
- * the SDK permission surface answers from.
- */
+import { createSessionAnalysis } from "#approve-chain/services/tool-analysis/session-analysis";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createSessionConfig } from "#config/session-config";
 import { getActiveAgentName } from "./active-agent";
 import { notify } from "../ui/permission-ui";
 import type { PermissionCheckResult, PermissionsService } from "../../service";
@@ -21,24 +14,22 @@ import { SessionRuleStore } from "#approve-chain/services/policy/session-rules";
 import { pathFlavorForPlatform, type PathFlavor } from "#approve-chain/services/path/path-flavor";
 import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { isMcpAdapterTool, isMcpDiscoveryCall } from "#approve-chain/services/tool-analysis/access-intent/mcp-targets";
-import {
-  createApprovalChainConfigOwner,
-  type ApprovalChainConfigOwner,
-} from "#config/owner";
-import { createPolicyLoader, type PolicyLoader } from "#config/policy-loader";
-import { resolveConfigPaths } from "#config/config-paths";
+import type { ApprovalChainConfigSnapshot } from "#config/owner";
+import type { PolicyLoaderView } from "#config/policy-loader";
 import { createConfigIssueReporter } from "#config/config-issue-reporter";
 import { createPolicyIssueReporter } from "#config/policy-issue-reporter";
 import { sessionWorkspacePath } from "#sandbox/filesystem/session-workspace";
 
 export interface SessionRuntime {
   readonly id: string;
-  readonly owner: ApprovalChainConfigOwner;
-  readonly policyLoader: PolicyLoader;
-  readonly manager: PermissionManager;
-  readonly permissions: PermissionsService;
+  readonly analysis: ReturnType<typeof createSessionAnalysis>;
+  readonly config: ReturnType<typeof createSessionConfig>;
+  readonly snapshot: ApprovalChainConfigSnapshot;
+  bindPolicy(snapshot: ApprovalChainConfigSnapshot, agent: string | undefined, policy: PolicyLoaderView): {
+    manager: PermissionManager;
+    permissions: PermissionsService;
+  };
   readonly nodeHost: ReturnType<typeof createApprovalNodeHost>;
-  readonly permissionService: PermissionService;
   readonly sessionRules: SessionRuleStore;
   readonly normalizer: PathNormalizer;
   /** Persistent per-session workspace; granted as a local path while sandboxed. */
@@ -59,108 +50,111 @@ export interface SessionRuntimeDeps {
   readonly getAllTools: () => ReturnType<ExtensionAPI["getAllTools"]>;
 }
 
-export function runtimeFor(
-  runtimes: Map<string, SessionRuntime>,
+export function createSessionRuntime(
   ctx: ExtensionContext,
   deps: SessionRuntimeDeps,
 ): SessionRuntime {
   const id = ctx.sessionManager.getSessionId();
-  const existing = runtimes.get(id);
-  if (existing !== undefined) {
-    existing.ctx = ctx;
-    return existing;
-  }
-
   const workspaceDir = sessionWorkspacePath(deps.agentDir, id);
   const tempDir = join(workspaceDir, "tmp");
-  const paths = resolveConfigPaths({
-    agentDir: deps.agentDir,
-    cwd: ctx.cwd,
+  const initialAgent = getActiveAgentName(ctx);
+  const config = createSessionConfig({
+    sessionId: id, agentDir: deps.agentDir, cwd: ctx.cwd, tempDir,
+    projectTrusted: ctx.isProjectTrusted(), agent: initialAgent,
   });
-  const owner = createApprovalChainConfigOwner({
-    paths,
-    cwd: ctx.cwd,
-    projectTrusted: ctx.isProjectTrusted(),
-    platform: process.platform,
-    shellPathVariables: { workspace: ctx.cwd, tempDir },
-  });
-  const snapshot = owner.snapshot({ sessionId: id });
-  const policyLoader = createPolicyLoader({
-    paths,
-    cwd: ctx.cwd,
-    projectTrusted: snapshot.projectTrusted,
-    globalAgentsDir: join(deps.agentDir, "agents"),
-    mcpConfigFile: join(deps.agentDir, "mcp.json"),
-    projectMcpConfigFile: join(ctx.cwd, ".pi", "mcp.json"),
-  });
+  const snapshot = config.snapshot();
   const flavor = pathFlavorForPlatform(process.platform);
   const sessionRules = new SessionRuleStore({ flavor });
   let runtime!: SessionRuntime;
-  const manager = new PermissionManager({
-    flavor,
-    session: sessionRules,
-    loadPolicy: agent => policyLoader.load(agent, owner.snapshot({ sessionId: id })),
-    shellTools: snapshot.config.shellTools,
-  });
-  const normalizer = new PathNormalizer(flavor, ctx.cwd, {
-    infrastructureReadPaths: snapshot.config.piInfrastructureReadPaths,
-    additionalLocalPaths: snapshot.config.experimental.sandboxEnabled ? [workspaceDir] : [],
-  });
-  const resolver = new PermissionResolver({
-    manager,
-    normalizer,
-    shellTools: snapshot.config.shellTools,
-  });
-  const permissionService = new PermissionService({
-    manager, resolver, normalizer, session: sessionRules,
-    commandEffects: () => ({ project: owner.snapshot({ sessionId: id }).config.commandEffects ?? {} }),
-  });
-  const permissions: PermissionsService = Object.freeze({
-    checkPermission: (toolName: string, input?: unknown): PermissionCheckResult => {
-      const agent = getActiveAgentName(runtime.ctx);
-      if (isMcpDiscoveryCall(toolName, input ?? {}) &&
-        isMcpAdapterTool(deps.getAllTools().find((tool) => tool.name === toolName))) {
-        return { toolName, state: "allow", source: "mcp", origin: "builtin" };
-      }
-      if ((toolName === "bash" || toolName === "shell") && typeof input === "string") {
-        return permissionService.checkBash(input, agent);
-      }
-      if (toolName.startsWith("mcp__")) return permissionService.checkMcp(toolName, agent);
-      return permissionService.checkTool(toolName, input ?? {}, agent);
-    },
-    getToolPermission: (toolName: string) => permissionService.toolState(toolName, getActiveAgentName(runtime.ctx)),
-  });
+  function createPermissions(snapshot: ApprovalChainConfigSnapshot, agent: string | undefined, policy: PolicyLoaderView) {
+    const manager = new PermissionManager({
+      flavor,
+      session: sessionRules,
+      loadPolicy: () => policy,
+      shellTools: snapshot.config.shellTools,
+    });
+    const normalizer = new PathNormalizer(flavor, snapshot.cwd, {
+      infrastructureReadPaths: snapshot.config.piInfrastructureReadPaths,
+      additionalLocalPaths: snapshot.config.experimental.sandboxEnabled ? [workspaceDir] : [],
+    });
+    const resolver = new PermissionResolver({
+      manager,
+      normalizer,
+      shellTools: snapshot.config.shellTools,
+    });
+    const permissionService = new PermissionService({
+      manager, resolver, normalizer, session: sessionRules,
+      commandEffects: () => ({ project: snapshot.config.commandEffects ?? {} }),
+    });
+    const permissions: PermissionsService = Object.freeze({
+      checkPermission: (toolName: string, input?: unknown): PermissionCheckResult => {
+        if (isMcpDiscoveryCall(toolName, input ?? {}) &&
+          isMcpAdapterTool(deps.getAllTools().find((tool) => tool.name === toolName))) {
+          return { toolName, state: "allow", source: "mcp", origin: "builtin" };
+        }
+        if ((toolName === "bash" || toolName === "shell") && typeof input === "string") {
+          return permissionService.checkBash(input, agent);
+        }
+        if (toolName.startsWith("mcp__")) return permissionService.checkMcp(toolName, agent);
+        return permissionService.checkTool(toolName, input ?? {}, agent);
+      },
+      getToolPermission: (toolName: string) => permissionService.toolState(toolName, agent),
+    });
+    return { manager, permissions, normalizer };
+  }
+
+  let active = createPermissions(snapshot, initialAgent, config.policy(initialAgent));
+
+  // An idle SDK query can preview edits without changing the active execution plan.
+  function query(): PermissionsService {
+    if (!runtime.ctx.isIdle()) return active.permissions;
+    const agent = getActiveAgentName(runtime.ctx);
+    if (!config.changes(agent)) return active.permissions;
+    let candidate: ApprovalChainConfigSnapshot;
+    try {
+      candidate = config.prepareReload(agent).configuration;
+    } catch {
+      // Turn preparation reports incompatible edits and retains the previous policy.
+      return active.permissions;
+    }
+    return createPermissions(candidate, agent, config.policy(agent, candidate)).permissions;
+  }
+
   const nodeHost = createApprovalNodeHost({
     onWarning: (warning) => notify(runtime.ctx, warning.message),
   });
   const reportConfig = createConfigIssueReporter({
-    readIssues: () => owner.snapshot({ sessionId: id }).issues,
+    readIssues: () => config.snapshot().issues,
     notify: (message) => notify(runtime.ctx, message),
   });
   const reportPolicy = createPolicyIssueReporter({
-    readIssues: (agentName) => policyLoader.load(agentName || undefined, owner.snapshot({ sessionId: id })).messages,
+    readIssues: (agentName) => config.policy(agentName || undefined).messages,
     notify: (message) => notify(runtime.ctx, message),
   });
   runtime = {
     id,
-    owner,
-    policyLoader,
-    manager,
-    permissions,
+    config,
+    analysis: createSessionAnalysis({ id, flavor, home: active.normalizer.home, workspaceDir, sessionRules }),
+    get snapshot() { return config.snapshot(); },
+    bindPolicy(config, agent, policy) {
+      active = createPermissions(config, agent, policy);
+      return active;
+    },
     nodeHost,
-    permissionService,
     sessionRules,
-    normalizer,
+    get normalizer() { return active.normalizer; },
     workspaceDir,
     tempDir,
     flavor,
-    home: normalizer.home,
+    home: active.normalizer.home,
     reportConfig,
     reportPolicy,
     ctx,
     disposed: false,
   };
-  runtimes.set(id, runtime);
-  publishPermissionsService(id, permissions);
+  publishPermissionsService(id, {
+    checkPermission: (tool, input) => query().checkPermission(tool, input),
+    getToolPermission: tool => query().getToolPermission(tool),
+  });
   return runtime;
 }

@@ -1,51 +1,74 @@
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { PermissionExtension } from "../pi/extension-ports";
-import { runtimeFor, type SessionRuntime } from "./runtime";
-import { watchConfig } from "./watch-config";
+import { createSessionRuntime, type SessionRuntime } from "./runtime";
 import { unpublishPermissionsService } from "../../service";
+
+import type { HostSession } from "./state";
+import { createPiAdapter } from "../pi/adapter";
+import { AuditService, type AuditConfig } from "../../audit";
+
+interface Session {
+  runtime?: SessionRuntime;
+  approval?: HostSession;
+}
 
 export class SessionRegistry {
   readonly agentDir = getAgentDir();
-  private readonly sessions = new Map<string, SessionRuntime>();
-  private readonly watchers = new Map<string, () => void>();
+  readonly audit: AuditService;
+  readonly pi: ReturnType<typeof createPiAdapter>;
+  private readonly sessions = new Map<string, Session>();
 
-  constructor(private readonly tools: Pick<ExtensionAPI, "getAllTools">) {}
+  constructor(api: ExtensionAPI, config: Omit<AuditConfig, "agentDir"> = {}) {
+    this.pi = createPiAdapter(api);
+    this.audit = new AuditService({ agentDir: this.agentDir, ...config });
+  }
 
-  get runtimes(): ReadonlyMap<string, SessionRuntime> {
-    return this.sessions;
+  private entry(id: string): Session {
+    let session = this.sessions.get(id);
+    if (!session) {
+      session = {};
+      this.sessions.set(id, session);
+    }
+    return session;
   }
 
   get(ctx: ExtensionContext): SessionRuntime {
-    return runtimeFor(this.sessions, ctx, this);
+    const entry = this.entry(ctx.sessionManager.getSessionId());
+    const runtime = entry.runtime ??= createSessionRuntime(ctx, this);
+    runtime.ctx = ctx;
+    return runtime;
   }
 
-  getAllTools = () => this.tools.getAllTools();
+  runtime(id: string) { return this.sessions.get(id)?.runtime; }
+  approval(id: string) { return this.sessions.get(id)?.approval; }
 
-  snapshot = (ctx: ExtensionContext) =>
-    this.get(ctx).owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() });
+  attach(session: HostSession) { this.entry(session.id).approval = session; }
 
-  paths = (sessionId: string) => {
-    const runtime = this.sessions.get(sessionId);
+  *approvals() {
+    for (const entry of this.sessions.values()) if (entry.approval && !entry.approval.disposed) yield entry.approval;
+  }
+
+  getAllTools = () => this.pi.getAllTools();
+
+  snapshot = (ctx: ExtensionContext) => this.get(ctx).snapshot;
+
+  resources = (sessionId: string) => {
+    const runtime = this.runtime(sessionId);
     if (!runtime) return undefined;
     const { workspaceDir, tempDir, normalizer, sessionRules } = runtime;
-    return { workspaceDir, tempDir, pathSession: { workspaceDir, normalizer, sessionRules } };
+    return { workspaceDir, tempDir, analysis: runtime.analysis, pathSession: { workspaceDir, normalizer, sessionRules } };
   };
 
-  watch(ctx: ExtensionContext, host: Pick<PermissionExtension, "reload">): void {
-    const runtime = this.get(ctx);
-    this.watchers.get(runtime.id)?.();
-    this.watchers.set(runtime.id, watchConfig(runtime, this.agentDir, ctx.cwd, host));
-  }
-
   dispose(id: string): boolean {
-    const runtime = this.sessions.get(id);
-    if (runtime === undefined || runtime.disposed) return false;
-    runtime.disposed = true;
-    this.watchers.get(id)?.();
-    this.watchers.delete(id);
-    unpublishPermissionsService(id);
-    runtime.sessionRules.shutdown();
+    const entry = this.sessions.get(id);
+    if (!entry) return false;
     this.sessions.delete(id);
+    this.audit.dispose(id);
+    if (entry.runtime) {
+      entry.runtime.disposed = true;
+      unpublishPermissionsService(id);
+      entry.runtime.analysis.dispose();
+      entry.runtime.sessionRules.shutdown();
+    }
     return true;
   }
 }

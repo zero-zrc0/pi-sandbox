@@ -16,7 +16,7 @@ import type { PermissionMode } from "../../contracts";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import { ApprovalNode, isApprovalNode, type ApprovalStepView } from "../nodes/approval-node";
 import { HumanApprovalNode } from "../nodes/human";
-import { recordStepAudit, type StepAuditEntry } from "../services/audit/audit";
+import { recordStepAudit, type StepAuditSink, type StepAuditEntry } from "../services/audit/audit";
 import { adoptCallStates, type PreparedCall } from "./step-calls";
 import {
   BUILTIN_HUMAN_NODE,
@@ -167,6 +167,7 @@ export type OrderChainNodesResult =
     };
 
 export interface RunStepChainInput {
+  readonly audit?: StepAuditSink;
   readonly step: Step;
   readonly nodes: readonly NodeBinding[];
 }
@@ -449,6 +450,7 @@ class StepChainRunner {
   constructor(
     private readonly input: Step,
     prepared: PreparedChainRunSuccess,
+    private readonly auditSink?: StepAuditSink,
     private readonly report?: ChainReport,
   ) {
     this.state = prepared.state;
@@ -488,7 +490,7 @@ class StepChainRunner {
   }
 
   private audit(event: StepAuditEntry): void {
-    recordStepAudit({ ...this.identity, ...event });
+    recordStepAudit({ ...this.identity, ...event }, this.auditSink);
   }
 
   /** Return the accumulated run state when cancellation stops work. */
@@ -814,7 +816,7 @@ class StepChainRunner {
 export async function driveStepChain(input: RunStepChainInput): Promise<ChainCompletion> {
   const prepared = prepareChainRun(input.step, input.nodes);
   if (!prepared.ok) return prepared;
-  return new StepChainRunner(input.step, prepared).run();
+  return new StepChainRunner(input.step, prepared, input.audit).run();
 }
 
 /** Standalone diagnostics for callers without live call promises. */
@@ -822,7 +824,7 @@ export async function runStepChain(input: RunStepChainInput): Promise<RunStepCha
   const prepared = prepareChainRun(input.step, input.nodes);
   if (!prepared.ok) return prepared;
   const report: ChainReport = { results: [], runs: [], faults: [] };
-  const runner = new StepChainRunner(input.step, prepared, report);
+  const runner = new StepChainRunner(input.step, prepared, input.audit, report);
   const result = await runner.run();
   return result.ok ? { ...result, ...report, pendingToolCallIds: runner.pendingIds() } : result;
 }

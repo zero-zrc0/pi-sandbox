@@ -1,4 +1,5 @@
 /** Load the custom nodes owned by one session runtime. */
+import type { ApprovalChainConfigSnapshot } from "#config/owner";
 import type { NodeBinding } from "#approve-chain/runtime/run-step-chain";
 import type { ApprovalNodeLoadPlan, ApprovalPermissionQuery } from "../../../sdk";
 import {
@@ -67,6 +68,18 @@ async function disposeModules(
 
 export function createApprovalNodeHost(options: ApprovalNodeHostOptions = {}) {
   return {
+    loadSnapshot(snapshot: ApprovalChainConfigSnapshot, permissions: ApprovalPermissionQuery) {
+      return this.load({
+        plan: {
+          effectiveNodes: snapshot.nodeConfig.nodes,
+          nodeConfig: snapshot.nodeConfig,
+          globalConfigDir: snapshot.paths.globalConfigDir,
+          projectConfigDir: snapshot.paths.projectConfigDir,
+          projectTrusted: snapshot.projectTrusted,
+        },
+        permissions,
+      });
+    },
     async load(input: LoadNodesInput): Promise<RuntimeNodes> {
       const plan = validatePlan(input?.plan);
       if (!isRecord(input?.permissions)) throw new Error("invalid approval node load plan: permissions");

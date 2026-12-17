@@ -596,9 +596,7 @@ it("adopts an atomically replaced permission file before the next request", { ti
   const config = join(layout.agent, "extensions", "pi-sandbox", "config.json");
   writeFileSync(`${config}.next`, JSON.stringify({ mode: "read-only", policy: { path_write: { [path]: "deny" } } }));
   renameSync(`${config}.next`, config);
-  await vi.waitFor(() => {
-    expect(getPermissionsService(session.sessionManager.getSessionId())?.checkPermission("write", { path }).state).toBe("deny");
-  }, { timeout: 3_000 });
+  expect(getPermissionsService(session.sessionManager.getSessionId())?.checkPermission("write", { path }).state).toBe("deny");
 
   model.setResponses([
     fauxAssistantMessage(fauxToolCall("write", { path, content: "blocked" }), { stopReason: "toolUse" }),
@@ -607,6 +605,33 @@ it("adopts an atomically replaced permission file before the next request", { ti
   await session.prompt("Try writing watched.txt.");
   expect(session.messages.find(message => message.role === "toolResult")).toMatchObject({ isError: true });
   expect(existsSync(path)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+it("pins the configuration before inference and checks again before the next turn", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-turn-snapshot");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "full-access" });
+  t.onTestFinished(() => session.dispose());
+  const file = join(layout.agent, "extensions", "pi-sandbox", "config.json");
+  const paths = ["a", "b", "c"].map(name => join(layout.workspace, name));
+  model.setResponses([
+    () => {
+      writeFileSync(file, JSON.stringify({ mode: "read-only" }));
+      return fauxAssistantMessage([
+        fauxToolCall("write", { path: paths[0], content: "first" }, { id: "first" }),
+        fauxToolCall("write", { path: paths[1], content: "second" }, { id: "second" }),
+      ], { stopReason: "toolUse" });
+    },
+    fauxAssistantMessage(fauxToolCall("write", { path: paths[2], content: "third" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("Write three files.");
+  expect(paths.map(path => existsSync(path))).toEqual([true, true, false]);
+  expect(session.messages.filter(message => message.role === "toolResult").map(result => result.isError))
+    .toEqual([false, false, true]);
   expect(errors).toEqual([]);
 });
 

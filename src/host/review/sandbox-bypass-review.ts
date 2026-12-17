@@ -1,4 +1,3 @@
-import type { HostRuntime } from "../pi/host-runtime";
 import type { SessionManager } from "../session/manager";
 import { auditDeny } from "./audit";
 import { resolveApproval, type ReviewHost, type ReviewSessions } from "./call-review";
@@ -23,7 +22,7 @@ export type SandboxBypassReviewAnswer =
   | undefined;
 
 export async function reviewSandboxBypass(
-  host: ReviewHost & Pick<HostRuntime, "appendEntry">,
+  host: ReviewHost,
   sessions: ReviewSessions & Pick<SessionManager, "ensureSession" | "sessionUnavailableReason">,
   input: SandboxBypassReviewInput,
   ctx: ExtensionToolContext,
@@ -37,19 +36,19 @@ export async function reviewSandboxBypass(
   } as unknown as ToolCallEvent;
   if (session === undefined) {
     const reason = sessions.sessionUnavailableReason(ctx);
-    auditDeny(host.audit, ctx, event, { reason, reasonCode: "APPROVAL_CHANNEL_UNAVAILABLE" });
+    auditDeny(host.audit.write, ctx, event, { reason, reasonCode: "APPROVAL_CHANNEL_UNAVAILABLE" });
     return { block: true, reason };
   }
   if (session.handledToolCallIds.has(input.toolCallId)) {
     const reason = sentenceFor("HOST_CHECK_FAILED");
-    auditDeny(host.audit, ctx, event, { reason, reasonCode: "HOST_CHECK_FAILED" });
+    auditDeny(host.audit.write, ctx, event, { reason, reasonCode: "HOST_CHECK_FAILED" });
     return { block: true, reason };
   }
   session.handledToolCallIds.add(input.toolCallId);
   const answer = await resolveApproval(host, sessions, session, ctx, event, {
     onShellTargetChanged: () => {
       try {
-        host.appendEntry("permission:elevation-check-failure", {
+        host.pi.appendEntry("permission:elevation-check-failure", {
           sessionId: session.id,
           toolCallId: input.toolCallId,
           targetToolName: input.targetToolName,
@@ -71,7 +70,7 @@ export async function reviewSandboxBypass(
     }),
   });
   if (answer !== undefined && !("kind" in answer && answer.kind === "host-execution")) {
-    auditDeny(host.audit, ctx, event, answer);
+    auditDeny(host.audit.write, ctx, event, answer);
     return { block: true, reason: answer.reason };
   }
   return undefined;

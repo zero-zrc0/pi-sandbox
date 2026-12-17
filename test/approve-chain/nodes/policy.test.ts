@@ -38,6 +38,7 @@ interface RunOptions {
   /** C2: the trusted `defaultPolicy` and the execution layer's capability. */
   readonly defaultPolicy?: "ask" | "sandbox-run";
   readonly sandboxRun?: SandboxRunCapability;
+  readonly sandboxCallId?: string;
   readonly additionalLocalPaths?: readonly string[];
   readonly enabledShellNodes?: readonly string[];
   readonly projectRules?: PolicyNodeOptions["projectRules"];
@@ -97,7 +98,7 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
       getBashProgram: provider,
     }),
     ...(options.executionBaseline === undefined ? {} : { executionBaseline: options.executionBaseline }),
-    ...(options.sandboxRun === undefined ? {} : { sandboxRun: options.sandboxRun }),
+    ...(options.sandboxRun === undefined ? {} : { sandboxCapabilities: new Map([[options.sandboxCallId ?? "c", options.sandboxRun]]) }),
     ...(options.additionalLocalPaths === undefined ? {} : { additionalLocalPaths: options.additionalLocalPaths }),
     ...(options.enabledShellNodes === undefined ? {} : { enabledShellNodes: options.enabledShellNodes }),
     ...(options.projectRules === undefined ? {} : { projectRules: options.projectRules }),
@@ -592,6 +593,11 @@ const SANDBOX: SandboxRunCapability = {
 };
 
 describe("policy node: C2 sandbox default run", () => {
+  it("does not use the sandbox capability of another tool call", async () => {
+    const summary = await decide("./custom-tool", { sandboxRun: SANDBOX, sandboxCallId: "sibling" });
+    expect(summary.decision).toBe("unknown");
+  });
+
   it("runs an unblocked parsed command in the sandbox by default", async () => {
     const summary = await decide("cd sub", { sandboxRun: SANDBOX });
     expect(summary.decision).toBe("allow");

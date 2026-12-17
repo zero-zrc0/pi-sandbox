@@ -1,7 +1,7 @@
 import type { StepInput, StepState, UnitState } from "#approve-chain/contracts";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { StepAnalysis } from "#approve-chain/services/tool-analysis/analysis-cache";
-import type { StepPreparationInput, StepPreparationDependencies } from "#approve-chain/services/node-loader/step-nodes";
+import type { StepPreparationInput } from "#approve-chain/services/node-loader/step-nodes";
 import { ApprovalNode } from "../approval-node";
 import type { StepContext } from "../../runtime/run-step-chain";
 import { BUILTIN_STRUCTURE_ANALYSIS_NODE } from "../ids";
@@ -37,10 +37,10 @@ export class AnalysisNode extends ApprovalNode<StepContext> {
     super({ id: BUILTIN_STRUCTURE_ANALYSIS_NODE });
   }
 
-  async analyze(input: StepPreparationInput, dependencies: StepPreparationDependencies): Promise<AnalysisResult> {
+  async analyze(input: StepPreparationInput, audit: { error(sessionId: string, area: string, error: unknown): void }): Promise<AnalysisResult> {
     const fail = (reason: string): AnalysisResult => ({ kind: "failed", reason });
     const judgment = input.publication.judgmentInputs;
-    const { analysis } = dependencies;
+    const { analysis } = input;
     const at = { cwd: input.cwd, judgment, signal: input.signal };
 
     let shared: StepAnalysis;
@@ -48,7 +48,7 @@ export class AnalysisNode extends ApprovalNode<StepContext> {
       shared = analysis.stepAnalysis(input.capture, at);
     } catch (error) {
       if (input.cancelled()) return fail("evidence-changed");
-      dependencies.auditError(input.sessionId, "analysis", error);
+      audit.error(input.sessionId, "analysis", error);
       return fail("analysis-failed");
     }
 
@@ -57,7 +57,7 @@ export class AnalysisNode extends ApprovalNode<StepContext> {
       callUnits = await analysis.analyze(input.capture, at);
     } catch (error) {
       if (input.cancelled()) return fail("evidence-changed");
-      dependencies.auditError(input.sessionId, "analysis", error);
+      audit.error(input.sessionId, "analysis", error);
       return fail("analysis-failed");
     }
     if (!input.isCurrent()) return fail("evidence-changed");

@@ -29,8 +29,8 @@ describe.skipIf(resolveTrustedPowerShellEngine() === undefined)("local PowerShel
       if (!prepared.ok) throw Error(prepared.reason);
       const powerShellProgram = await readPowerShellFacts(prepared.state.calls[0]!, provider, cwd);
       const node = createPolicyNode({ mode: "auto-review", cwd, workspaceRoot: cwd, platform: "win32", rules: [],
-        sandboxRun: { backend: "windows-mxc", available: true, networkPolicy: "none", planRevision: "test",
-          sessionId: "cleanup", workspaceRoot: cwd },
+        sandboxCapabilities: new Map([["call", { backend: "windows-mxc", available: true, networkPolicy: "none", planRevision: "test",
+          sessionId: "cleanup", workspaceRoot: cwd }]]),
       });
       const result = await node.evaluate({ capture: captured.capture, state: { ...prepared.state, calls: [{ ...prepared.state.calls[0]!, powerShellProgram }] },
         node: { id: node.id, position: "front", priority: null },

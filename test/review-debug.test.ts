@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { AuditService } from "../src/audit";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +13,34 @@ import {
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+describe("audit service", () => {
+  it("writes a configured log without Pi and isolates sessions and instances", () => {
+    const agentDir = mkdtempSync(join(tmpdir(), "pi-audit-"));
+    directories.push(agentDir);
+    const first = new AuditService({ agentDir });
+    const second = new AuditService({ agentDir: join(agentDir, "second") });
+    first.configure("same-id", false);
+    first.error("same-id", "hidden", "ignored");
+    first.error("other", "approval", "one");
+    second.error("same-id", "execution", "two");
+    const read = (root: string) => JSON.parse(readFileSync(join(root, "logs", "debug.jsonl"), "utf8"));
+    expect(read(agentDir)).toMatchObject({ sessionId: "other", area: "approval" });
+    expect(read(join(agentDir, "second"))).toMatchObject({ sessionId: "same-id", area: "execution" });
+  });
+
+  it("isolates output failures and resets warnings when a session is released", () => {
+    const audit = new AuditService({ agentDir: tmpdir(), output: { write() { throw new Error("full"); } } });
+    const warnings: string[] = [];
+    audit.onFailure = id => warnings.push(id);
+    audit.error("s", "approval", "one");
+    audit.debug({ sessionId: "s", event: "review_end" });
+    expect(warnings).toEqual(["s"]);
+    audit.dispose("s");
+    audit.error("s", "execution", "two");
+    expect(warnings).toEqual(["s", "s"]);
+  });
 });
 
 describe("review debug log", () => {

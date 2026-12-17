@@ -90,7 +90,7 @@ export interface PolicyNodeOptions {
    * live sandbox session; the mode's `shellPolicy.modes.<mode>.defaultPolicy`
    * still has to opt in, and the receipt is validated from these claims.
    */
-  readonly sandboxRun?: SandboxRunCapability;
+  readonly sandboxCapabilities?: ReadonlyMap<string, SandboxRunCapability>;
   /** Host-owned learned rules use these same projected access facts. */
   readonly projectRules?: (input: { readonly call: CallState; readonly facts: ChainCallFacts;
     readonly step: StepContext }) => Promise<"allow" | "deny" | "none">;
@@ -154,7 +154,7 @@ async function decideOneCall(
   const modeOverrides = modeOverrideOpinions(options.mode, callFacts.units, policyOpinions, options);
   const channel: ChainChannel = call.hostExecutionRequest === undefined ? "normal" : "elevation";
   const assessment = await assessmentOpinions(call, context, options);
-  const sandboxHandler = await sandboxDefaultRunHandler(callFacts, call, options);
+  const sandboxHandler = sandboxDefaultRunHandler(call, options);
 
   const result = await decideCall(callFacts, {
     mode: options.mode,

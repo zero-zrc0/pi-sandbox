@@ -13,7 +13,7 @@ import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { Rule } from "#approve-chain/services/policy/rule";
 import { createRuleEvaluator } from "#approve-chain/services/policy/rule";
 import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
-import { createAnalysisPort } from "../../src/host/review/analysis-port";
+import { createSessionAnalysis } from "#approve-chain/services/tool-analysis/session-analysis";
 import type { SessionRuntime } from "../../src/host/session/runtime";
 
 const CWD = "/workspace/project";
@@ -82,10 +82,7 @@ function harness() {
     },
     dispose: () => undefined,
   };
-  const port = createAnalysisPort({
-    runtimes: new Map([["session-1", runtime()]]),
-    cache,
-  });
+  const port = createSessionAnalysis(runtime(), cache);
   return { port, recorded };
 }
 

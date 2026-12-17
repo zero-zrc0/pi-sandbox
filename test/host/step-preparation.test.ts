@@ -15,7 +15,7 @@ import { createAskSessionMemory } from "#approve-chain/services/policy/ask-sessi
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { PermissionPublication } from "../../src/host/session/state";
 import type { AnalysisPort, AnalysisStepInput } from "../../src/host/pi/index";
-import { createStepPreparation, type StepPreparationInput } from "../../src/host/review/step-preparation";
+import { createStepPreparation, type StepPreparationInput } from "#approve-chain/services/node-loader/step-nodes";
 import type { BashProgramProvider, PowerShellProgramProvider } from "#approve-chain/nodes/analysis";
 import type { PowerShellParseResult } from "#approve-chain/services/tool-analysis/access-intent/powershell/parser";
 import { createRuleEvaluator } from "#approve-chain/services/policy/rule";
@@ -146,8 +146,9 @@ function recordingAnalysis(options: {
   };
 }
 
-function prepareInput(overrides: Partial<StepPreparationInput> = {}): StepPreparationInput {
+function prepareInput(analysis: AnalysisPort, overrides: Partial<StepPreparationInput> = {}): StepPreparationInput {
   return {
+    analysis,
     sessionId: SESSION_ID,
     capture: makeCapture([makeCall("call-1", "bash", "ls -la")]),
     publication: publication(),
@@ -174,8 +175,8 @@ function errorsOf(errors: { area: string; error: unknown }[]) {
 describe("step preparation", () => {
   it("resolves the shared analysis and the units against the step directory", async () => {
     const analysis = recordingAnalysis();
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
-    const input = prepareInput();
+    const preparation = createStepPreparation({ error: () => undefined });
+    const input = prepareInput(analysis.port);
 
     const result = await preparation.prepare(input);
 
@@ -192,9 +193,9 @@ describe("step preparation", () => {
     const analysis = recordingAnalysis({
       powershellPrograms: async () => completePowerShellParse(),
     });
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
+    const preparation = createStepPreparation({ error: () => undefined });
 
-    const result = await preparation.prepare(prepareInput({
+    const result = await preparation.prepare(prepareInput(analysis.port, {
       capture: makeCapture([makeCall("call-1", "powershell", "Get-ChildItem")]),
     }));
 
@@ -205,7 +206,7 @@ describe("step preparation", () => {
 
   it("assembles the builtin front and the published non-user nodes", async () => {
     const analysis = recordingAnalysis();
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
+    const preparation = createStepPreparation({ error: () => undefined });
     const userBinding = {
       node: createBuiltinApprovalNode("user/one", { evaluate: () => ({ decisions: [] }) }),
       position: "user" as const,
@@ -217,7 +218,7 @@ describe("step preparation", () => {
       priority: null,
     };
 
-    const result = await preparation.prepare(prepareInput({
+    const result = await preparation.prepare(prepareInput(analysis.port, {
       publication: publication({ nodes: Object.freeze([userBinding, postBinding]) as never }),
     }));
 
@@ -234,8 +235,8 @@ describe("step preparation", () => {
 
   it("keeps a step ready when the host supplies the session reviews", async () => {
     const analysis = recordingAnalysis();
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
-    const result = await preparation.prepare(prepareInput({
+    const preparation = createStepPreparation({ error: () => undefined });
+    const result = await preparation.prepare(prepareInput(analysis.port, {
       sessionMemory: {
         sessionId: "test", cwd: process.cwd(), askDecisions: createAskSessionMemory(),
         commandGrants: { size: 0, matches: () => false }, audit: () => undefined,
@@ -249,9 +250,9 @@ describe("step preparation", () => {
 
   it("keeps a step ready when the host supplies the execution baseline", async () => {
     const analysis = recordingAnalysis();
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
+    const preparation = createStepPreparation({ error: () => undefined });
 
-    const result = await preparation.prepare(prepareInput({ executionBaseline: () => ({ filesystem: [] }) }));
+    const result = await preparation.prepare(prepareInput(analysis.port, { executionBaseline: () => ({ filesystem: [] }) }));
 
     expect(result.kind).toBe("ready");
     if (result.kind !== "ready") return;
@@ -269,12 +270,10 @@ describe("step preparation", () => {
       },
     });
     const preparation = createStepPreparation({
-      analysis: analysis.port,
-      auditError: () => undefined,
-      mcpDiscovery: () => false,
+      error: () => undefined,
     });
 
-    const result = await preparation.prepare(prepareInput());
+    const result = await preparation.prepare(prepareInput(analysis.port));
 
     // A failed parse only omits that call's view; the step still runs.
     expect(result.kind).toBe("ready");
@@ -290,12 +289,10 @@ describe("step preparation", () => {
       },
     });
     const preparation = createStepPreparation({
-      analysis: analysis.port,
-      auditError: () => undefined,
-      mcpDiscovery: () => false,
+      error: () => undefined,
     });
 
-    const result = await preparation.prepare(prepareInput({
+    const result = await preparation.prepare(prepareInput(analysis.port, {
       capture: makeCapture([makeCall("call-1", "powershell", "Get-ChildItem")]),
     }));
 
@@ -314,12 +311,10 @@ describe("step preparation", () => {
       },
     });
     const preparation = createStepPreparation({
-      analysis: analysis.port,
-      auditError: (_sessionId, area, error) => errors.push({ area, error }),
-      mcpDiscovery: () => false,
+      error: (_sessionId, area, error) => errors.push({ area, error }),
     });
 
-    const result = await preparation.prepare(prepareInput());
+    const result = await preparation.prepare(prepareInput(analysis.port));
 
     expect(result).toEqual({ kind: "failed", reason: "analysis-failed" });
     expect(errorsOf(errors)).toEqual(["analysis"]);
@@ -333,12 +328,10 @@ describe("step preparation", () => {
       },
     });
     const preparation = createStepPreparation({
-      analysis: analysis.port,
-      auditError: (_sessionId, area, error) => errors.push({ area, error }),
-      mcpDiscovery: () => false,
+      error: (_sessionId, area, error) => errors.push({ area, error }),
     });
 
-    const result = await preparation.prepare(prepareInput({ cancelled: () => true }));
+    const result = await preparation.prepare(prepareInput(analysis.port, { cancelled: () => true }));
 
     expect(result).toEqual({ kind: "failed", reason: "evidence-changed" });
     expect(errors).toEqual([]);
@@ -346,9 +339,9 @@ describe("step preparation", () => {
 
   it("fails when the preparation was superseded while the units were collecting", async () => {
     const analysis = recordingAnalysis();
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
+    const preparation = createStepPreparation({ error: () => undefined });
     let current = true;
-    const pending = preparation.prepare(prepareInput({ isCurrent: () => current }));
+    const pending = preparation.prepare(prepareInput(analysis.port, { isCurrent: () => current }));
     current = false;
 
     expect(await pending).toEqual({ kind: "failed", reason: "evidence-changed" });
@@ -356,18 +349,18 @@ describe("step preparation", () => {
 
   it("fails when the captured evidence changed while the units were collecting", async () => {
     const analysis = recordingAnalysis();
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
+    const preparation = createStepPreparation({ error: () => undefined });
 
-    const result = await preparation.prepare(prepareInput({ evidenceCurrent: () => false }));
+    const result = await preparation.prepare(prepareInput(analysis.port, { evidenceCurrent: () => false }));
 
     expect(result).toEqual({ kind: "failed", reason: "evidence-changed" });
   });
 
   it("fails a step whose analysis produced no units", async () => {
     const analysis = recordingAnalysis({ analyze: async () => new Map() });
-    const preparation = createStepPreparation({ analysis: analysis.port, auditError: () => undefined, mcpDiscovery: () => false });
+    const preparation = createStepPreparation({ error: () => undefined });
 
-    expect(await preparation.prepare(prepareInput())).toEqual({
+    expect(await preparation.prepare(prepareInput(analysis.port))).toEqual({
       kind: "failed",
       reason: "analysis-failed",
     });

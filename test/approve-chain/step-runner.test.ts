@@ -38,7 +38,7 @@ import type {
 import { ApprovalChain } from "#approve-chain/index";
 import { prepareAnalyzedCalls } from "#approve-chain/contracts/prepare";
 import { runStepChain } from "#approve-chain/runtime/run-step-chain";
-import { recordStepAudit, withStepAudit, type ApprovalChainAuditEvent } from "#approve-chain/services/audit/audit";
+import { recordStepAudit, type ApprovalChainAuditEvent } from "#approve-chain/services/audit/audit";
 import type {
   LearningFinalizeInput,
   ReviewerMode,
@@ -958,7 +958,7 @@ describe("step audit service", () => {
   const identity = { sessionId: "session-1", stepKey: "step-1" };
   function captureAudit() {
     const events: ApprovalChainAuditEvent[] = [];
-    return { events, audit: { write: (event: Parameters<typeof recordStepAudit>[0]) => withStepAudit(e => events.push(e), () => recordStepAudit(event)) } };
+    return { events, audit: { write: (event: Parameters<typeof recordStepAudit>[0]) => recordStepAudit(event, { write: e => events.push(e) }) } };
   }
   const nodeEntry: ChainAuditEntry = {
     kind: "node",
@@ -1057,9 +1057,9 @@ describe("step audit service", () => {
   });
 
   it("keeps a throwing audit observer from changing the delivered outcome", async () => {
-    const chain = createInlineChain(input => withStepAudit(() => {
-      throw new Error("audit sink down");
-    }, () => runStepChain(input)));
+    const chain = createInlineChain(input => runStepChain({
+      ...input, audit: { write() { throw new Error("audit sink down"); } },
+    }));
     const { runner } = makeRunner({ chain });
     const handle = beginOk(runner, {
       nodes: [{ position: "front", priority: null, node: createBuiltinApprovalNode("builtin/test-node", {

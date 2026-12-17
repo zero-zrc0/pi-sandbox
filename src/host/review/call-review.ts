@@ -1,4 +1,8 @@
-import type { HostRuntime } from "../pi/host-runtime";
+import type { ApprovalChain } from "#approve-chain/index";
+import type { AuditService } from "../../audit";
+import type { SessionOptions } from "../pi/extension-ports";
+import type { createPiAdapter } from "../pi/adapter";
+import type { approvalText, ApprovalLanguage } from "../ui/approval-i18n";
 import type { SessionManager } from "../session/manager";
 import { resolveOwner } from "../session/active-agent";
 import { auditStep } from "./audit";
@@ -48,6 +52,12 @@ export interface McpConfigurationCandidate {
 }
 
 export interface SandboxPort {
+  sandboxCapability?(sessionId: string, toolCallId: string): {
+    readonly available: boolean;
+    readonly backend: string;
+    readonly networkPolicy: "none" | "proxied";
+    readonly planRevision?: string;
+  };
   guard(
     event: ToolCallEvent,
     ctx: ExtensionContext,
@@ -130,10 +140,14 @@ export interface LoadBatchInput {
   readonly executionBaseline?: ExecutionBaselinePort;
 }
 
-export type ReviewHost = Pick<HostRuntime, "chain" | "audit" | "auditError" | "safeToolNames" | "text"> & {
-  readonly options: Pick<HostRuntime["options"],
-    "sandbox" | "bypassToolName" | "sessionPaths" | "humanUI" | "promptTimeoutMs">;
-};
+export interface ReviewHost {
+  readonly chain: ApprovalChain;
+  readonly pi: ReturnType<typeof createPiAdapter>;
+  readonly audit: AuditService;
+  readonly text: typeof approvalText[ApprovalLanguage];
+  readonly options: Pick<SessionOptions, "sandbox" | "humanUI" | "promptTimeoutMs" | "bypassToolName"> & Required<Pick<SessionOptions, "resources">>;
+}
+
 export type ReviewSessions = Pick<SessionManager, "ensurePublication" | "publicationLifetimes">;
 
 export async function resolveApproval(
@@ -144,7 +158,7 @@ export async function resolveApproval(
   event: ToolCallEvent,
   input: CallReviewOptions,
 ): Promise<ReviewAnswer> {
-  const { options, audit, chain, safeToolNames } = host;
+  const { options, audit, chain, pi } = host;
 
   function capture(): BatchContext | undefined {
     const publication = input.publication ?? session.publication;
@@ -157,13 +171,13 @@ export async function resolveApproval(
     return {
       manifest: captured.view.manifest,
       failedBeforeExecution: session.failedBeforeExecution,
-      registeredTools: safeToolNames(),
+      registeredTools: pi.safeToolNames(),
       sanctionedArgumentRewrite: call => options.sandbox?.sanctionedArgumentRewrite?.(
         call.toolName, call.arguments, event.input, ctx) === true,
       mode,
       signal: AbortSignal.any([ctx.signal, sessions.publicationLifetimes.get(publication)?.signal]
         .filter((signal): signal is AbortSignal => signal !== undefined)),
-      onError: error => host.auditError(session.id, "analysis", error),
+      onError: error => audit.error(session.id, "analysis", error),
       load: approval => loadBatch(host, session, ctx, {
         approval, cwd: ctx.cwd, captured, owner, mode, publication,
         event, request: input,
@@ -216,7 +230,7 @@ export async function resolveApproval(
 
   session.ctx = ctx;
   if (!chain.has(session.id, event.toolCallId) && !input.publication && !session.publication) {
-    await sessions.ensurePublication(ctx, session, false);
+    await sessions.ensurePublication(ctx, session);
   }
   const parent = nonEmpty((event as { parentToolCallId?: unknown }).parentToolCallId);
   const requestId = createPermissionRequestId();
@@ -228,7 +242,7 @@ export async function resolveApproval(
     runner: session.runner,
     capture,
     verify,
-    audit: (step, result) => auditStep(audit, session, requestId, step, event, result),
+    audit: (step, result) => auditStep(audit.write, session, requestId, step, event, result),
   });
   if (outcome.decision === "blocked" && outcome.reason === "capture-mismatch") return blockedAnswer("HOST_CHECK_FAILED");
   return answerFor(outcome, input.hostExecutionRequest);

@@ -7,7 +7,6 @@
  * reviewer transcripts or credentials. Events are bounded in memory; an
  * optional sink receives the same sanitized event objects.
  */
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChainAuditEntry, ChainCallChange, ChainReviewChange } from "#approve-chain/runtime/run-step-chain";
 import type { CallDecisionState, FinalCallResult, Reason } from "#approve-chain/contracts";
 
@@ -31,11 +30,8 @@ export type ApprovalChainAuditEvent = Extract<StepAuditEvent, { kind: "call-chan
       readonly reason?: Reason;
     });
 
-type AuditWriter = (event: ApprovalChainAuditEvent) => void;
-const writers = new AsyncLocalStorage<AuditWriter | undefined>();
-
-export function withStepAudit<T>(writer: AuditWriter | undefined, work: () => T): T {
-  return writers.run(writer, work);
+export interface StepAuditSink {
+  write(event: ApprovalChainAuditEvent): void;
 }
 
 const AUDIT_OMISSION = "…";
@@ -67,13 +63,12 @@ function sanitizeChanges<Event extends Extract<StepAuditEvent, { kind: "call-cha
   };
 }
 
-export function recordStepAudit(event: StepAuditEvent): void {
-  const sink = writers.getStore();
+export function recordStepAudit(event: StepAuditEvent, sink?: StepAuditSink): void {
   if (sink === undefined) return;
   try {
     if (event.kind === "node") {
       const { nodeId, outcome, reason } = event.entry;
-      sink({
+      sink.write({
         kind: "chain-node",
         sessionId: event.sessionId,
         stepKey: event.stepKey,
@@ -82,7 +77,7 @@ export function recordStepAudit(event: StepAuditEvent): void {
         ...(reason === undefined ? {} : { reason: sanitizeAuditReason(reason) }),
       });
     } else {
-      sink(sanitizeChanges(event));
+      sink.write(sanitizeChanges(event));
     }
   } catch {
     // Audit failures never change an approval decision.
