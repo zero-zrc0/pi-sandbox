@@ -132,10 +132,6 @@ export interface HumanResponse {
   readonly reason?: Reason;
 }
 
-export type HumanApprover = (
-  request: HumanRequest,
-) => HumanResponse | Promise<HumanResponse>;
-
 /** Per-call input shared by the session memory and the execution baseline. */
 export interface SessionReviewRequest {
   readonly toolCallId: string;
@@ -143,21 +139,6 @@ export interface SessionReviewRequest {
   readonly parentToolCallId?: string;
   readonly arguments: Readonly<Record<string, unknown>>;
 }
-
-/** One remembered human review of an equivalent call. */
-export interface SessionReviewDecision {
-  /** A remembered review resolves eligible asks without changing rule verdicts. */
-  readonly decision?: "approve" | "deny";
-  readonly reason?: Reason;
-}
-
-/**
- * The host's per-call session memory input. Returning `undefined` means there
- * is no matching review. A memory failure must not decide a call.
- */
-export type SessionReviewPort = (
-  request: SessionReviewRequest,
-) => Promise<SessionReviewDecision | undefined>;
 
 /**
  * The execution layer's file reach for one call in the effective mode. This is

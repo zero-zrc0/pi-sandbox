@@ -6,7 +6,7 @@
  * changes what later steps see. Everything it shows comes from the host
  * interaction surface.
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   notify,
   prepareSandboxRuntime,
@@ -18,9 +18,9 @@ import {
   addProvider,
   ADD_PROVIDER,
   type PermissionOption,
-} from "./permission-ui";
-import type { PermissionExtension } from "./extension-ports";
-import { runtimeFor, type SessionRuntime } from "./session/runtime";
+} from "../ui/permission-ui";
+import type { PermissionExtension } from "../pi/extension-ports";
+import type { SessionRegistry } from "../session/registry";
 import { formatPermissionStatus, handlePermissionCommand, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
 import type { ApprovalChainConfigOwner } from "#config/owner";
@@ -29,9 +29,7 @@ import type { createSandboxBypass } from "#sandbox/adapters/pi/tool-elevation";
 import type { createControlledExecution } from "#sandbox/adapters/pi/controlled-execution";
 
 export interface PermissionCommandDeps {
-  readonly runtimes: Map<string, SessionRuntime>;
-  readonly agentDir: string;
-  readonly getAllTools: () => ReturnType<ExtensionAPI["getAllTools"]>;
+  readonly sessions: Pick<SessionRegistry, "get">;
   readonly host: PermissionExtension;
   readonly bypass: ReturnType<typeof createSandboxBypass>;
   readonly sandboxRuntime: SandboxRuntimeManager;
@@ -39,15 +37,12 @@ export interface PermissionCommandDeps {
 }
 
 export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCommandDeps): void {
-  const { runtimes, host, bypass, sandboxRuntime, execution } = deps;
-  const sessionDeps = { agentDir: deps.agentDir, getAllTools: deps.getAllTools };
-  const runtimeForCtx = (ctx: ExtensionContext) => runtimeFor(runtimes, ctx, sessionDeps);
-
+  const { sessions, host, bypass, sandboxRuntime, execution } = deps;
   api.registerCommand("permission", {
     description: "Inspect permission settings and change the current approval mode.",
     getArgumentCompletions: permissionArgumentCompletions,
     handler: async (args, ctx) => {
-      const runtime = runtimeForCtx(ctx);
+      const runtime = sessions.get(ctx);
       const trimmed = args.trim();
       if (trimmed === "settings") {
         if (!ctx.hasUI) {

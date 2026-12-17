@@ -1,9 +1,50 @@
-import type { NodeResult } from "../contracts";
-import { validatedReason } from "../contracts/shared";
-import { readyCallResults } from "../contracts";
-import type { HumanApprover, HumanRequest, HumanResponse, StepContext } from "../runtime/run-step-chain";
-import { ApprovalNode } from "./approval-node";
-import { BUILTIN_HUMAN_NODE } from "./ids";
+import { readyCallResults, type NodeResult } from "../../contracts";
+import { validatedReason } from "../../contracts/shared";
+import type { HumanRequest, HumanResponse, StepContext } from "../../runtime/run-step-chain";
+import { ApprovalNode } from "../approval-node";
+import { BUILTIN_HUMAN_NODE } from "../ids";
+
+import { sessionPathApproval, type PathSession } from "./path-approval";
+import { applyHumanChoice, canRemember, isEscalationRequest } from "./selection";
+import type { HumanChoice, SessionGrants, SessionPathApproval } from "./selection";
+
+export interface HumanPromptTarget {
+  readonly requestedPath: string;
+  readonly resolvedPath: string;
+}
+
+export interface HumanPromptRequest extends HumanRequest {
+  readonly selectedFileTarget?: HumanPromptTarget;
+  readonly canRemember?: boolean;
+  readonly scope?: string;
+}
+
+export interface HumanUI {
+  select(request: HumanPromptRequest): HumanChoice | undefined | Promise<HumanChoice | undefined>;
+}
+
+interface HumanPromptAuditEvent {
+  readonly kind: "human";
+  readonly sessionId: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly decision: "approve" | "deny" | "cancel";
+  readonly escalation: boolean;
+}
+
+export interface HumanNodeOptions {
+  readonly ui: HumanUI;
+  readonly timeoutMs?: number;
+  readonly queue?: HumanApprovalQueue;
+  readonly session?: SessionGrants & {
+    readonly id: string;
+    readonly reviewPaths: ReadonlyMap<string, HumanPromptTarget>;
+  };
+  readonly cwd: string;
+  readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
+  readonly paths?: PathSession;
+  readonly audit?: (event: HumanPromptAuditEvent) => void;
+}
 
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
 
@@ -18,11 +59,42 @@ export class HumanApprovalQueue {
 }
 
 export class HumanApprovalNode extends ApprovalNode<StepContext> {
-  constructor(
-    private readonly approve: HumanApprover,
-    private readonly options: { readonly timeoutMs?: number; readonly queue?: HumanApprovalQueue } = {},
-  ) {
+  constructor(private readonly options: HumanNodeOptions) {
     super({ id: BUILTIN_HUMAN_NODE });
+  }
+
+  private async prompt(request: HumanRequest): Promise<HumanResponse> {
+    const { ui, session, cwd, selectedFileTargets, paths, audit } = this.options;
+    const { toolCallId, toolName, arguments: args } = request.call;
+    const target = selectedFileTargets?.[toolCallId] ?? session?.reviewPaths.get(toolCallId);
+    let path: SessionPathApproval | undefined;
+    if (session && paths && args !== undefined) {
+      try {
+        path = sessionPathApproval(paths, {
+          toolName, arguments: args, cwd,
+          ...(target === undefined ? {} : { selectedFilePath: target.resolvedPath }),
+        });
+      } catch {
+        // Without a known path scope only a single-call choice is available.
+      }
+    }
+    let choice: HumanChoice | undefined;
+    try {
+      choice = await ui.select({
+        ...request,
+        ...(target === undefined ? {} : { selectedFileTarget: target }),
+        canRemember: session !== undefined && canRemember(request, path),
+        ...(path === undefined ? {} : { scope: path.scope }),
+      });
+    } catch {
+      choice = "cancel";
+    }
+    const response = await applyHumanChoice(choice ?? "cancel", request, session, cwd, path);
+    if (session) audit?.({
+      kind: "human", sessionId: session.id, toolCallId, toolName: toolName?.trim() || "tool",
+      decision: response.decision, escalation: isEscalationRequest(request),
+    });
+    return response;
   }
 
   async review(request: HumanRequest): Promise<HumanResponse> {
@@ -40,7 +112,7 @@ export class HumanApprovalNode extends ApprovalNode<StepContext> {
       try {
         const response = await Promise.race([
           cancelled,
-          Promise.resolve().then(() => this.approve({ ...request, signal: controller.signal })),
+          Promise.resolve().then(() => this.prompt({ ...request, signal: controller.signal })),
         ]);
         return controller.signal.aborted ? { decision: "cancel" } : response;
       } finally {

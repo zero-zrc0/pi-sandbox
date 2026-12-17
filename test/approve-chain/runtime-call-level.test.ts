@@ -1,7 +1,7 @@
 import { checkedStep } from "#approve-chain-test/step-fixture";
 import { prepareAnalyzedCalls } from "#approve-chain/contracts/prepare";
-import { HumanApprovalNode } from "#approve-chain/nodes/human";
-import type { HumanApprover, NodeBinding, Step } from "#approve-chain/runtime/run-step-chain";
+import { HumanApprovalNode, type HumanUI } from "#approve-chain/nodes/human";
+import type { NodeBinding, Step } from "#approve-chain/runtime/run-step-chain";
 import { describe, expect, it } from "vitest";
 import { runStepChain as executeChain } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
@@ -9,7 +9,7 @@ import { BUILTIN_POLICY_NODE, BUILTIN_SESSION_MEMORY_NODE } from "#approve-chain
 function runStepChain({ human, nodes, units, capture, ...input }: Omit<Step, "state"> & {
   capture: import("#approve-chain/contracts").StepInput;
   nodes: readonly NodeBinding[];
-  human?: HumanApprover;
+  human?: HumanUI["select"];
   units: readonly { toolCallId: string; unitId: string; reason: string }[];
 }) {
   const callUnits = new Map<string, { unitId: string; reason: string }[]>();
@@ -22,7 +22,7 @@ function runStepChain({ human, nodes, units, capture, ...input }: Omit<Step, "st
   if (!prepared.ok) return Promise.resolve({ ok: false as const, reason: "prepare-failed" as const, detail: prepared.reason });
   const state = prepared.state;
   return executeChain({ step: { ...input, state }, nodes: human === undefined ? nodes : [
-    ...nodes, { node: new HumanApprovalNode(human), position: "post", priority: null },
+    ...nodes, { node: new HumanApprovalNode({ ui: { select: human }, cwd: process.cwd() }), position: "post", priority: null },
   ] });
 }
 
@@ -172,7 +172,7 @@ describe("call-level runtime", () => {
       }],
       human: async () => {
         humanCalled = true;
-        return { decision: "approve" };
+        return "approve" as const;
       },
     });
     expect(result.ok).toBe(true);

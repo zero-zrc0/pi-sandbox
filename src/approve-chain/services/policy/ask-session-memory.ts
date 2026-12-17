@@ -22,6 +22,7 @@ export interface AskSessionMemory {
   /** How many decisions are currently remembered. */
   readonly size: number;
   lookup(toolName: string, args: unknown): AskSessionRecord | undefined;
+  read(call: { readonly toolName: string; readonly arguments: unknown }): AskSessionRecord | undefined;
   remember(toolName: string, args: unknown, decision: AskSessionDecision, requestId: string): void;
   clear(): void;
 }
@@ -50,6 +51,9 @@ export function createAskSessionMemory(limit = ASK_SESSION_LIMIT): AskSessionMem
     lookup(toolName: string, args: unknown): AskSessionRecord | undefined {
       if (typeof toolName !== "string" || toolName.length === 0) return undefined;
       return entries.get(askSessionKey(toolName, args));
+    },
+    read(call) {
+      return this.lookup(call.toolName, call.arguments);
     },
     remember(toolName: string, args: unknown, decision: AskSessionDecision, requestId: string): void {
       if (typeof toolName !== "string" || toolName.length === 0) return;

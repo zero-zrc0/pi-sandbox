@@ -14,13 +14,11 @@ export type {
 export type { StepInput, UnitPreparation } from "./contracts";
 export type {
   ExecutionBaselinePort,
-  HumanApprover,
   NodeBinding,
   NodeHost,
   RunStepChainInput,
   ChainCompletion,
   RunStepChainResult,
-  SessionReviewPort,
   StepContext,
 } from "./runtime/run-step-chain";
 export type {

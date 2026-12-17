@@ -9,7 +9,7 @@ import type { ProjectRulesStore } from "#approve-chain/services/policy/project-r
 import type { ExactAction, ProjectIdentity, RuleExecutionContext } from "#approve-chain/services/policy/project-rules/types";
 import type { LlmProjectRulesSnapshot } from "#approve-chain/nodes/llm-approver/types";
 import { freezeJson, type JsonObject } from "../../json";
-import type { LearningPort, PermissionPublication } from "../extension-ports";
+import type { LearningPort, PermissionPublication } from "../pi/extension-ports";
 import { captureProjectRulePolicy } from "./policy";
 
 export interface ProjectRuleLearningOptions {

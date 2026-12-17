@@ -65,6 +65,8 @@ JSON 配置存放在项目级 `.pi/extensions/pi-sandbox/config.json` 或全局 
 
 完整配置字段和默认值见 [JSON Schema](schemas/permissions.schema.json)。
 
+Classifier 默认允许阈值为 `0.80`、拒绝阈值为 `0.70`，可以通过 `approver.judge.allowThreshold` 和 `denyThreshold` 显式覆盖。同一轮待审批调用使用一次请求，每个调用对应 `v_cN` 决定题和 `r_cN` 原因题。自定义 Classifier 接口必须返回 `answers`，其中每个题目均包含 `type: "choice"`、`choice` 和 `confidence`；不再接受旧的 `answers.verdict` 或顶层 `verdict`。原因选项为 `prohibited`、`inspection`、`unauthorized`、`security`、`unrelated`、`other` 和 `none`。
+
 ## OS 沙箱运行文件
 
 OS 沙箱默认关闭。安装、加载扩展和打开设置不会下载或启动原生沙箱。使用 `/permission settings` → `Experiments` 开启 **OS Sandbox** 后，扩展才会检查固定运行目录并选择扩展包内可信目录中的最新兼容 Release。macOS 直接使用系统 `/usr/bin/sandbox-exec`（Seatbelt），不检查和下载运行包。缺少运行时会先询问是否下载；已有运行时的更新会在验证和探测暂存文件后替换。手动放入的资源仍检查固定目录、文件结构、平台、架构、协议和系统能力；可信目录有兼容目标时，还须匹配目标文件哈希才会复用。
@@ -84,7 +86,7 @@ Linux 和 Windows 的运行文件与全局审批链配置共用目录：`<agentD
 
 - `package.json`：包入口、运行要求和 Pi 扩展声明。
 - `src/index.ts`：注册 Pi 扩展与 `/permission` 命令。
-- `src/approve-chain/step/run-step-chain.ts`：运行审批链。
+- `src/approve-chain/runtime/run-step-chain.ts`：运行审批链。
 - `src/sandbox/adapters/pi/controlled-execution.ts`：接管工具并绑定受控执行。
 
 ## 贡献方式与 License

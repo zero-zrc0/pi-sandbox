@@ -385,10 +385,10 @@ describe("Codemode host execution", () => {
         },
       },
       resolveBackend: () => "full-access",
-      getToolNamespace: name => name.startsWith("mcp__issues__")
-        ? { name: "mcp__issues", aliases: ["issues"], description: "Issue tracker", instructions: "Search before creating." }
-        : undefined,
-      getToolGuidelines: name => name === "mcp__issues__search" ? ["Use exact issue identifiers when available."] : [],
+      getToolInfo: name => name.startsWith("mcp__issues__") ? {
+        namespace: { name: "mcp__issues", aliases: ["issues"], description: "Issue tracker", instructions: "Search before creating." },
+        promptGuidelines: name === "mcp__issues__search" ? ["Use exact issue identifiers when available."] : [],
+      } : undefined,
     });
 
     await execute("codemode-parent", { code: "return 1;" }, undefined, undefined, context);

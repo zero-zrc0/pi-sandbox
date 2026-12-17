@@ -11,7 +11,7 @@ import { formatPiSandboxError } from "../../../error-format";
 import type { ReasonCode } from "#approve-chain/contracts/decision-reasons";
 import type { PermissionMode } from "../../../contracts";
 import type { ToolElevation } from "#approve-chain/contracts/elevation";
-import type { SandboxBypassReviewInput } from "../../../host/sandbox-bypass-review";
+import type { SandboxBypassReviewInput } from "../../../host/review/sandbox-bypass-review";
 
 export const SANDBOX_BYPASS_TOOL_NAME = "request_tool_elevation";
 
@@ -46,22 +46,39 @@ export interface PreparedToolElevation {
   readonly selectedFileTarget?: { readonly requestedPath: string; readonly resolvedPath: string };
 }
 
-export interface SandboxBypassOptions {
+export function syncBypassMode(api: ExtensionAPI, mode: PermissionMode, sandboxEnabled: boolean): void {
+  const active = api.getActiveTools();
+  const next = mode === "full-access" || !sandboxEnabled
+    ? active.filter((name) => name !== SANDBOX_BYPASS_TOOL_NAME)
+    : active.includes(SANDBOX_BYPASS_TOOL_NAME)
+      ? active
+      : [...active, SANDBOX_BYPASS_TOOL_NAME];
+  if (next.length !== active.length || next.some((name, index) => name !== active[index])) {
+    api.setActiveTools(next);
+  }
+}
+
+export interface ElevationExecution {
   readonly renderReason: (code: ReasonCode) => string;
-  readonly mode: (ctx: ExtensionContext) => PermissionMode;
-  readonly policyRevision: (ctx: ExtensionContext) => string;
+  readonly configurationRevision: (ctx: ExtensionContext) => string;
   readonly resolveHostTool: (
     name: string,
     schema: TSchema,
   ) => HostToolDefinition | undefined;
-  readonly admitExecution?: (ctx: ExtensionToolContext) => Promise<() => void>;
-  readonly pinExecution?: (ctx: ExtensionToolContext, toolCallId: string, toolName: string) => Promise<void>;
-  readonly releaseExecution?: (ctx: ExtensionToolContext, toolCallId: string) => void;
+  readonly pinElevation?: (ctx: ExtensionToolContext, toolCallId: string, toolName: string) => Promise<void>;
+  readonly releaseElevation?: (ctx: ExtensionToolContext, toolCallId: string) => void;
   readonly prepareElevation: (name: string, args: JsonObject, tier: ToolElevation["tier"], ctx: ExtensionToolContext, toolCallId: string) =>
     PreparedToolElevation | Block | undefined;
   readonly validateElevation: (name: string, originalArgs: JsonObject, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext, toolCallId: string) => boolean;
   readonly executeDefault: (input: SandboxBypassReviewInput, signal: AbortSignal | undefined,
     onUpdate: Parameters<HostToolDefinition["execute"]>[3], ctx: ExtensionToolContext) => ReturnType<HostToolDefinition["execute"]>;
+}
+
+export interface SandboxBypassOptions {
+  readonly execution: ElevationExecution;
+  readonly reviewer: (input: SandboxBypassReviewInput, ctx: ExtensionToolContext) => Promise<Block | undefined>;
+  readonly mode: (ctx: ExtensionContext) => PermissionMode;
+  readonly admitExecution?: (ctx: ExtensionToolContext) => Promise<() => void>;
   readonly recordExecution: (input: {
     readonly sessionId: string;
     readonly toolCallId: string;
@@ -107,7 +124,7 @@ function findUniqueTool(api: ExtensionAPI, name: string): ToolInfo | undefined {
 
 export function createSandboxBypass(options: SandboxBypassOptions) {
   let api: ExtensionAPI | undefined;
-  let reviewer: ((input: SandboxBypassReviewInput, ctx: ExtensionToolContext) => Promise<Block | undefined>) | undefined;
+  const { execution, reviewer } = options;
   const usedCalls = new Map<string, Set<string>>();
 
   function recordExecution(input: Parameters<SandboxBypassOptions["recordExecution"]>[0]): void {
@@ -134,7 +151,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       stage,
       reason,
     });
-    return new Error(options.renderReason("HOST_CHECK_FAILED"));
+    return new Error(execution.renderReason("HOST_CHECK_FAILED"));
   }
 
   function prepareRequest(
@@ -142,36 +159,36 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     inputValue: unknown,
     ctx: ExtensionToolContext,
   ): PreparedRequest | Block {
-    if (api === undefined) return { block: true, reason: options.renderReason("HOST_EXECUTION_UNAVAILABLE") };
+    if (api === undefined) return { block: true, reason: execution.renderReason("HOST_EXECUTION_UNAVAILABLE") };
     const mode = options.mode(ctx);
-    const policyRevision = options.policyRevision(ctx);
-    if (mode === "full-access") return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
+    const policyRevision = execution.configurationRevision(ctx);
+    if (mode === "full-access") return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
     const input = isRecord(inputValue) ? inputValue : undefined;
     if (
       input === undefined || typeof input.reason !== "string" || input.reason.trim().length === 0 ||
       typeof input.toolName !== "string" || input.toolName.trim().length === 0 ||
       (input.tier !== "default" && input.tier !== "host")
     ) {
-      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
+      return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
     }
     if (input.toolName === SANDBOX_BYPASS_TOOL_NAME) {
-      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
+      return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
     }
     const sessionId = ctx.sessionManager.getSessionId();
     if (usedCalls.get(sessionId)?.has(toolCallId)) {
-      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
+      return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
     }
     const target = findUniqueTool(api, input.toolName);
     if (target === undefined) {
-      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
+      return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
     }
     const args = copyJsonObject(input.arguments);
     if (args === undefined || typeof target.sourceInfo.path !== "string") {
-      return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
+      return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
     }
     try {
       if (!Value.Check(target.parameters, args)) {
-        return { block: true, reason: options.renderReason("UNKNOWN_DENIED") };
+        return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
       }
     } catch {
       recordHostCheckFailure({
@@ -181,19 +198,19 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
         stage: "request-validation",
         reason: "registered tool schema could not validate the request",
       });
-      return { block: true, reason: options.renderReason("HOST_CHECK_FAILED") };
+      return { block: true, reason: execution.renderReason("HOST_CHECK_FAILED") };
     }
 
-    const hostTool = options.resolveHostTool(input.toolName, target.parameters);
+    const hostTool = execution.resolveHostTool(input.toolName, target.parameters);
     if (hostTool === undefined) {
-      return { block: true, reason: options.renderReason("HOST_EXECUTION_UNAVAILABLE") };
+      return { block: true, reason: execution.renderReason("HOST_EXECUTION_UNAVAILABLE") };
     }
-    const preparedElevation = options.prepareElevation(input.toolName, args, input.tier, ctx, `${toolCallId}:sandbox-bypass-target`);
+    const preparedElevation = execution.prepareElevation(input.toolName, args, input.tier, ctx, `${toolCallId}:sandbox-bypass-target`);
     if (preparedElevation === undefined) {
-      return { block: true, reason: options.renderReason("SANDBOX_DENIED") };
+      return { block: true, reason: execution.renderReason("SANDBOX_DENIED") };
     }
     if ("block" in preparedElevation) {
-      if (preparedElevation.reason === options.renderReason("HOST_CHECK_FAILED")) {
+      if (preparedElevation.reason === execution.renderReason("HOST_CHECK_FAILED")) {
         recordHostCheckFailure({
           sessionId,
           toolCallId,
@@ -212,7 +229,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
         stage: "elevation-preflight",
         reason: "resolved target arguments failed the registered schema",
       });
-      return { block: true, reason: options.renderReason("HOST_CHECK_FAILED") };
+      return { block: true, reason: execution.renderReason("HOST_CHECK_FAILED") };
     }
     const request: PreparedRequest = {
       sessionId,
@@ -254,7 +271,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       throw new Error(formatPiSandboxError(prepared.reason));
     }
     const request = prepared;
-    if (api === undefined) throw new Error(options.renderReason("HOST_EXECUTION_UNAVAILABLE"));
+    if (api === undefined) throw new Error(execution.renderReason("HOST_EXECUTION_UNAVAILABLE"));
     if (request.sessionId !== sessionId) {
       throw hostCheckFailure(request, "request-validation", "session changed before approval");
     }
@@ -267,9 +284,9 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       throw hostCheckFailure(request, "request-validation", "registered tool or frozen parameters changed");
     }
 
-    const hostTool = options.resolveHostTool(request.targetToolName, request.schema);
+    const hostTool = execution.resolveHostTool(request.targetToolName, request.schema);
     if (hostTool !== request.hostTool || hostTool?.execute !== request.hostExecute) {
-      throw new Error(options.renderReason("HOST_EXECUTION_UNAVAILABLE"));
+      throw new Error(execution.renderReason("HOST_EXECUTION_UNAVAILABLE"));
     }
     if (signal?.aborted) {
       throw new Error("Operation aborted");
@@ -286,7 +303,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       ...(request.selectedFileTarget === undefined ? {} : { selectedFileTarget: request.selectedFileTarget }),
     };
     const invoke = () => request.elevation.tier === "default"
-      ? options.executeDefault(reviewInput, signal, onUpdate, ctx)
+      ? execution.executeDefault(reviewInput, signal, onUpdate, ctx)
       : request.hostExecute.call(
       request.hostTool,
       request.targetToolCallId,
@@ -296,13 +313,13 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       ctx,
     );
 
-    if (reviewer === undefined) throw new Error(options.renderReason("APPROVAL_CHANNEL_UNAVAILABLE"));
+    if (reviewer === undefined) throw new Error(execution.renderReason("APPROVAL_CHANNEL_UNAVAILABLE"));
     let review: Block | undefined;
     try {
       review = await reviewer(reviewInput, ctx);
     } catch {
       if (signal?.aborted || ctx.signal?.aborted) throw new Error("Operation aborted");
-      throw new Error(options.renderReason("APPROVAL_ERROR"));
+      throw new Error(execution.renderReason("APPROVAL_ERROR"));
     }
     if (review !== undefined) throw new Error(formatPiSandboxError(review.reason));
     if (ctx.cwd !== request.cwd) {
@@ -312,7 +329,7 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       throw hostCheckFailure(request, "post-approval-validation", "session changed");
     }
     if (signal?.aborted || ctx.signal?.aborted) throw new Error("Operation aborted");
-    if (!options.validateElevation(request.targetToolName, request.originalArguments, request.arguments, request.elevation, ctx, request.targetToolCallId)) {
+    if (!execution.validateElevation(request.targetToolName, request.originalArguments, request.arguments, request.elevation, ctx, request.targetToolCallId)) {
       throw hostCheckFailure(request, "target-revalidation", "target path or execution availability changed");
     }
 
@@ -353,10 +370,10 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     const targetToolCallId = `${toolCallId}:sandbox-bypass-target`;
     const releaseAdmission = await options.admitExecution?.(ctx);
     try {
-      await options.pinExecution?.(ctx, targetToolCallId, input.toolName);
+      await execution.pinElevation?.(ctx, targetToolCallId, input.toolName);
       return await executePinned(toolCallId, input, signal, onUpdate, ctx);
     } finally {
-      try { options.releaseExecution?.(ctx, targetToolCallId); }
+      try { execution.releaseElevation?.(ctx, targetToolCallId); }
       finally { releaseAdmission?.(); }
     }
   }
@@ -379,23 +396,12 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       api = apiValue;
       api.registerTool(this.tool);
     },
-    setReviewer(value: typeof reviewer) {
-      reviewer = value;
-    },
     clearSession(sessionId: string) {
       usedCalls.delete(sessionId);
     },
     syncMode(mode: PermissionMode, _sessionId?: string, sandboxEnabled = true) {
       if (api === undefined) return;
-      const active = api.getActiveTools();
-      const next = mode === "full-access" || !sandboxEnabled
-        ? active.filter((name) => name !== SANDBOX_BYPASS_TOOL_NAME)
-        : active.includes(SANDBOX_BYPASS_TOOL_NAME)
-          ? active
-          : [...active, SANDBOX_BYPASS_TOOL_NAME];
-      if (next.length !== active.length || next.some((name, index) => name !== active[index])) {
-        api.setActiveTools(next);
-      }
+      syncBypassMode(api, mode, sandboxEnabled);
     },
   };
 }

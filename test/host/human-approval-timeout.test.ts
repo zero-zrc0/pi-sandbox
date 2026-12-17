@@ -4,8 +4,8 @@ import { expect, it, vi } from "vitest";
 import { HumanApprovalNode } from "#approve-chain/nodes/human";
 import { runStepChain } from "#approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
-import { approvalText } from "../../src/host/approval-i18n";
-import { createHumanApprover, type HumanApprovalSelectorComponent } from "../../src/host/human-approval";
+import { approvalText } from "../../src/host/ui/approval-i18n";
+import { PiHumanUI, type HumanApprovalSelectorComponent } from "../../src/host/ui/human-approval";
 
 it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends by %s", async (ending, t) => {
   vi.useFakeTimers();
@@ -27,10 +27,7 @@ it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends
       started();
     }) },
   };
-  const human = createHumanApprover({ ctx: ctx as never,
-    session: { id: "session", reviewPaths: new Map() } as never,
-    options: {}, text: approvalText.en, audit: () => {},
-  });
+  const ui = new PiHumanUI(ctx as never, approvalText.en);
   const args = { command: "echo hello" };
   const capture = checkedStep({ stepKey: "human-prompt", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true,
     directCalls: [{ toolCallId: "call", toolName: "bash", arguments: args}] });
@@ -45,7 +42,7 @@ it.for(["cancel", "timeout"] as const)("denies a call when the human prompt ends
   if (!prepared.ok) throw new Error(prepared.reason);
   const run = runStepChain({
     nodes: [{ node: asker, position: "user", priority: 0 },
-      { node: new HumanApprovalNode(human, { timeoutMs: 1_000 }), position: "post", priority: null }],
+      { node: new HumanApprovalNode({ ui, cwd: process.cwd(), timeoutMs: 1_000 }), position: "post", priority: null }],
     step: { state: prepared.state },
   });
   await promptStarted;

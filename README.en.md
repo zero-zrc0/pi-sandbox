@@ -18,6 +18,8 @@ The pipeline evaluates each tool call through ordered stages with distinct roles
 
 Approval is per call: one tool call has at most one decision and one review, and the parsed fragments, access facts, and matched rules are analysis metadata only.
 
+Classifier reviews use one request per step, with a verdict question `v_cN` and a reason question `r_cN` for each pending call. The default allow and deny confidence thresholds are `0.80` and `0.70`; `approver.judge.allowThreshold` and `denyThreshold` can override them. Custom classifier endpoints must return an `answers` object containing a `type: "choice"`, `choice`, and `confidence` for every question. The former `answers.verdict` and top-level `verdict` formats are no longer accepted. Reason choices are `prohibited`, `inspection`, `unauthorized`, `security`, `unrelated`, `other`, and `none`.
+
 ```text
 Tool call
   → Structure and target analysis

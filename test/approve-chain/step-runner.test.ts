@@ -31,7 +31,6 @@ import type {
   ChainAuditEntry,
   ChainCallChange,
   ChainReviewChange,
-  HumanApprover,
   NodeBinding,
   RunStepChainInput,
   RunStepChainResult,
@@ -1388,4 +1387,3 @@ describe("createStepRunner: join boundaries", () => {
     expect(await handle.join("")).toEqual({ decision: "blocked", reason: "invalid-input" });
   });
 });
-

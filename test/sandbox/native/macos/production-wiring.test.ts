@@ -117,7 +117,7 @@ describe.skipIf(process.platform !== "darwin")("darwin production controller wir
 
     const execution = createControlledExecution({
       agentDir,
-      runtime: () => ({ status: "ready", runtime }),
+      runtime: { state: () => ({ status: "ready", runtime }) },
       snapshot: () => snapshot,
       registrationPath: "/pi-sandbox/src/index.ts",
       mcp: { loadConfig: () => ({ servers: [], errors: [] }) },

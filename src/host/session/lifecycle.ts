@@ -6,13 +6,13 @@ import type {
   MemoryPort,
   ReviewerHostSessionLike,
   RunChainPort,
-} from "../extension-ports";
+} from "../pi/extension-ports";
 import { createAskSessionMemory } from "#approve-chain/services/policy/ask-session-memory";
 import { createSessionCommandGrants } from "#approve-chain/services/policy/session-command-grants";
 import { createReviewerContextStore } from "#approve-chain/services/context/store";
 import { createReviewerSessionMemory } from "#approve-chain/services/context/session-memory";
 import { HumanApprovalQueue } from "#approve-chain/nodes/human";
-import { createModeReminder } from "../mode-reminder";
+import { createModeReminder } from "./mode-reminder";
 import type { HostSession, HostSessionState, HostState, PermissionPublication } from "./state";
 import { effectiveMode } from "./state";
 import { createStepRunner } from "#approve-chain/index";

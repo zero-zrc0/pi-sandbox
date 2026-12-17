@@ -40,16 +40,16 @@
 ### 项目规则、学习和存储
 
 - 精确动作规则持久化 `argumentsDigest`，并在当前参数匹配、载入和学习时校验它。相关代码包括
-  `src/approve-chain/policy/project-rules/match.ts`、`schema.ts`、`learning.ts`，以及对应 service/context 代码。
+  `src/approve-chain/services/policy/project-rules/match.ts`、`schema.ts`、`learning.ts`，以及对应 service/context 代码。
 - `exactMatchDigest` 和 learning 的 `actionDigestOf` 用 hash 生成稳定的规则/动作标识。如果保留相同功能，需要替代规则 ID 和学习请求 ID 的生成方式。
-- `src/approve-chain/policy/project-rules/identity.ts` 对规范化后的 root/name/slug 求 hash，用于区分项目规则目录和 parse cache key。替代方式可考虑持久化项目 UUID 或直接编码路径；两者都有迁移和隐私取舍。
-- `src/approve-chain/policy/project-rules/storage.ts` 对文件内容求 hash，以判断 parse cache 是否过期。可直接比较内容或每次重新解析；只依赖文件元数据更快，但可能漏掉同大小、同时间戳的改写。
+- `src/approve-chain/services/policy/project-rules/identity.ts` 对规范化后的 root/name/slug 求 hash，用于区分项目规则目录和 parse cache key。替代方式可考虑持久化项目 UUID 或直接编码路径；两者都有迁移和隐私取舍。
+- `src/approve-chain/services/policy/project-rules/storage.ts` 对文件内容求 hash，以判断 parse cache 是否过期。可直接比较内容或每次重新解析；只依赖文件元数据更快，但可能漏掉同大小、同时间戳的改写。
 - 可讨论的精确动作替代：直接保存并比较规范化后的参数对象。这不需要 digest，但仍需定义相等语义，并迁移持久化 schema。
 
 ### 上下文、模型协议和配置
 
-- `src/approve-chain/context/projection.ts` 对 transcript、evidence 和参数求 hash；transcript-prefix/revision digest 用于判断历史是否变化，以及旧 cursor 能否继续使用。
-- `src/approve-chain/context/learning.ts` 比较调用身份和摘要，拒绝已变化的最终调用。
+- `src/approve-chain/services/context/projection.ts` 对 transcript、evidence 和参数求 hash；transcript-prefix/revision digest 用于判断历史是否变化，以及旧 cursor 能否继续使用。
+- `src/approve-chain/services/context/learning.ts` 比较调用身份和摘要，拒绝已变化的最终调用。
 - LLM/classifier profile、effective-node 配置和 host 配置也使用 hash 作为兼容标识、cache key 或 revision 输入，涉及 `nodes/llm-approver/profile.ts`、`nodes/effective-nodes.ts`、`src/config/owner.ts` 和 `src/host/publication.ts` 等位置。
 - 可讨论的替代方式：显式 revision、不可变值的直接比较、调用本地 ID。协议/schema 变更时，要一起更新请求构造和回复验证。
 
@@ -77,7 +77,7 @@
 
 ## 工作区备注
 
-- `src/approve-chain/step/run-step-chain.ts` 有一个早先请求的未提交重构。讨论本设计时应保留它，不要覆盖。
+- `src/approve-chain/runtime/run-step-chain.ts` 有一个早先请求的未提交重构。讨论本设计时应保留它，不要覆盖。
 - 之前尝试过 `npm run check`，但当前 workspace 缺少 `jiti` 和 `acorn`，因此检查未完成；TypeScript 还在
   `src/approve-chain/services/node-loader/loader.ts` 报了一个 implicit-any 后续错误。
 - 本次交接只新增本文件，没有修改业务实现。

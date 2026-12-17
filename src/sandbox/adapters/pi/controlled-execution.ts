@@ -38,8 +38,8 @@ import { collectSensitivePaths } from "../../filesystem/sensitive-paths";
 import { linuxRuntimeFilesystem, macOSRuntimeFilesystem, windowsRuntimeFilesystem } from "../../filesystem/runtime-filesystem";
 import type { ToolElevation, ToolElevationRequest } from "#approve-chain/contracts/elevation";
 import type { ChainEffectiveBaseline, EffectiveBaselineRestriction } from "#approve-chain/contracts/execution-baseline";
-import type { SandboxReviewInput } from "../../../host/call-review";
-import type { SandboxBypassReviewInput } from "../../../host/sandbox-bypass-review";
+import type { SandboxReviewInput } from "../../../host/review/call-review";
+import type { SandboxBypassReviewInput } from "../../../host/review/sandbox-bypass-review";
 import type { PreparedToolElevation } from "./tool-elevation";
 import {
   createHostSandboxToolDefinition,
@@ -84,14 +84,17 @@ function piMcpConfigLoader(agentDir: string): McpExtensionOptions["loadConfig"] 
   }
 }
 
+export interface ExecutionAdmission {
+  admitExecution(ctx: ExtensionToolContext): Promise<() => void>;
+}
+
 export interface ControlledExecutionOptions {
   readonly registrationPath?: string;
   readonly agentDir?: string;
-  readonly admitExecution?: (ctx: ExtensionToolContext) => Promise<() => void>;
   readonly snapshot: (ctx: ExtensionContext) => ApprovalChainConfigSnapshot;
   readonly controller?: (ctx: ExtensionContext, record: (record: ExecutionRecord) => void) => ExecutionController;
   readonly mcp?: Pick<ConstructorParameters<typeof ManagedMcpTransports>[0], "runConfigCommand"> & Pick<McpExtensionOptions, "loadConfig">;
-  readonly runtime?: () => SandboxRuntimeState;
+  readonly runtime?: { state(): SandboxRuntimeState };
 }
 
 interface SessionExecution {
@@ -161,8 +164,9 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
   const agentDirectory = resolve(options.agentDir ?? getAgentDir());
   const mcpLoadConfig = options.mcp?.loadConfig ?? piMcpConfigLoader(agentDirectory);
   let api: ExtensionAPI;
+  let admission: ExecutionAdmission | undefined;
   let activeContext: ExtensionContext | undefined;
-  const runtimeState = () => options.runtime?.() ?? { status: "disabled" as const };
+  const runtimeState = () => options.runtime?.state() ?? { status: "disabled" as const };
   const readyRuntime = (): ResolvedRuntimeFiles | undefined => {
     const state = runtimeState();
     return state.status === "ready" ? state.runtime : undefined;
@@ -643,7 +647,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     const id = ctx.sessionManager.getSessionId();
     let binding = bindings.get(id)?.get(toolCallId);
     if (binding === undefined) {
-      const releaseAdmission = await options.admitExecution?.(ctx);
+      const releaseAdmission = await admission?.admitExecution(ctx);
       try {
         const current = await session(ctx);
         if (!owns(name)) throw new Error("sandbox-unmanaged-tool: tool registration was replaced");
@@ -1236,7 +1240,8 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         if (!allowed) releaseCall(sessionId, event.toolCallId);
       }
     },
-    install(pi: ExtensionAPI) {
+    install(pi: ExtensionAPI, gate?: ExecutionAdmission) {
+      admission = gate;
       api = pi;
       for (const factory of factories) register(factory(process.cwd()), true);
       pi.on("session_start", async (_event, ctx) => { closedSessions.delete(ctx.sessionManager.getSessionId()); await session(ctx); });

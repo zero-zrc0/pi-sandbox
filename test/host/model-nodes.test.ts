@@ -1,3 +1,4 @@
+import type { ReviewEvidence } from "#approve-chain/services/context/review-evidence";
 /**
  * Model-node assembly tests.
  *
@@ -39,7 +40,7 @@ import {
   type ModelNodeAssembly,
   type ModelNodeEvent,
   type ProjectRulesPort,
-} from "../../src/host/model-nodes";
+} from "../../src/host/review/model-nodes";
 import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
 
 // ---------------------------------------------------------------------------
@@ -137,8 +138,7 @@ interface HarnessOptions {
   readonly now?: () => number;
   readonly learning?: NonNullable<ModelAssemblyInput["learning"]>;
   readonly projectRules?: NonNullable<ModelAssemblyInput["projectRules"]>;
-  readonly resolveSession?: LlmApproverNodeDependencies["resolveSession"];
-  readonly verifyFacts?: LlmApproverNodeDependencies["verifyFacts"];
+  readonly evidence?: ReviewEvidence;
   readonly llmDispose?: () => void;
   readonly decisionDispose?: () => void;
 }
@@ -190,9 +190,7 @@ function harness(options: HarnessOptions = {}): Harness {
     approver: options.approver ?? { provider: "anthropic", modelId: "approver-model" },
     registry: { find, findClassifier },
     context: CONTEXT,
-    resolveSession:
-      options.resolveSession ?? (() => Promise.reject(new Error("session is not exercised"))),
-    verifyFacts: options.verifyFacts ?? (() => false),
+    evidence: options.evidence ?? { disposed: true, owner: OWNER, pinned: new Map(), memory: { isCurrent: () => false } },
     complete: options.complete ?? (() => Promise.reject(new Error("complete is not exercised"))),
     classify: options.classify ?? (() => Promise.reject(new Error("classify is not exercised"))),
     createLlmNode,
@@ -804,8 +802,8 @@ describe("llm dependency wiring", () => {
     const deps = h.llmDeps();
     expect(deps.context).toBe(CONTEXT);
     expect(deps.complete).toBe(h.input.complete);
-    expect(deps.resolveSession).toBe(h.input.resolveSession);
-    expect(deps.verifyFacts).toBe(h.input.verifyFacts);
+    expect(deps.resolveSession({} as never)).toBeUndefined();
+    expect(deps.verifyFacts({ owner: OWNER, mode: MODE, view: VIEW, revisions: REVISIONS, calls: [] })).toBe(false);
     expect(deps.learning).toBe(learning);
     expect(deps.now).toBe(now);
     expect("bounds" in deps).toBe(false);
@@ -853,7 +851,7 @@ describe("llm dependency wiring", () => {
     expect(resolved).toBe(rules);
   });
 
-  it("forwards the session resolver and facts verifier results", async () => {
+  it("reads pinned facts and rejects stale evidence", async () => {
     const facts: ReviewerSessionFacts = {
       view: VIEW,
       revisions: REVISIONS,
@@ -864,16 +862,21 @@ describe("llm dependency wiring", () => {
       effectiveNodes: LLM_ONLY,
       approver: { provider: "anthropic", modelId: "approver-model" },
       models: { "anthropic/approver-model": APPROVER_MODEL },
-      resolveSession: () => facts,
-      verifyFacts: () => true,
+      evidence: {
+        disposed: false,
+        owner: OWNER,
+        pinned: new Map([["step", { owner: OWNER, sessionFacts: facts }]]),
+        memory: { isCurrent: () => true },
+      },
       complete,
     });
 
     const deps = h.llmDeps();
-    await expect(Promise.resolve(deps.resolveSession({} as never))).resolves.toBe(facts);
+    await expect(Promise.resolve(deps.resolveSession({ state: { stepKey: "step" } } as never))).resolves.toBe(facts);
     expect(
       deps.verifyFacts({ owner: OWNER, mode: MODE, view: VIEW, revisions: REVISIONS, calls: [] }),
     ).toBe(true);
+    expect(deps.verifyFacts({ owner: "other", mode: MODE, view: VIEW, revisions: REVISIONS, calls: [] })).toBe(false);
     expect(deps.complete).toBe(complete);
   });
 });

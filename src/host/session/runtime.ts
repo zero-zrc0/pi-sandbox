@@ -9,8 +9,8 @@
  */
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getActiveAgentName } from "../active-agent";
-import { notify } from "../permission-ui";
+import { getActiveAgentName } from "./active-agent";
+import { notify } from "../ui/permission-ui";
 import type { PermissionCheckResult, PermissionsService } from "../../service";
 import { publishPermissionsService } from "../../service";
 import { createApprovalNodeHost } from "#approve-chain/services/node-loader/manager";

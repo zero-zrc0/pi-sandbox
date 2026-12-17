@@ -85,3 +85,8 @@ export function getActiveAgentName(host: ActiveAgentHost | ExtensionContext): st
   if (readSystemPrompt === undefined) return undefined;
   return activeAgentFromSystemPrompt(readSystemPrompt());
 }
+
+export function resolveOwner(session: { readonly ctx: ExtensionContext | undefined }): string {
+  const name = session.ctx === undefined ? undefined : getActiveAgentName(session.ctx);
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : "default";
+}

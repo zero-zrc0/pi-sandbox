@@ -12,7 +12,7 @@ import {
   activeAgentFromEntries,
   activeAgentFromSystemPrompt,
   getActiveAgentName,
-} from "../../src/host/active-agent";
+} from "../../src/host/session/active-agent";
 
 // ---------------------------------------------------------------------------
 // Fixtures

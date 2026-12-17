@@ -9,8 +9,8 @@
 import type { StepInput } from "#approve-chain/contracts";
 import { type AnalysisCache } from "#approve-chain/index";
 import { analyzeCallUnits } from "#approve-chain/nodes/analysis";
-import type { AnalysisPort, AnalysisStepInput } from "./extension-ports";
-import type { SessionRuntime } from "./session/runtime";
+import type { AnalysisPort, AnalysisStepInput } from "../pi/extension-ports";
+import type { SessionRuntime } from "../session/runtime";
 
 export function createAnalysisPort(input: {
   readonly runtimes: ReadonlyMap<string, SessionRuntime>;

@@ -32,14 +32,15 @@ import {
   type PublicationFactoryPort,
   type RunChainPort,
   type SandboxPort,
-  type SessionPathApprovalRequest,
-} from "../../src/host/pi-extension";
-import { orderPublishedNodes } from "../../src/host/step-preparation";
+  type PathSession,
+} from "../../src/host/pi/index";
+import { orderPublishedNodes } from "../../src/host/review/step-preparation";
 import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { BashProgramProvider } from "#approve-chain/nodes/analysis";
 import { createRuleEvaluator } from "#approve-chain/services/policy/rule";
+import { PathNormalizer } from "#approve-chain/services/path/path-normalizer";
 import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
-import type { AnalysisStepInput } from "../../src/host/extension-ports";
+import type { AnalysisStepInput } from "../../src/host/pi/extension-ports";
 import type {
   EffectiveNodeConfiguration,
   FinalCallResult,
@@ -510,7 +511,7 @@ function nodeBinding(
 
 async function harness(options: {
   readonly modes?: readonly PermissionPublication["mode"][];
-  readonly selectHuman?: Parameters<typeof createPermissionExtension>[0]["selectHuman"];
+  readonly humanUI?: Parameters<typeof createPermissionExtension>[0]["humanUI"];
   readonly tools?: readonly { name: string }[];
   readonly onAnalyze?: (capture: StepInput) => void;
   readonly publications?: PublicationFactoryPort;
@@ -525,10 +526,7 @@ async function harness(options: {
   readonly bashPrograms?: BashProgramProvider;
   readonly runChain?: RunChainPort | null;
   readonly useRealMemory?: boolean;
-  readonly sessionPathApproval?: (request: SessionPathApprovalRequest) => {
-    surfaces: readonly ("path_read" | "path_write")[]; scope: string;
-    remember(decision: "allow" | "deny"): void;
-  } | undefined;
+  readonly pathSession?: PathSession;
 } = {}): Promise<Harness> {
   const session = makeSession();
   const ctx = makeContext(session);
@@ -544,13 +542,12 @@ async function harness(options: {
   const audit: AuditEvent[] = [];
   const api = makeApi(options.tools ?? [{ name: "bash" }, { name: "write" }], options.toolRegistryFailure === true);
   const extension = createPermissionExtension({
-    sessionPaths: fakeSessionPaths,
+    sessionPaths: () => ({ ...fakeSessionPaths(), ...(options.pathSession && { pathSession: options.pathSession }) }),
     publications: options.publications ?? publications.port,
     analysis,
     runChain: options.runChain === null ? undefined : options.runChain ?? chain.port,
     memory: { create: () => memoryInstance } satisfies MemoryPort,
-    ...(options.sessionPathApproval === undefined ? {} : { sessionPathApproval: options.sessionPathApproval }),
-    ...(options.selectHuman === undefined ? {} : { selectHuman: options.selectHuman }),
+    ...(options.humanUI === undefined ? {} : { humanUI: options.humanUI }),
     contextStore,
     ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
     ...(options.bypassToolName === undefined ? {} : { bypassToolName: options.bypassToolName }),
@@ -2079,10 +2076,10 @@ describe("host spec-conformance fixes", () => {
       } }),
     });
     const h = await harness({ modes: ["auto-review"], nodes: [makeReview(reviewer, verdict)],
-      selectHuman: async () => {
+      humanUI: { select() {
         events.push(human.node.id);
-        return { decision: "deny" };
-      },
+        return "deny";
+      } },
 
       runChain: input => runStepChain(input),
     });
@@ -2236,17 +2233,21 @@ describe("session-scoped ask decisions (§5.6)", () => {
   it("derives the remembered path scope from the selected target while retaining original arguments", async () => {
     const { initTheme } = await import("@earendil-works/pi-coding-agent");
     initTheme(undefined, false);
-    const requests: SessionPathApprovalRequest[] = [];
+    const normalizer = new PathNormalizer(pathFlavorForPlatform(process.platform), CWD);
+    const target = vi.spyOn(normalizer, "nativeToolPath");
+    const select = vi.fn(() => "approve" as const);
     const h = await harness({
       sandbox: { guard: async (_event, _ctx, review) => review({ ask: true, requestedPath: "$TMPDIR/note.txt", resolvedPath: "C:/session/tmp/note.txt" }) },
       runChain: approvalChain([]),
-      sessionPathApproval: request => { requests.push(request); return undefined; },
+      pathSession: { normalizer, workspaceDir: fakeSessionPaths().workspaceDir, sessionRules: { set: vi.fn() } },
+      humanUI: { select },
     });
-    const driver = promptDriver(h.ctx);
-    const call = h.toolCall("path-session-scope", "write", { path: "$TMPDIR/note.txt", content: "note" });
-    await driver.choose(0);
-    await call;
-    expect(requests).toMatchObject([{ arguments: { path: "$TMPDIR/note.txt", content: "note" }, selectedFilePath: "C:/session/tmp/note.txt" }]);
+    await h.toolCall("path-session-scope", "write", { path: "$TMPDIR/note.txt", content: "note" });
+    expect(target).toHaveBeenCalledWith("write", "C:/session/tmp/note.txt");
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({
+      call: expect.objectContaining({ arguments: { path: "$TMPDIR/note.txt", content: "note" } }),
+      selectedFileTarget: expect.objectContaining({ resolvedPath: "C:/session/tmp/note.txt" }),
+    }));
   });
 
   it.each(["zh", "en"])("shows external deletion correctly and restores the %s title color", async language => {
@@ -2460,5 +2461,3 @@ describe("session-scoped ask decisions (§5.6)", () => {
     expect(await pending).toEqual({ block: true, reason: "Unknown reason denied." });
   });
 });
-
-

@@ -1,28 +1,10 @@
-/**
- * The per-call host inputs the front nodes read.
- *
- * The policy node needs the execution layer's file reach; the session-memory
- * node needs the remembered human review. Two different facts, two different
- * callbacks: this module turns one `CallState` into the request both callbacks
- * take and owns the shared "no answer" rules — `full-access`, a missing port
- * and a throwing port all read as no input, and a missing input never decides
- * a call.
- */
 import type { CallState } from "#approve-chain/contracts";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import type {
   ExecutionBaselinePort,
-  SessionReviewDecision,
-  SessionReviewPort,
   SessionReviewRequest,
 } from "#approve-chain/runtime/run-step-chain";
 import type { PermissionMode } from "../../contracts";
-
-export interface SessionMemoryReadOptions {
-  readonly mode: PermissionMode;
-  /** The host's memory port. Absent in `full-access`, where memory is disabled. */
-  readonly sessionReviews?: SessionReviewPort;
-}
 
 export interface ExecutionBaselineReadOptions {
   readonly mode: PermissionMode;
@@ -30,7 +12,7 @@ export interface ExecutionBaselineReadOptions {
   readonly executionBaseline?: ExecutionBaselinePort;
 }
 
-/** The request both per-call host callbacks take. */
+/** The call identity shared by session memory and execution policy. */
 export function callReviewRequest(call: CallState): SessionReviewRequest {
   return {
     toolCallId: call.toolCallId,
@@ -38,21 +20,6 @@ export function callReviewRequest(call: CallState): SessionReviewRequest {
     ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
     arguments: call.arguments,
   };
-}
-
-/** Read the remembered review once, if memory is available for this mode. */
-export async function readSessionMemory(
-  call: CallState,
-  options: SessionMemoryReadOptions,
-): Promise<SessionReviewDecision | undefined> {
-  if (options.mode === "full-access") return undefined;
-  const port = options.sessionReviews;
-  if (port === undefined) return undefined;
-  try {
-    return await port(callReviewRequest(call));
-  } catch {
-    return undefined;
-  }
 }
 
 /**

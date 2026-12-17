@@ -1,3 +1,4 @@
+import { resolveSessionFor, verifyFactsFor, type ReviewEvidence } from "#approve-chain/services/context/review-evidence";
 /**
  * Model-node assembly.
  *
@@ -149,8 +150,7 @@ export interface ModelAssemblyInput {
   readonly approver: ApproverConfig;
   readonly registry: ModelRegistryPort;
   readonly context: ReviewerContextStore;
-  readonly resolveSession: LlmApproverNodeDependencies["resolveSession"];
-  readonly verifyFacts: LlmApproverNodeDependencies["verifyFacts"];
+  readonly evidence: ReviewEvidence;
   readonly learning?: ReviewerLearningLifecycle;
   readonly projectRules?: ProjectRulesPort;
   readonly complete: LlmCompleteFn;
@@ -223,7 +223,7 @@ function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies
   const onEvent = input.onEvent;
   return {
     context: input.context,
-    resolveSession: input.resolveSession,
+    resolveSession: step => resolveSessionFor(input.evidence, step),
     resolveProfile: () => {
       const pair = configuredModelPair(input);
       if (pair === undefined) return undefined;
@@ -253,7 +253,7 @@ function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies
     },
     resolveModel: (profile) => input.registry.find(profile.provider, profile.modelId),
     complete: input.complete,
-    verifyFacts: input.verifyFacts,
+    verifyFacts: facts => verifyFactsFor(input.evidence, facts),
     ...(input.projectRules === undefined
       ? {}
       : { resolveProjectRules: (request) => input.projectRules?.snapshot(request) }),
@@ -269,7 +269,7 @@ function classifierDependencies(
   const onEvent = input.onEvent;
   return {
     context: input.context,
-    resolveSession: input.resolveSession,
+    resolveSession: step => resolveSessionFor(input.evidence, step),
     resolveProfile: () => {
       const judge = input.approver.judge;
       if (judge === undefined) return undefined;
@@ -324,7 +324,7 @@ function classifierDependencies(
       };
     },
     classify: input.classify,
-    verifyFacts: input.verifyFacts,
+    verifyFacts: facts => verifyFactsFor(input.evidence, facts),
     rubric: input.rubric ?? REVIEW_PROMPT,
     resolveGuidance: () => ({ included: (input.guidance ?? []).map(entry => ({
       path: entry.path, content: entry.content, isGlobal: false, trusted: entry.trusted,

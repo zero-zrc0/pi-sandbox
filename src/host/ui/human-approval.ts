@@ -7,15 +7,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
-import type { HumanApprover, HumanRequest, HumanResponse } from "#approve-chain/runtime/run-step-chain";
-import type { AskSessionMemory } from "#approve-chain/services/policy/ask-session-memory";
-import {
-  suggestSessionCommandGrants,
-  type SessionCommandGrants,
-} from "#approve-chain/services/policy/session-command-grants";
-import { hasHostExecutionRequest } from "#approve-chain/contracts/shared";
-import { createPermissionRequestId } from "./permission-request-id";
-import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "./session-commands";
+import type { HumanRequest } from "#approve-chain/runtime/run-step-chain";
+import type { HumanChoice, HumanPromptRequest, HumanPromptTarget, HumanUI } from "#approve-chain/nodes/human";
+import { isEscalationRequest } from "#approve-chain/nodes/human/selection";
 import { approvalText, resolveApprovalLanguage, type ApprovalText } from "./approval-i18n";
 import { buildEditDiff, fallbackPreview, type DiffLine } from "./write-diff";
 
@@ -36,23 +30,6 @@ function serializeArguments(value: unknown): string {
   }
 }
 
-/**
- * True when the human prompt presents an unresolved escalation: the chain
- * escalated this call, or it carries a one-time host-execution request. The
- * prompt must never claim to be an escalation for an ordinary call.
- */
-function isEscalationRequest(request: Pick<HumanRequest, "summary" | "call">): boolean {
-  return request.summary.decision === "escalate" || hasHostExecutionRequest(request.call);
-}
-// Human request facts (§9)
-// ---------------------------------------------------------------------------
-
-export interface HumanPromptTarget {
-  readonly requestedPath: string;
-  readonly resolvedPath: string;
-}
-
-export type HumanPromptRequest = HumanRequest & { readonly selectedFileTarget?: HumanPromptTarget };
 export interface HumanPromptFacts {
   /** True when the call is an unresolved escalation of a host-execution request. */
   readonly escalation: boolean;
@@ -348,213 +325,58 @@ export class HumanApprovalSelectorComponent extends Container {
 }
 
 
-export interface HumanSelectionPort {
-  select(request: HumanRequest, ctx: ExtensionContext): Promise<HumanResponse | undefined>;
-}
+export class PiHumanUI implements HumanUI {
+  constructor(private readonly ctx: ExtensionContext, private readonly text: ApprovalText) {}
 
-export interface SessionPathApproval {
-  readonly surfaces: readonly ("path_read" | "path_write")[];
-  readonly scope: string;
-  remember(decision: "allow" | "deny"): void;
-}
-
-export interface SessionPathApprovalRequest {
-  readonly sessionId: string;
-  readonly toolName: string;
-  readonly arguments: Readonly<Record<string, unknown>>;
-  readonly selectedFilePath?: string;
-  readonly cwd: string;
-}
-
-interface HumanApprovalSession {
-  readonly id: string;
-  readonly askDecisions: AskSessionMemory;
-  readonly commandGrants: SessionCommandGrants;
-  readonly reviewPaths: ReadonlyMap<string, HumanPromptTarget>;
-}
-
-export interface HumanApprovalOptions {
-  readonly human?: HumanApprover;
-  readonly selectHuman?: HumanSelectionPort["select"];
-  readonly sessionPathApproval?: (request: SessionPathApprovalRequest) => SessionPathApproval | undefined;
-}
-
-interface HumanPromptAuditEvent {
-  readonly kind: "human";
-  readonly sessionId: string;
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly decision: "approve" | "deny" | "cancel";
-  readonly escalation: boolean;
-}
-
-export function createHumanApprover(input: {
-  readonly ctx: ExtensionContext;
-  readonly session: HumanApprovalSession;
-  readonly selectedFileTargets?: Readonly<Record<string, HumanPromptTarget>>;
-  readonly options: HumanApprovalOptions;
-  readonly text: ApprovalText;
-  readonly audit: (event: HumanPromptAuditEvent) => void;
-}): HumanApprover {
-  const { ctx, session, selectedFileTargets, options, text, audit } = input;
-    if (options.human !== undefined) return options.human;
-    return async (request: HumanRequest): Promise<HumanResponse> => {
-      const unavailable: HumanResponse = { decision: "cancel" };
-      const selectedFileTarget = selectedFileTargets?.[request.call.toolCallId] ?? session.reviewPaths.get(request.call.toolCallId);
-      const promptRequest: HumanPromptRequest = selectedFileTarget === undefined
-        ? request
-        : { ...request, selectedFileTarget };
-      const facts = humanPromptFacts(promptRequest);
-      const emit = (decision: HumanResponse["decision"]): void => {
-        audit({
-          kind: "human",
-          sessionId: session.id,
-          toolCallId: facts.toolCallId,
-          toolName: facts.toolName,
-          decision,
-          escalation: facts.escalation,
-        });
-      };
-      if (options.selectHuman !== undefined) {
-        let response: HumanResponse | undefined;
-        try {
-          response = await options.selectHuman(promptRequest, ctx);
-        } catch {
-          response = undefined;
-        }
-        if (
-          request.signal.aborted || response === undefined ||
-          (response.decision !== "approve" && response.decision !== "deny" && response.decision !== "cancel")
-        ) {
-          emit("cancel");
-          return unavailable;
-        }
-        emit(response.decision);
-        return response;
-      }
-      if (!ctx.hasUI) {
-        emit("cancel");
-        return unavailable;
-      }
-      if (request.signal.aborted) {
-        emit("cancel");
-        return { decision: "cancel" };
-      }
-      const escalation = isEscalationRequest(request);
-      const toolName = typeof request.call?.toolName === "string" ? request.call.toolName : "";
-      const args = request.call?.arguments;
-      let pathApproval: SessionPathApproval | undefined;
-      if (args !== undefined && options.sessionPathApproval !== undefined) {
-        try {
-          pathApproval = options.sessionPathApproval({
-            sessionId: session.id,
-            toolName,
-            arguments: args,
-            ...(selectedFileTarget === undefined ? {} : { selectedFilePath: selectedFileTarget.resolvedPath }),
-            cwd: ctx.cwd,
-          });
-        } catch {
-          pathApproval = undefined;
-        }
-      }
-      // A path tool whose path scope cannot be described offers no session
-      // choice: remembering the exact arguments is not how its session
-      // authorization works.
-      const sessionChoices = !escalation && (!PATH_SESSION_TOOLS.has(toolName) || pathApproval !== undefined);
-      const scopeSuffix = pathApproval === undefined ? "" : `: ${pathApproval.scope}`;
-      const allowSessionChoice = `${text.allowSession}${scopeSuffix}`;
-      const denySessionChoice = `${text.denySession}${scopeSuffix}`;
-      const choices = sessionChoices
-        ? [text.approveOnce, text.deny, allowSessionChoice, denySessionChoice]
-        : [text.approveOnce, text.deny];
-      const rememberSession = async (decision: "allow" | "deny"): Promise<void> => {
-        if (toolName.length === 0) return;
-        if (!PATH_SESSION_TOOLS.has(toolName)) {
-          try {
-            session.askDecisions.remember(toolName, request.call?.arguments, decision, createPermissionRequestId());
-          } catch {
-            // Remembering is advisory and never changes the decision itself.
-          }
-        }
-        try {
-          pathApproval?.remember(decision);
-        } catch {
-          // A path-scope update never changes this call's human decision.
-        }
-        if (!SHELL_SESSION_TOOLS.has(toolName)) return;
-        const command = request.call?.arguments?.command;
-        if (typeof command !== "string" || command.trim().length === 0) return;
-        const units = await sessionCommandUnits(command, ctx.cwd);
-        if (units === undefined || request.signal.aborted) return;
-        try {
-          if (decision === "allow") {
-            const grants = suggestSessionCommandGrants(units);
-            if (grants.length > 0) session.commandGrants.remember(grants);
-          } else {
-            // A session deny must also retire an earlier family allow.
-            session.commandGrants.forget(units);
-          }
-        } catch {
-          // Family memory is advisory and never changes the decision itself.
-        }
-      };
-      let cancelPrompt: (() => void) | undefined;
-      let picked: string | undefined;
-      try {
-        picked = await ctx.ui.custom<string | undefined>((tui, theme, keybindings, done) => {
-          tui.setClearOnShrink(true);
-          let settled = false;
-          const finish = (value?: string): void => {
-            if (settled) return;
-            settled = true;
-            if (cancelPrompt !== undefined) request.signal.removeEventListener("abort", cancelPrompt);
-            done(value);
-          };
-          cancelPrompt = () => finish(undefined);
-          request.signal.addEventListener("abort", cancelPrompt, { once: true });
-          if (request.signal.aborted) finish(undefined);
-          const title = renderHumanTitle(promptRequest, ctx.cwd, (value) =>
-            theme.fg("warning", theme.bold(value)) + (theme.getFgAnsi?.("accent") ?? ""), text);
-          const preview = buildApprovalPreview(request, ctx.cwd, text);
-          return new HumanApprovalSelectorComponent(
-            title.split("\n"),
-            preview,
-            approvalPreviewTitle(request, text),
-            choices,
-            theme,
-            keybindings,
-            (option) => finish(option),
-            () => finish(undefined),
-            request.call.toolName === "write" || approvalPreviewTitle(request, text) === text.arguments ? [] : plainPreviewLines(request.call.arguments),
-            text,
-          );
-        });
-      } catch {
-        emit("cancel");
-        return unavailable;
-      } finally {
-        if (cancelPrompt !== undefined) request.signal.removeEventListener("abort", cancelPrompt);
-      }
-      if (request.signal.aborted) picked = undefined;
-      if (picked === text.approveOnce) {
-        emit("approve");
-        return { decision: "approve" };
-      }
-      if (picked === allowSessionChoice) {
-        await rememberSession("allow");
-        emit("approve");
-        return { decision: "approve" };
-      }
-      if (picked === text.deny) {
-        emit("deny");
-        return { decision: "deny", reason: { code: "HUMAN_DENIED", detail: "The user denied the request." } };
-      }
-      if (picked === denySessionChoice) {
-        await rememberSession("deny");
-        emit("deny");
-        return { decision: "deny", reason: { code: "HUMAN_DENIED", detail: "The user denied the request." } };
-      }
-      emit("cancel");
-      return { decision: "cancel" };
-    };
+  async select(request: HumanPromptRequest): Promise<HumanChoice> {
+    const { ctx, text } = this;
+    if (!ctx.hasUI || request.signal.aborted) return "cancel";
+    const scopeSuffix = request.scope === undefined ? "" : `: ${request.scope}`;
+    const allowSessionChoice = `${text.allowSession}${scopeSuffix}`;
+    const denySessionChoice = `${text.denySession}${scopeSuffix}`;
+    const choices = request.canRemember
+      ? [text.approveOnce, text.deny, allowSessionChoice, denySessionChoice]
+      : [text.approveOnce, text.deny];
+    let cancelPrompt: (() => void) | undefined;
+    let picked: string | undefined;
+    try {
+      picked = await ctx.ui.custom<string | undefined>((tui, theme, keybindings, done) => {
+        tui.setClearOnShrink(true);
+        let settled = false;
+        const finish = (value?: string): void => {
+          if (settled) return;
+          settled = true;
+          if (cancelPrompt !== undefined) request.signal.removeEventListener("abort", cancelPrompt);
+          done(value);
+        };
+        cancelPrompt = () => finish(undefined);
+        request.signal.addEventListener("abort", cancelPrompt, { once: true });
+        if (request.signal.aborted) finish(undefined);
+        const title = renderHumanTitle(request, ctx.cwd, (value) =>
+          theme.fg("warning", theme.bold(value)) + (theme.getFgAnsi?.("accent") ?? ""), text);
+        const preview = buildApprovalPreview(request, ctx.cwd, text);
+        return new HumanApprovalSelectorComponent(
+          title.split("\n"),
+          preview,
+          approvalPreviewTitle(request, text),
+          choices,
+          theme,
+          keybindings,
+          (option) => finish(option),
+          () => finish(undefined),
+          request.call.toolName === "write" || approvalPreviewTitle(request, text) === text.arguments ? [] : plainPreviewLines(request.call.arguments),
+          text,
+        );
+      });
+    } catch {
+      return "cancel";
+    } finally {
+      if (cancelPrompt !== undefined) request.signal.removeEventListener("abort", cancelPrompt);
+    }
+    return picked === text.approveOnce ? "approve"
+      : picked === allowSessionChoice ? "approve-session"
+      : picked === text.deny ? "deny"
+      : picked === denySessionChoice ? "deny-session"
+      : "cancel";
   }
+}

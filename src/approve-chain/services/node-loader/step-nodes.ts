@@ -13,16 +13,16 @@
  * fatal, keeps the audit line and owns the preparation's lifecycle.
  */
 import type { StepInput, StepState } from "#approve-chain/contracts";
-import type { ExecutionBaselinePort, NodeBinding, SessionReviewPort } from "#approve-chain/runtime/run-step-chain";
+import type { ExecutionBaselinePort, NodeBinding } from "#approve-chain/runtime/run-step-chain";
 import type { ReviewerMode } from "#approve-chain/services/context/types";
 import type { StepAnalysis } from "../tool-analysis/analysis-cache";
-import { createSessionMemoryNode } from "#approve-chain/nodes/session-memory";
+import { createSessionMemoryNode, type SessionMemory } from "#approve-chain/nodes/session-memory";
 import type { PolicyNodeOptions, SandboxRunCapability } from "#approve-chain/nodes/policy";
 import { createChainFrontBindings } from "#approve-chain/nodes/policy/bindings";
 import { createDefaultAssessmentResolver } from "#approve-chain/nodes/policy/assessment";
 import { normalizeToolTargets } from "#approve-chain/services/tool-analysis/access-intent/input-normalizer";
 import type { JudgmentInputs } from "#config/judgment-inputs";
-import { HumanApprovalNode } from "../../nodes/human";
+import { HumanApprovalNode, type HumanNodeOptions } from "../../nodes/human";
 import { AnalysisNode, type AnalysisPort } from "../../nodes/analysis/node";
 
 /**
@@ -58,7 +58,8 @@ export type StepPreparationResult =
   | { readonly kind: "failed"; readonly reason: string };
 
 export interface StepPreparationInput {
-  readonly human?: ConstructorParameters<typeof HumanApprovalNode>;
+  readonly human?: HumanNodeOptions;
+  readonly sessionMemory?: SessionMemory;
   readonly sessionId: string;
   readonly capture: StepInput;
   readonly publication: { readonly nodes: readonly NodeBinding[]; readonly judgmentInputs: JudgmentInputs };
@@ -71,7 +72,6 @@ export interface StepPreparationInput {
   readonly tempDir: string;
   readonly signal: AbortSignal;
   readonly selectedFileTargets?: Readonly<Record<string, { readonly requestedPath: string; readonly resolvedPath: string }>>;
-  readonly sessionReviews?: SessionReviewPort;
   /** The execution layer's per-call file reach; absent when the host cannot confine. */
   readonly executionBaseline?: ExecutionBaselinePort;
   readonly projectRules?: PolicyNodeOptions["projectRules"];
@@ -158,14 +158,14 @@ function assembleNodes(
     {
       node: createSessionMemoryNode({
         mode: input.mode,
-        ...(input.sessionReviews === undefined ? {} : { sessionReviews: input.sessionReviews }),
+        ...(input.sessionMemory === undefined ? {} : { memory: input.sessionMemory }),
       }),
       position: "post",
       priority: null,
     },
     ...postBindings,
     ...(input.human ? [{
-      node: new HumanApprovalNode(...input.human),
+      node: new HumanApprovalNode(input.human),
       position: "post" as const,
       priority: null,
     }] : []),

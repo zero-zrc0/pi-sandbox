@@ -6,7 +6,7 @@ import type {
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sentenceFor } from "../../src/approve-chain/contracts/decision-reasons";
-import { createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "../../src/sandbox/adapters/pi/tool-elevation";
+import { type SandboxBypassOptions, createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "../../src/sandbox/adapters/pi/tool-elevation";
 
 const TARGET = "bypass_test_plugin";
 const targetParameters = Type.Object({ marker: Type.String() });
@@ -58,21 +58,25 @@ function setup(options: {
   const recorded = vi.fn();
   const defaultExecute = vi.fn(async () => result);
   const validateElevation = vi.fn(() => true);
+  const reviewer = vi.fn<SandboxBypassOptions["reviewer"]>();
   const bypass = createSandboxBypass({
-    renderReason: sentenceFor,
+    reviewer,
     mode: () => mode,
-    policyRevision: () => policyRevision,
-    resolveHostTool: (name, schema) =>
-      controlled && name === TARGET && schema === targetParameters
-        ? targetDefinition
-        : undefined,
     recordExecution: recorded,
-    prepareElevation: (_name, args, tier) => ({
-      elevation: { tier },
-      arguments: args,
-    }),
-    executeDefault: defaultExecute,
-    validateElevation,
+    execution: {
+      renderReason: sentenceFor,
+      configurationRevision: () => policyRevision,
+      resolveHostTool: (name, schema) =>
+        controlled && name === TARGET && schema === targetParameters
+          ? targetDefinition
+          : undefined,
+      prepareElevation: (_name, args, tier) => ({
+        elevation: { tier },
+        arguments: args,
+      }),
+      executeDefault: defaultExecute,
+      validateElevation,
+    },
   });
   bypass.install(api);
 
@@ -103,6 +107,7 @@ function setup(options: {
   return {
     api,
     bypass,
+    reviewer,
     context,
     execute,
     recorded,
@@ -122,7 +127,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("one-time sandbox bypass tool", () => {
   it("accepts an explicit Default request without a prior permission denial", async () => {
     const test = setup({ tier: "default" });
-    test.bypass.setReviewer(async (input) => {
+    test.reviewer.mockImplementation(async (input) => {
       expect(input.elevation?.tier).toBe("default");
       return undefined;
     });
@@ -143,7 +148,7 @@ describe("one-time sandbox bypass tool", () => {
     expect(test.bypass.tool.parameters.properties).toHaveProperty("tier");
     expect(test.bypass.tool.parameters.properties).not.toHaveProperty("scope");
     const original = test.requestInput();
-    test.bypass.setReviewer(async (input) => {
+    test.reviewer.mockImplementation(async (input) => {
       expect(input.targetToolName).toBe(TARGET);
       expect(input.toolDescription).toBe(TARGET);
       expect(input.arguments).toEqual({ marker: "fixed" });
@@ -174,12 +179,12 @@ describe("one-time sandbox bypass tool", () => {
   it("rejects unregistered targets and binds changed arguments", async () => {
     const untrusted = setup({ controlled: false });
     const reviewer = vi.fn(async () => undefined);
-    untrusted.bypass.setReviewer(reviewer);
+    untrusted.reviewer.mockImplementation(reviewer);
     await expect(untrusted.execute()).rejects.toThrow("Host execution is not available for this call.");
     expect(reviewer).not.toHaveBeenCalled();
 
     const differentArguments = setup();
-    differentArguments.bypass.setReviewer(async (input) => {
+    differentArguments.reviewer.mockImplementation(async (input) => {
       expect(input.arguments).toEqual({ marker: "changed" });
       return undefined;
     });
@@ -208,19 +213,19 @@ describe("one-time sandbox bypass tool", () => {
 
   it("does not execute after a denied or failed approval", async () => {
     const denied = setup();
-    denied.bypass.setReviewer(async () => ({ block: true, reason: "Human denied." }));
+    denied.reviewer.mockImplementation(async () => ({ block: true, reason: "Human denied." }));
     await expect(denied.execute()).rejects.toThrow("Human denied.");
     expect(denied.targetExecute).not.toHaveBeenCalled();
 
     const failedReview = setup();
-    failedReview.bypass.setReviewer(async () => { throw new Error("reviewer-timeout"); });
+    failedReview.reviewer.mockImplementation(async () => { throw new Error("reviewer-timeout"); });
     await expect(failedReview.execute()).rejects.toThrow("The approval check failed.");
     expect(failedReview.targetExecute).not.toHaveBeenCalled();
   });
 
   it("binds an explicit request to its session and rejects cancellation", async () => {
     const wrongSession = setup();
-    wrongSession.bypass.setReviewer(async () => {
+    wrongSession.reviewer.mockImplementation(async () => {
       wrongSession.setSessionId("other-session");
       return undefined;
     });
@@ -230,7 +235,7 @@ describe("one-time sandbox bypass tool", () => {
     expect(wrongSession.getActiveTools()).toEqual([SANDBOX_BYPASS_TOOL_NAME]);
 
     const cancelled = setup();
-    cancelled.bypass.setReviewer(async () => undefined);
+    cancelled.reviewer.mockImplementation(async () => undefined);
     const abort = new AbortController();
     abort.abort();
     await expect(cancelled.execute("bypass-call", abort.signal)).rejects.toThrow("Operation aborted");
@@ -239,7 +244,7 @@ describe("one-time sandbox bypass tool", () => {
 
   it("records thrown target outcomes as unknown without retrying", async () => {
     const test = setup();
-    test.bypass.setReviewer(async () => undefined);
+    test.reviewer.mockImplementation(async () => undefined);
     test.targetExecute.mockRejectedValueOnce(new Error("target-result-unknown"));
 
     await expect(test.execute()).rejects.toThrow("target-result-unknown");
@@ -253,7 +258,7 @@ describe("one-time sandbox bypass tool", () => {
 
   it("refuses a target whose canonical scope changed during approval", async () => {
     const test = setup();
-    test.bypass.setReviewer(async () => {
+    test.reviewer.mockImplementation(async () => {
       test.validateElevation.mockReturnValue(false);
       return undefined;
     });
@@ -263,7 +268,7 @@ describe("one-time sandbox bypass tool", () => {
 
   it("returns a completed target result when execution recording fails", async () => {
     const test = setup();
-    test.bypass.setReviewer(async () => undefined);
+    test.reviewer.mockImplementation(async () => undefined);
     test.recorded.mockImplementation(() => { throw new Error("audit-unavailable"); });
 
     await expect(test.execute()).resolves.toBe(result);
@@ -276,7 +281,7 @@ describe("one-time sandbox bypass tool", () => {
     test.setMode("read-only");
     test.bypass.syncMode("read-only");
     expect(test.getActiveTools()).toContain(SANDBOX_BYPASS_TOOL_NAME);
-    test.bypass.setReviewer(async (input) => {
+    test.reviewer.mockImplementation(async (input) => {
       expect(input.elevation?.tier).toBe("default");
       return undefined;
     });
@@ -299,7 +304,7 @@ describe("one-time sandbox bypass tool", () => {
 
   it("allows an approved exact Host request in read-only without changing mode", async () => {
     const test = setup({ mode: "read-only" });
-    test.bypass.setReviewer(async (input) => {
+    test.reviewer.mockImplementation(async (input) => {
       expect(input.elevation?.tier).toBe("host");
       return undefined;
     });
@@ -310,7 +315,7 @@ describe("one-time sandbox bypass tool", () => {
 
   it("uses the original executor for controlled tools, including hidden built-ins", async () => {
     const test = setup({ controlled: true, exposure: "hidden" });
-    test.bypass.setReviewer(async () => undefined);
+    test.reviewer.mockImplementation(async () => undefined);
     await expect(test.execute()).resolves.toBe(result);
     expect(test.targetExecute).toHaveBeenCalledTimes(1);
   });

@@ -1,20 +1,20 @@
 /** Compile one effective configuration and start its approval nodes. */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getActiveAgentName } from "./active-agent";
-import { assembleModelNodes, captureModelRegistry, type ApproverConfig } from "./model-nodes";
-import { notify } from "./permission-ui";
-import { reviewerThinking } from "./reviewer-thinking";
-import type { SessionRuntime } from "./session/runtime";
+import { assembleModelNodes, captureModelRegistry, type ApproverConfig } from "../review/model-nodes";
+import { notify } from "../ui/permission-ui";
+import { reviewerThinking } from "../review/reviewer-thinking";
+import type { SessionRuntime } from "./runtime";
 import type {
   PermissionPublication,
   PublicationFactoryInput,
   PublicationFactoryPort,
-} from "./extension-ports";
+} from "../pi/extension-ports";
 import { createLlmApproverNode } from "#approve-chain/nodes/llm-approver";
 import { createClassifierApproverNode } from "#approve-chain/nodes/classifier-approver";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
-import { isReviewDebugEnabled } from "../review-debug";
-import { boundedDebugPayload } from "../review-debug";
+import { isReviewDebugEnabled } from "../../review-debug";
+import { boundedDebugPayload } from "../../review-debug";
 import { compileJudgmentInputs } from "#config/judgment-inputs";
 import type { ApprovalChainConfigOwner, ApprovalChainConfigSnapshot } from "#config/owner";
 import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
@@ -23,7 +23,7 @@ import type { PolicyLoaderView } from "#config/policy-loader";
 
 export interface PublicationFactoryDeps {
   /** The session runtime of this context, created on first use. */
-  readonly resolveRuntime: (ctx: ExtensionContext) => SessionRuntime;
+  readonly sessions: { get(ctx: ExtensionContext): SessionRuntime };
   readonly agentDir: string;
   readonly reviewDebug: (event: Record<string, unknown>) => void;
   readonly isReviewDebugEnabledForSession: (sessionId: string) => boolean;
@@ -42,9 +42,6 @@ export function createPolicyIntentRevision(): (runtime: object, view: PolicyLoad
   };
 }
 
-export function createPublicationFactory(deps: PublicationFactoryDeps): PublicationFactoryPort {
-  const runtimeFor = (ctx: ExtensionContext): SessionRuntime => deps.resolveRuntime(ctx);
-  const intentRevision = createPolicyIntentRevision();
 function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>["config"]["approver"]): ApproverConfig {
   const judge = config.judge;
   return {
@@ -91,11 +88,14 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
             }),
   };
 }
+
+export function createPublicationFactory(deps: PublicationFactoryDeps): PublicationFactoryPort {
+  const intentRevision = createPolicyIntentRevision();
   const reviewDebug = deps.reviewDebug;
 
   const publications: PublicationFactoryPort = {
     prepareReload(ctx: ExtensionContext, sessionId: string) {
-      const runtime = runtimeFor(ctx);
+      const runtime = deps.sessions.get(ctx);
       let candidate;
       try {
         candidate = runtime.owner.update({ sessionId });
@@ -114,16 +114,16 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
       };
     },
     setMode(ctx, mode) {
-      const runtime = runtimeFor(ctx);
+      const runtime = deps.sessions.get(ctx);
       runtime.owner.setSessionMode(runtime.id, mode);
     },
     didReload(ctx: ExtensionContext) {
-      const runtime = runtimeFor(ctx);
+      const runtime = deps.sessions.get(ctx);
       runtime.reportConfig.report();
       runtime.reportPolicy.report(getActiveAgentName(ctx) ?? "");
     },
     async publish(input: PublicationFactoryInput): Promise<PermissionPublication> {
-      const runtime = runtimeFor(input.ctx);
+      const runtime = deps.sessions.get(input.ctx);
       const snapshot = input.configuration as ApprovalChainConfigSnapshot | undefined ??
         runtime.owner.snapshot({ sessionId: runtime.id });
       if (snapshot.source === "invalid") throw new Error("approval configuration is invalid");
@@ -152,8 +152,7 @@ function modelApprover(config: ReturnType<ApprovalChainConfigOwner["snapshot"]>[
         approver: modelApprover(snapshot.config.approver),
         registry: modelRegistry,
         context: input.session.context,
-        resolveSession: input.session.resolveSession,
-        verifyFacts: input.session.verifyFacts,
+        evidence: input.session.evidence,
         ...(snapshot.config.learning.enabled && input.session.learning !== undefined ? { learning: input.session.learning } : {}),
         ...(snapshot.config.learning.enabled && input.session.projectRules !== undefined ? { projectRules: input.session.projectRules } : {}),
         complete: async (model, context, options) => {

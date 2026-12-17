@@ -11,7 +11,7 @@ import {
   type StepState,
 } from "#approve-chain/contracts";
 import { createSessionMemoryNode } from "#approve-chain/nodes/session-memory";
-import type { SessionReviewPort } from "#approve-chain/runtime/run-step-chain";
+import type { SessionMemory } from "#approve-chain/nodes/session-memory";
 import { BUILTIN_SESSION_MEMORY_NODE } from "#approve-chain/nodes/ids";
 
 const ARGS = { command: "example" };
@@ -82,12 +82,16 @@ async function runMemory(
   state: StepState,
   options: {
     readonly mode?: "default" | "auto-review" | "read-only" | "full-access";
-    readonly sessionReviews?: SessionReviewPort;
+    readonly read?: SessionMemory["askDecisions"]["read"];
   } = {},
 ): Promise<MemoryRun> {
   const node = createSessionMemoryNode({
     mode: options.mode ?? "default",
-    ...(options.sessionReviews === undefined ? {} : { sessionReviews: options.sessionReviews }),
+    ...(options.read === undefined ? {} : { memory: {
+      sessionId: "session-1", cwd: process.cwd(), audit: () => undefined,
+      askDecisions: { read: options.read },
+      commandGrants: { size: 0, matches: () => false },
+    } }),
   });
   const result = await node.evaluate({ state } as never, {} as never);
   const applied = applyNodeResult(state, {
@@ -111,7 +115,7 @@ async function runMemory(
 describe("session-memory node: approvals", () => {
   it("resolves a remembered ask to allow without touching the rule decision", async () => {
     const state = withDecision(prepare(), "ask");
-    const run = await runMemory(state, { sessionReviews: async () => ({ decision: "approve" }) });
+    const run = await runMemory(state, { read: () => ({ requestId: "remembered", decision: "allow" }) });
 
     // The rule decision is never stamped or rewritten; only a review is added.
     expect(run.decisions).toEqual([]);
@@ -122,7 +126,7 @@ describe("session-memory node: approvals", () => {
 
   it("does not approve an escalated call with memory", async () => {
     const state = withDecision(prepare(), "escalate");
-    const run = await runMemory(state, { sessionReviews: async () => ({ decision: "approve" }) });
+    const run = await runMemory(state, { read: () => ({ requestId: "remembered", decision: "allow" }) });
 
     expect(run.reviews).toBeUndefined();
     expect(run.state.calls[0]?.review).toBeUndefined();
@@ -131,7 +135,7 @@ describe("session-memory node: approvals", () => {
 
   it("submits only reviews, never decisions", async () => {
     const state = withDecision(prepare(), "ask");
-    const run = await runMemory(state, { sessionReviews: async () => ({ decision: "deny", reason: { code: "HUMAN_DENIED" } }) });
+    const run = await runMemory(state, { read: () => ({ requestId: "remembered", decision: "deny", reason: { code: "HUMAN_DENIED" } }) });
     expect(run.decisions).toEqual([]);
   });
 });
@@ -139,17 +143,17 @@ describe("session-memory node: approvals", () => {
 describe("session-memory node: denials", () => {
   it("denies an ask call from memory", async () => {
     const state = withDecision(prepare(), "ask");
-    const run = await runMemory(state, { sessionReviews: async () => ({ decision: "deny" }) });
+    const run = await runMemory(state, { read: () => ({ requestId: "remembered", decision: "deny" }) });
 
     expect(run.state.calls[0]?.review).toMatchObject({ decision: "deny", nodeId: "builtin/session-memory" });
     // A memory deny without a reason defaults to HUMAN_DENIED.
-    expect(run.state.calls[0]?.review?.reason).toEqual({ code: "HUMAN_DENIED" });
+    expect(run.state.calls[0]?.review?.reason).toEqual({ code: "HUMAN_DENIED", detail: "A previous decision denied this call." });
     expect(run.summary?.decision).toBe("deny");
   });
 
   it("denies an escalated call from memory", async () => {
     const state = withDecision(prepare(), "escalate");
-    const run = await runMemory(state, { sessionReviews: async () => ({ decision: "deny" }) });
+    const run = await runMemory(state, { read: () => ({ requestId: "remembered", decision: "deny" }) });
 
     // Memory may deny an escalation even though it may not approve one.
     expect(run.state.calls[0]?.review?.decision).toBe("deny");
@@ -159,7 +163,7 @@ describe("session-memory node: denials", () => {
   it("keeps a memory-supplied denial reason", async () => {
     const state = withDecision(prepare(), "ask");
     const run = await runMemory(state, {
-      sessionReviews: async () => ({ decision: "deny", reason: { code: "RULE_DENIED", detail: "remembered" } }),
+      read: () => ({ requestId: "remembered", decision: "deny", reason: { code: "RULE_DENIED", detail: "remembered" } }),
     });
     expect(run.state.calls[0]?.review?.reason).toEqual({ code: "RULE_DENIED", detail: "remembered" });
   });
@@ -168,8 +172,8 @@ describe("session-memory node: denials", () => {
 describe("session-memory node: disabled and absent memory", () => {
   it("consults nothing in full-access", async () => {
     const state = withDecision(prepare(), "ask");
-    const port = vi.fn(async () => ({ decision: "approve" as const }));
-    const run = await runMemory(state, { mode: "full-access", sessionReviews: port });
+    const port = vi.fn(() => ({ requestId: "remembered", decision: "allow" as const }));
+    const run = await runMemory(state, { mode: "full-access", read: port });
 
     expect(port).not.toHaveBeenCalled();
     expect(run.reviews).toBeUndefined();
@@ -186,7 +190,7 @@ describe("session-memory node: disabled and absent memory", () => {
   it("treats a failing memory as no opinion", async () => {
     const state = withDecision(prepare(), "ask");
     const run = await runMemory(state, {
-      sessionReviews: async () => {
+      read: () => {
         throw new Error("memory-unavailable");
       },
     });
@@ -206,8 +210,8 @@ describe("session-memory node: call eligibility", () => {
     });
     if (!reviewed.ok) throw new Error(`seed review failed: ${reviewed.reason}`);
     state = reviewed.state;
-    const port = vi.fn(async () => ({ decision: "deny" as const }));
-    const run = await runMemory(state, { sessionReviews: port });
+    const port = vi.fn(() => ({ requestId: "remembered", decision: "deny" as const }));
+    const run = await runMemory(state, { read: port });
 
     expect(port).not.toHaveBeenCalled();
     expect(run.reviews).toBeUndefined();
@@ -215,8 +219,8 @@ describe("session-memory node: call eligibility", () => {
 
   it("skips an already denied call", async () => {
     const state = withDecision(prepare(), "deny");
-    const port = vi.fn(async () => ({ decision: "approve" as const }));
-    const run = await runMemory(state, { sessionReviews: port });
+    const port = vi.fn(() => ({ requestId: "remembered", decision: "allow" as const }));
+    const run = await runMemory(state, { read: port });
 
     expect(port).not.toHaveBeenCalled();
     expect(run.reviews).toBeUndefined();
@@ -225,8 +229,8 @@ describe("session-memory node: call eligibility", () => {
 
   it("passes the parent call id through the memory request", async () => {
     const state = withDecision(prepare({ parentToolCallId: "codemode-outer" }), "ask");
-    const port = vi.fn(async () => ({ decision: "approve" as const }));
-    await runMemory(state, { sessionReviews: port });
+    const port = vi.fn(() => ({ requestId: "remembered", decision: "allow" as const }));
+    await runMemory(state, { read: port });
     expect(port).toHaveBeenCalledWith(expect.objectContaining({ parentToolCallId: "codemode-outer" }));
   });
 });

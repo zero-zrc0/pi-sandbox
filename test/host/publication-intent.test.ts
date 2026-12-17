@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { PolicyLoaderView } from "#config/policy-loader";
-import { createPolicyIntentRevision } from "../../src/host/publication";
+import { createPolicyIntentRevision } from "../../src/host/session/publication";
 
 it("tracks effective policy revisions independently for each session", () => {
   const revision = createPolicyIntentRevision();

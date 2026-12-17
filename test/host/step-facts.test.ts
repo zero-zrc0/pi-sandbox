@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReviewStepManifest } from "#approve-chain/services/context/types";
-import { stepInputForEvent, type StepFactsEvent } from "../../src/host/step-facts";
+import { stepInputForEvent, type StepFactsEvent } from "../../src/host/review/step-facts";
 
 const run = { toolCallId: "run", toolName: "bash", arguments: { command: "pwd" } };
 const read = { toolCallId: "read", toolName: "read", arguments: { path: "notes.txt" } };

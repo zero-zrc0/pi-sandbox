@@ -191,7 +191,7 @@ function setup(
   };
   const execution = createControlledExecution({
     agentDir: layout.agent,
-    runtime: () => runtimeState,
+    runtime: { state: () => runtimeState },
     snapshot: (snapshotCtx: ExtensionContext) => {
       const id = snapshotCtx.sessionManager.getSessionId();
       return (sessionOwners.get(id) ?? owner).snapshot({ sessionId: id });
@@ -258,7 +258,7 @@ describe("production controlled execution boundary", () => {
       manifest: { version: "1.0.0", backendId: "backend-a" }, source: "managed", files: {} } } as unknown as SandboxRuntimeState;
     const execution = createControlledExecution({
       snapshot: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }),
-      runtime: () => runtime,
+      runtime: { state: () => runtime },
     });
     const initial = execution.configurationRevision(rig.ctx);
     runtime = structuredClone(runtime);
@@ -461,23 +461,16 @@ describe("production controlled execution boundary", () => {
     const workspace = rig.execution.sessionWorkspace(rig.ctx);
     const target = join(workspace, "one-call.txt");
     const bypass = createSandboxBypass({
-      renderReason: rig.execution.renderReason,
+      execution: rig.execution,
+      reviewer: async input => {
+        expect(input.elevation).toEqual({ tier: "default" });
+        expect(input.arguments).toEqual({ path: target, content: "approved once" });
+        return undefined;
+      },
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
-      policyRevision: ctx => rig.execution.configurationRevision(ctx),
-      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
-      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
-      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
-      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
-      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
     bypass.install(rig.api);
-    bypass.setReviewer(async input => {
-      expect(input.elevation).toEqual({ tier: "default" });
-      expect(input.arguments).toEqual({ path: target, content: "approved once" });
-      return undefined;
-    });
 
     const result = await bypass.tool.execute("default-once", {
       reason: "save this session artifact",
@@ -508,28 +501,21 @@ describe("production controlled execution boundary", () => {
   it("executes an approved Default elevation using the snapshot held across reload", async () => {
     const rig = setup("read-only");
     const target = join(rig.execution.sessionWorkspace(rig.ctx), "pinned-elevation.txt");
+    let oldDispose: ReturnType<typeof vi.spyOn> | undefined;
     const bypass = createSandboxBypass({
-      renderReason: rig.execution.renderReason,
+      execution: rig.execution,
+      reviewer: async () => {
+        oldDispose = vi.spyOn(rig.controllers[0]!, "dispose");
+        writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "full-access", experimental: { sandboxEnabled: true } }));
+        rig.owner.reload({ sessionId: "controlled-session" });
+        rig.execution.configurationChanged("controlled-session");
+        expect(oldDispose).not.toHaveBeenCalled();
+        return undefined;
+      },
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
-      policyRevision: ctx => rig.execution.configurationRevision(ctx),
-      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
-      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
-      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
-      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
-      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
     bypass.install(rig.api);
-    let oldDispose: ReturnType<typeof vi.spyOn> | undefined;
-    bypass.setReviewer(async () => {
-      oldDispose = vi.spyOn(rig.controllers[0]!, "dispose");
-      writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "full-access", experimental: { sandboxEnabled: true } }));
-      rig.owner.reload({ sessionId: "controlled-session" });
-      rig.execution.configurationChanged("controlled-session");
-      expect(oldDispose).not.toHaveBeenCalled();
-      return undefined;
-    });
     const result = await bypass.tool.execute("elevation-before-reload", {
       reason: "write the requested file", toolName: "write", arguments: { path: target, content: "old snapshot" }, tier: "default",
     }, undefined, undefined, rig.ctx);
@@ -543,19 +529,12 @@ describe("production controlled execution boundary", () => {
     const rig = setup("read-only");
     const target = join(rig.execution.sessionWorkspace(rig.ctx), "pinned-registration.txt");
     const bypass = createSandboxBypass({
-      renderReason: rig.execution.renderReason,
+      execution: rig.execution,
+      reviewer: async () => { rig.sources.set("write", join(rig.layout.workspace, "replacement.ts")); return undefined; },
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
-      policyRevision: ctx => rig.execution.configurationRevision(ctx),
-      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      pinExecution: (ctx, callId, name) => rig.execution.pinElevation(ctx, callId, name),
-      releaseExecution: (ctx, callId) => rig.execution.releaseElevation(ctx, callId),
-      prepareElevation: (name, args, tier, ctx, callId) => rig.execution.prepareElevation(name, args, tier, ctx, callId),
-      validateElevation: (name, original, args, elevation, ctx, callId) => rig.execution.validateElevation(name, original, args, elevation, ctx, callId),
-      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
     bypass.install(rig.api);
-    bypass.setReviewer(async () => { rig.sources.set("write", join(rig.layout.workspace, "replacement.ts")); return undefined; });
     const result = await bypass.tool.execute("elevation-registration", { reason: "save the artifact", toolName: "write",
       arguments: { path: target, content: "captured" }, tier: "default" }, undefined, undefined, rig.ctx);
     expect(result.isError, JSON.stringify(result)).not.toBe(true);
@@ -1071,22 +1050,15 @@ describe("production controlled execution boundary", () => {
     expect(existsSync(target)).toBe(false);
 
     const bypass = createSandboxBypass({
-      renderReason: rig.execution.renderReason,
+      execution: rig.execution,
+      reviewer: async input => {
+        expect(input.elevation.tier).toBe("host");
+        return undefined;
+      },
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
-      policyRevision: ctx => rig.execution.configurationRevision(ctx),
-      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
-      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
-      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
-      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
-      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
     bypass.install(rig.api);
-    bypass.setReviewer(async input => {
-      expect(input.elevation.tier).toBe("host");
-      return undefined;
-    });
 
     try {
       const result = await bypass.tool.execute("approved-host-request", {
@@ -1116,20 +1088,6 @@ describe("production controlled execution boundary", () => {
     symlinkSync(firstTarget, alias, process.platform === "win32" ? "junction" : "dir");
     const requestedPath = join(alias, "output.txt");
     const failures: unknown[] = [];
-    const bypass = createSandboxBypass({
-      renderReason: rig.execution.renderReason,
-      mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
-      policyRevision: ctx => rig.execution.configurationRevision(ctx),
-      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
-      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
-      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
-      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
-      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
-      recordExecution: event => rig.records.push(event),
-      recordHostCheckFailure: event => failures.push(event),
-    });
-    bypass.install(rig.api);
     const reviewer = vi.fn(async (input) => {
       expect(input.toolDescription).toContain("Write");
       expect(input.originalArguments).toEqual({ path: requestedPath, content: "approved" });
@@ -1139,7 +1097,14 @@ describe("production controlled execution boundary", () => {
       symlinkSync(secondTarget, alias, process.platform === "win32" ? "junction" : "dir");
       return undefined;
     });
-    bypass.setReviewer(reviewer);
+    const bypass = createSandboxBypass({
+      execution: rig.execution,
+      reviewer,
+      mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
+      recordExecution: event => rig.records.push(event),
+      recordHostCheckFailure: event => failures.push(event),
+    });
+    bypass.install(rig.api);
 
     await expect(bypass.tool.execute("changed-symlink-target", {
       reason: "write the requested output",
@@ -1165,22 +1130,15 @@ describe("production controlled execution boundary", () => {
       ? `Set-Content -NoNewline -LiteralPath '${target}' -Value 'host approved'`
       : `printf 'host approved' > '${target}'`;
     const bypass = createSandboxBypass({
-      renderReason: rig.execution.renderReason,
+      execution: rig.execution,
+      reviewer: async input => {
+        expect(input.elevation.tier).toBe("host");
+        return undefined;
+      },
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
-      policyRevision: ctx => rig.execution.configurationRevision(ctx),
-      resolveHostTool: (name, schema) => rig.execution.resolveHostTool(name, schema),
-      pinExecution: (ctx, toolCallId) => rig.execution.pinElevation(ctx, toolCallId),
-      releaseExecution: (ctx, toolCallId) => rig.execution.releaseElevation(ctx, toolCallId),
-      prepareElevation: (name, args, tier, ctx, toolCallId) => rig.execution.prepareElevation(name, args, tier, ctx, toolCallId),
-      validateElevation: (name, originalArgs, args, elevation, ctx, toolCallId) => rig.execution.validateElevation(name, originalArgs, args, elevation, ctx, toolCallId),
-      executeDefault: (input, signal, onUpdate, ctx) => rig.execution.executeDefault(input, signal, onUpdate, ctx),
       recordExecution: event => rig.records.push(event),
     });
     bypass.install(rig.api);
-    bypass.setReviewer(async input => {
-      expect(input.elevation.tier).toBe("host");
-      return undefined;
-    });
 
     try {
       const result = await bypass.tool.execute("approved-shell-host-request", {

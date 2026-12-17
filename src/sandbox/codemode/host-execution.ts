@@ -42,8 +42,10 @@ export interface CodemodeHostToolExecutorOptions {
   };
   readonly resolveBackend: (context: ExtensionToolContext, toolCallId: string) => CodemodeRuntimeBackend;
   readonly resolveSensitivePaths?: (context: ExtensionToolContext, toolCallId: string) => readonly SensitivePath[];
-  readonly getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
-  readonly getToolGuidelines?: (toolName: string) => readonly string[];
+  readonly getToolInfo?: (toolName: string) => {
+    readonly namespace?: ToolNamespace;
+    readonly promptGuidelines?: readonly string[];
+  } | undefined;
   readonly appendEntry?: (customType: string, data: unknown) => void;
   readonly captureValidityGuard?: (context: ExtensionToolContext) => () => boolean;
   readonly modelsEnabled?: boolean;
@@ -423,7 +425,7 @@ export function createCodemodeHostToolExecutor(
     if (signal?.aborted) abortExecution();
     else signal?.addEventListener("abort", abortExecution, { once: true });
     const sessionId = context.sessionManager.getSessionId();
-    const isCurrent = options.captureValidityGuard?.(context) ?? (() => true);
+    const isCurrent = options.captureValidityGuard?.(context) ?? (() => context.sessionManager.getSessionId() === sessionId);
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
     const running: ActiveCodemodeExecution = { controller: executionController, done, finish };
@@ -581,9 +583,10 @@ export function createCodemodeHostToolExecutor(
 
     const namespaces = new Map<string, ToolNamespace>();
     const sandboxTools: CodemodeTool[] = callable.map(tool => {
-      const namespace = options.getToolNamespace?.(tool.name);
+      const info = options.getToolInfo?.(tool.name);
+      const namespace = info?.namespace;
       if (namespace) namespaces.set(tool.name, namespace);
-      const guidelines = options.getToolGuidelines?.(tool.name) ?? [];
+      const guidelines = info?.promptGuidelines ?? [];
       const description = guidelines.some(guideline => guideline.trim())
         ? `${tool.description.trim()}\n\n${guidelines.flatMap(guideline => guideline.trim() ? [`- ${guideline.trim()}`] : []).join("\n")}`
         : tool.description;

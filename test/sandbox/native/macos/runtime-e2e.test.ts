@@ -85,7 +85,7 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
       agentDir,
       registrationPath: extensionSource,
       snapshot: (snapshotCtx: ExtensionContext) => owner.snapshot({ sessionId: snapshotCtx.sessionManager.getSessionId() }),
-      runtime: () => manager.state(),
+      runtime: manager,
       mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
     });
     execution.install(api);

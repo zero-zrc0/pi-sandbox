@@ -1,8 +1,8 @@
 import { checkedStep } from "#approve-chain-test/step-fixture";
 import { withCallAnalysis } from "#approve-chain/runtime/call-analysis";
 import { prepareAnalyzedCalls } from "#approve-chain/contracts/prepare";
-import { HumanApprovalNode } from "#approve-chain/nodes/human";
-import type { HumanApprover, NodeBinding, Step } from "#approve-chain/runtime/run-step-chain";
+import { HumanApprovalNode, type HumanUI } from "#approve-chain/nodes/human";
+import type { NodeBinding, Step } from "#approve-chain/runtime/run-step-chain";
 import { describe, expect, it, vi } from "vitest";
 import { runStepChain as executeChain, orderChainNodes } from "../../src/approve-chain/runtime/run-step-chain";
 import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
@@ -12,7 +12,7 @@ import { ApprovalNode } from "../../src/sdk";
 function runStepChain({ human, nodes, units, capture, analyze, audit, ...input }: Omit<Step, "state"> & {
   capture: import("#approve-chain/contracts").StepInput;
   nodes: readonly NodeBinding[];
-  human?: HumanApprover;
+  human?: HumanUI["select"];
   analyze?: (call: Step["state"]["calls"][number]) => Step["state"]["calls"][number];
   audit?: { write(event: ApprovalChainAuditEvent): void };
   units: readonly { toolCallId: string; unitId: string; reason: string }[];
@@ -27,7 +27,7 @@ function runStepChain({ human, nodes, units, capture, analyze, audit, ...input }
   if (!prepared.ok) return Promise.resolve({ ok: false as const, reason: "prepare-failed" as const, detail: prepared.reason });
   const state = analyze === undefined ? prepared.state : Object.freeze({ ...prepared.state, calls: Object.freeze(prepared.state.calls.map(analyze)) });
   return withStepAudit(audit?.write, () => executeChain({ step: { ...input, state }, nodes: human === undefined ? nodes : [
-    ...nodes, { node: new HumanApprovalNode(human), position: "post", priority: null },
+    ...nodes, { node: new HumanApprovalNode({ ui: { select: human }, cwd: process.cwd() }), position: "post", priority: null },
   ] }));
 }
 
@@ -288,7 +288,7 @@ describe("step facts", () => {
       })),
       human: (request) => {
         observed.push(request.call);
-        return { decision: "deny", reason: { code: "HUMAN_DENIED" } };
+        return "deny";
       },
     });
     expect(result.ok).toBe(true);
@@ -326,7 +326,7 @@ describe("approval audit", () => {
       calls: createStepCalls(capture.capture, { cwd: "/workspace",
         invalidReason: () => undefined, onProduced: () => undefined,
         onFinal: () => { events.push({ kind: "delivery" }); delivered = true; } }),
-      human: async () => { await gate; return { decision: "deny" as const, reason: { code: "HUMAN_DENIED" as const } }; },
+      human: async () => { await gate; return "deny" as const; },
     };
     const run = runStepChain(input);
     for (let index = 0; index < 50 && !delivered; index += 1) await Promise.resolve();
@@ -348,7 +348,7 @@ describe("per-call delivery", () => {
     });
     const capture = checkedStep({ stepKey: "human-step", sessionId: "session", sourceEntryId: "entry", manifestRevision: 0, complete: true, directCalls: calls });
     if (!capture.ok) throw new Error("valid batch was rejected");
-    const responses = new Map<string, (value: { decision: "approve" | "deny"; reason?: { code: "HUMAN_DENIED" } }) => void>();
+    const responses = new Map<string, (value: "approve" | "deny") => void>();
     const preparedCalls = createStepCalls(capture.capture, { cwd: "/workspace",
       invalidReason: () => undefined, onProduced: () => undefined });
     const first = preparedCalls.get("a")!.call.claim();
@@ -366,11 +366,11 @@ describe("per-call delivery", () => {
     });
     for (let index = 0; index < 50 && responses.size < 2; index += 1) await Promise.resolve();
     expect(responses.size).toBe(2);
-    responses.get("b")!({ decision: "approve" });
+    responses.get("b")!("approve");
     for (let index = 0; index < 50 && !secondFinished; index += 1) await Promise.resolve();
     expect(secondFinished).toBe(true);
     expect((await second).decision).toBe("allow");
-    responses.get("a")!({ decision: "deny", reason: { code: "HUMAN_DENIED" } });
+    responses.get("a")!("deny");
     expect((await first).decision).toBe("deny");
     expect((await run).ok).toBe(true);
   });
@@ -487,7 +487,7 @@ describe("human review endings", () => {
   });
 
   it("records a cancelled prompt as a denial", async () => {
-    const result = await runStepChain({ ...input(), human: () => ({ decision: "cancel" }) });
+    const result = await runStepChain({ ...input(), human: () => "cancel" });
     expect(result).toMatchObject({ ok: true, status: "completed", pendingToolCallIds: [],
       results: [{ toolCallId: "a", decision: "allow" }, { toolCallId: "b", decision: "deny" }] });
   });

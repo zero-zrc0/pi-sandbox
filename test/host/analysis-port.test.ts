@@ -13,7 +13,7 @@ import type { JudgmentInputs } from "#config/judgment-inputs";
 import type { Rule } from "#approve-chain/services/policy/rule";
 import { createRuleEvaluator } from "#approve-chain/services/policy/rule";
 import { pathFlavorForPlatform } from "#approve-chain/services/path/path-flavor";
-import { createAnalysisPort } from "../../src/host/analysis-port";
+import { createAnalysisPort } from "../../src/host/review/analysis-port";
 import type { SessionRuntime } from "../../src/host/session/runtime";
 
 const CWD = "/workspace/project";

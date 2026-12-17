@@ -1,3 +1,4 @@
+import type { ReviewEvidence } from "#approve-chain/services/context/review-evidence";
 import type { AnalysisPort } from "#approve-chain/nodes/analysis/node";
 import type {
   ExtensionAPI,
@@ -14,38 +15,33 @@ import type {
 import type {
   ReviewerContextStore,
   ReviewerLearningLifecycle,
-  ReviewerSessionFacts,
   ReviewerSessionMemory,
   ReviewView,
 } from "#approve-chain/services/context";
 import type {
-  HumanApprover,
-  NodeBinding,
   RunStepChainInput,
   ChainCompletion,
   RunStepChainResult,
 } from "#approve-chain/runtime/run-step-chain";
-import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
-import type { ProjectRulesPort } from "./model-nodes";
+import type { ProjectRulesPort } from "../review/model-nodes";
 import type { PolicyNodeOptions, SandboxRunCapability } from "#approve-chain/nodes/policy";
 import type { StepOutcome, StepRunnerLearningPort } from "#approve-chain/index";
-import type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session/state";
-import type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
-import type { HumanSelectionPort, SessionPathApproval, SessionPathApprovalRequest } from "./human-approval";
-import type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "./sandbox-bypass-review";
+import type { PermissionMode, PermissionPublication, HostState } from "../session/state";
+import type { SandboxPort } from "../review/call-review";
+import type { HumanUI, PathSession } from "#approve-chain/nodes/human";
+import type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "../review/sandbox-bypass-review";
 
-export type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "./session/state";
-export type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "./call-review";
-export type { HumanSelectionPort, SessionPathApproval, SessionPathApprovalRequest } from "./human-approval";
-export type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "./sandbox-bypass-review";
+export type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "../session/state";
+export type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "../review/call-review";
+export type { HumanUI, PathSession } from "#approve-chain/nodes/human";
+export type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "../review/sandbox-bypass-review";
 /** Per-session seam the publication factory assembles the chain against. */
 export interface PublicationSession {
   readonly sessionId: string;
   readonly context: ReviewerContextStore;
   readonly learning?: ReviewerLearningLifecycle;
   readonly projectRules?: ProjectRulesPort;
-  readonly resolveSession: LlmApproverNodeDependencies["resolveSession"];
-  readonly verifyFacts: LlmApproverNodeDependencies["verifyFacts"];
+  readonly evidence: ReviewEvidence;
 }
 
 export interface PublicationFactoryInput {
@@ -75,6 +71,7 @@ export type { AnalysisPort, AnalysisStepInput } from "#approve-chain/nodes/analy
 
 /** Session directories the approval chain resolves its shell policy against. */
 export interface SessionPaths {
+  readonly pathSession?: PathSession;
   /** Persistent per-session workspace; may be granted as a local path. */
   readonly workspaceDir: string;
   /** Session temporary directory used by `${tempDir}`. */
@@ -202,14 +199,7 @@ export interface PermissionExtensionOptions {
   readonly learning?: LearningPort;
   readonly sandbox?: SandboxPort;
   readonly bypassToolName?: string;
-  /** Complete human adapter override; wins over the selector. */
-  readonly human?: HumanApprover;
-  /** Interactive selector seam; `undefined` means "no selection" (cancel). */
-  readonly selectHuman?: HumanSelectionPort["select"];
-  /** Describes and records a directory-scoped human choice for a file tool. */
-  readonly sessionPathApproval?: (
-    request: SessionPathApprovalRequest,
-  ) => SessionPathApproval | undefined;
+  readonly humanUI?: HumanUI;
   /** Default local prompt timeout for the built-in human selector. */
   readonly promptTimeoutMs?: number;
   /** Session directories the step facts and the shell policy resolve against. */

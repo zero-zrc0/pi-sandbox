@@ -24,7 +24,7 @@ import type { ExperimentJudge } from "#config/experiments";
 import type { RuntimeResourceEntry } from "#sandbox/services/runtime/runtime-catalog";
 import type { RuntimeDownloadProgress } from "#sandbox/services/runtime/runtime-download";
 import type { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
-import { formatPiSandboxError } from "../error-format";
+import { formatPiSandboxError } from "../../error-format";
 
 function addHeading(panel: Container, theme: Theme, title: string): void {
   const [heading, ...details] = title.split("\n");
