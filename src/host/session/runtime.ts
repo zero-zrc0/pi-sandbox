@@ -40,8 +40,7 @@ export interface SessionRuntime {
   readonly home: string;
   readonly reportConfig: ReturnType<typeof createConfigIssueReporter>;
   readonly reportPolicy: ReturnType<typeof createPolicyIssueReporter>;
-  ctx: ExtensionContext;
-  disposed: boolean;
+  readonly ctx: ExtensionContext;
 }
 
 export interface SessionRuntimeDeps {
@@ -51,10 +50,10 @@ export interface SessionRuntimeDeps {
 }
 
 export function createSessionRuntime(
-  ctx: ExtensionContext,
+  session: { readonly id: string; readonly ctx: ExtensionContext },
   deps: SessionRuntimeDeps,
 ): SessionRuntime {
-  const id = ctx.sessionManager.getSessionId();
+  const { id, ctx } = session;
   const workspaceDir = sessionWorkspacePath(deps.agentDir, id);
   const tempDir = join(workspaceDir, "tmp");
   const initialAgent = getActiveAgentName(ctx);
@@ -65,7 +64,6 @@ export function createSessionRuntime(
   const snapshot = config.snapshot();
   const flavor = pathFlavorForPlatform(process.platform);
   const sessionRules = new SessionRuleStore({ flavor });
-  let runtime!: SessionRuntime;
   function createPermissions(snapshot: ApprovalChainConfigSnapshot, agent: string | undefined, policy: PolicyLoaderView) {
     const manager = new PermissionManager({
       flavor,
@@ -107,8 +105,8 @@ export function createSessionRuntime(
 
   // An idle SDK query can preview edits without changing the active execution plan.
   function query(): PermissionsService {
-    if (!runtime.ctx.isIdle()) return active.permissions;
-    const agent = getActiveAgentName(runtime.ctx);
+    if (!session.ctx.isIdle()) return active.permissions;
+    const agent = getActiveAgentName(session.ctx);
     if (!config.changes(agent)) return active.permissions;
     let candidate: ApprovalChainConfigSnapshot;
     try {
@@ -121,17 +119,17 @@ export function createSessionRuntime(
   }
 
   const nodeHost = createApprovalNodeHost({
-    onWarning: (warning) => notify(runtime.ctx, warning.message),
+    onWarning: (warning) => notify(session.ctx, warning.message),
   });
   const reportConfig = createConfigIssueReporter({
     readIssues: () => config.snapshot().issues,
-    notify: (message) => notify(runtime.ctx, message),
+    notify: (message) => notify(session.ctx, message),
   });
   const reportPolicy = createPolicyIssueReporter({
     readIssues: (agentName) => config.policy(agentName || undefined).messages,
-    notify: (message) => notify(runtime.ctx, message),
+    notify: (message) => notify(session.ctx, message),
   });
-  runtime = {
+  const runtime: SessionRuntime = {
     id,
     config,
     analysis: createSessionAnalysis({ id, flavor, home: active.normalizer.home, workspaceDir, sessionRules }),
@@ -149,8 +147,7 @@ export function createSessionRuntime(
     home: active.normalizer.home,
     reportConfig,
     reportPolicy,
-    ctx,
-    disposed: false,
+    get ctx() { return session.ctx; },
   };
   publishPermissionsService(id, {
     checkPermission: (tool, input) => query().checkPermission(tool, input),

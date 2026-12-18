@@ -40,6 +40,7 @@ vi.mock("#sandbox/adapters/pi/execution-adapter", async importOriginal => {
   };
 });
 
+import { registerBuiltinTools, registerExecutionEvents } from "#sandbox/adapters/pi/registration";
 import { createControlledExecution } from "#sandbox/adapters/pi/controlled-execution";
 
 const cleanup: (() => void)[] = [];
@@ -115,14 +116,18 @@ describe.skipIf(process.platform !== "darwin")("darwin production controller wir
       },
     } as unknown as ExtensionAPI;
 
-    const execution = createControlledExecution({
+    const execution = createControlledExecution(api, {
+      registerTool: tool => api.registerTool(tool),
       agentDir,
       runtime: { state: () => ({ status: "ready", runtime }) },
       snapshot: () => snapshot,
-      registrationPath: "/pi-sandbox/src/index.ts",
       mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
     });
-    execution.install(api);
+    registerBuiltinTools(execution);
+    registerExecutionEvents(api, execution);
+    api.on("session_start", (_, ctx) => execution.startSession(ctx));
+    api.on("session_shutdown", (_, ctx) => execution.closeSession(ctx.sessionManager.getSessionId()));
+    execution.registerMcp();
     for (const handler of handlers.get("session_start") ?? []) await handler({ type: "session_start" }, ctx);
 
     const options = harness.capture.controllerOptions;

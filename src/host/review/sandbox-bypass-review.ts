@@ -1,6 +1,6 @@
-import type { SessionManager } from "../session/manager";
+import type { SessionState } from "../session/state";
 import { auditDeny } from "./audit";
-import { resolveApproval, type ReviewHost, type ReviewSessions } from "./call-review";
+import { resolveApproval, type ReviewHost } from "./call-review";
 import type { ExtensionToolContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 import { sentenceFor } from "#approve-chain/contracts/decision-reasons";
@@ -23,11 +23,10 @@ export type SandboxBypassReviewAnswer =
 
 export async function reviewSandboxBypass(
   host: ReviewHost,
-  sessions: ReviewSessions & Pick<SessionManager, "ensureSession" | "sessionUnavailableReason">,
+  session: SessionState | undefined,
   input: SandboxBypassReviewInput,
   ctx: ExtensionToolContext,
 ): Promise<SandboxBypassReviewAnswer> {
-  const session = sessions.ensureSession(ctx);
   const event = {
     type: "tool_call",
     toolCallId: input.toolCallId,
@@ -35,7 +34,7 @@ export async function reviewSandboxBypass(
     input: input.arguments,
   } as unknown as ToolCallEvent;
   if (session === undefined) {
-    const reason = sessions.sessionUnavailableReason(ctx);
+    const reason = sentenceFor("APPROVAL_CHANNEL_UNAVAILABLE");
     auditDeny(host.audit.write, ctx, event, { reason, reasonCode: "APPROVAL_CHANNEL_UNAVAILABLE" });
     return { block: true, reason };
   }
@@ -45,7 +44,7 @@ export async function reviewSandboxBypass(
     return { block: true, reason };
   }
   session.handledToolCallIds.add(input.toolCallId);
-  const answer = await resolveApproval(host, sessions, session, ctx, event, {
+  const answer = await resolveApproval(host, session, ctx, event, {
     onShellTargetChanged: () => {
       try {
         host.pi.appendEntry("permission:elevation-check-failure", {

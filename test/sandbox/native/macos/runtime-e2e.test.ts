@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { resolveConfigPaths } from "#config/config-paths";
 import { createApprovalChainConfigOwner } from "#config/owner";
+import { registerBuiltinTools, registerExecutionEvents } from "#sandbox/adapters/pi/registration";
 import { createControlledExecution } from "#sandbox/adapters/pi/controlled-execution";
 import { probeSandboxRuntime } from "#sandbox/services/runtime/runtime-probe";
 import { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
@@ -81,14 +82,18 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
         return () => undefined;
       },
     } as unknown as ExtensionAPI;
-    execution = createControlledExecution({
+    execution = createControlledExecution(api, {
+      registerTool: tool => api.registerTool(tool),
       agentDir,
-      registrationPath: extensionSource,
       snapshot: (snapshotCtx: ExtensionContext) => owner.snapshot({ sessionId: snapshotCtx.sessionManager.getSessionId() }),
       runtime: manager,
       mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
     });
-    execution.install(api);
+    registerBuiltinTools(execution);
+    registerExecutionEvents(api, execution);
+    api.on("session_start", (_, ctx) => execution.startSession(ctx));
+    api.on("session_shutdown", (_, ctx) => execution.closeSession(ctx.sessionManager.getSessionId()));
+    execution.registerMcp();
     ctx = { cwd: workspace, isProjectTrusted: () => true,
       sessionManager: SessionManager.inMemory(workspace, { id: "macos-e2e-session" }),
     } as unknown as ExtensionToolContext;

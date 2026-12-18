@@ -142,7 +142,7 @@ async function createPiHostHarness(
 
   const extensionFactory = (pi: ExtensionAPI): void => {
     // Test-only harness: register the adapter's controlled definitions directly.
-    // Production registers them through createControlledExecution().install.
+    // Production registers them through registerBuiltinTools.
     for (const definition of adapter.definitions) pi.registerTool(definition);
     pi.on("tool_call", (event, ctx) => options.authorize
       ? undefined

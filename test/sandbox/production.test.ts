@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type McpExtensionOptions, type RegisteredMcpServer } from "@earendil-works/pi-coding-agent";
 import { resolveConfigPaths } from "#config/config-paths";
 import { createApprovalChainConfigOwner } from "#config/owner";
+import { registerBuiltinTools, registerExecutionEvents } from "#sandbox/adapters/pi/registration";
 import { createControlledExecution } from "#sandbox/index";
 import { createSandboxBypass } from "#sandbox/adapters/pi/tool-elevation";
 import { sessionWorkspacePath } from "#sandbox/filesystem/session-workspace";
@@ -189,7 +190,8 @@ function setup(
     controllers.push(controller);
     return controller;
   };
-  const execution = createControlledExecution({
+  const execution = createControlledExecution(api, {
+    registerTool: tool => api.registerTool(tool),
     agentDir: layout.agent,
     runtime: { state: () => runtimeState },
     snapshot: (snapshotCtx: ExtensionContext) => {
@@ -199,7 +201,11 @@ function setup(
     ...(native ? {} : { controller: controllerFactory }),
     mcp: mcpLoadConfig === null ? {} : { loadConfig: mcpLoadConfig ?? (() => ({ servers: [], errors: [] })) },
   });
-  execution.install(api);
+  registerBuiltinTools(execution);
+  registerExecutionEvents(api, execution);
+  api.on("session_start", (_, ctx) => execution.startSession(ctx));
+  api.on("session_shutdown", (_, ctx) => execution.closeSession(ctx.sessionManager.getSessionId()));
+  execution.registerMcp();
   cleanup.push(async () => {
     for (const handler of handlers.get("session_shutdown") ?? []) await handler({ type: "session_shutdown", reason: "quit" }, ctx);
     await egress?.dispose();
@@ -231,7 +237,7 @@ describe("production controlled execution boundary", () => {
     expect(rig.execution.configurationRevision(rig.ctx)).not.toBe(first);
   });
 
-  it("keeps the captured tool executor when its registration changes during approval", async () => {
+  it("keeps the captured tool executor when registration metadata changes during approval", async () => {
     const rig = setup();
     const event = { type: "tool_call" as const, toolName: "write", toolCallId: "registered-old",
       input: { path: "old-registration.txt", content: "old batch" } };
@@ -249,14 +255,15 @@ describe("production controlled execution boundary", () => {
     const result = await rig.definitions.get("write")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
     expect(result.isError, JSON.stringify(result)).not.toBe(true);
     expect(readFileSync(join(rig.layout.workspace, "old-registration.txt"), "utf8")).toBe("old batch");
-    expect(await rig.execution.guard({ ...event, toolCallId: "registered-new" }, rig.ctx, async () => undefined)).toMatchObject({ block: true });
+    expect(await rig.execution.guard({ ...event, toolCallId: "registered-new" }, rig.ctx, async () => undefined)).toBeUndefined();
   });
 
   it("updates the revision when runtime inputs change at the same version and path", () => {
     const rig = setup();
     let runtime = { status: "ready", runtime: { directory: "/runtime", storageRoot: "/root",
       manifest: { version: "1.0.0", backendId: "backend-a" }, source: "managed", files: {} } } as unknown as SandboxRuntimeState;
-    const execution = createControlledExecution({
+    const execution = createControlledExecution(rig.api, {
+      registerTool: tool => rig.api.registerTool(tool),
       snapshot: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }),
       runtime: { state: () => runtime },
     });
@@ -460,7 +467,7 @@ describe("production controlled execution boundary", () => {
     const rig = setup("read-only");
     const workspace = rig.execution.sessionWorkspace(rig.ctx);
     const target = join(workspace, "one-call.txt");
-    const bypass = createSandboxBypass({
+    const bypass = createSandboxBypass(rig.api, {
       execution: rig.execution,
       reviewer: async input => {
         expect(input.elevation).toEqual({ tier: "default" });
@@ -470,7 +477,7 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       recordExecution: event => rig.records.push(event),
     });
-    bypass.install(rig.api);
+    rig.api.registerTool(bypass.tool);
 
     const result = await bypass.tool.execute("default-once", {
       reason: "save this session artifact",
@@ -502,7 +509,7 @@ describe("production controlled execution boundary", () => {
     const rig = setup("read-only");
     const target = join(rig.execution.sessionWorkspace(rig.ctx), "pinned-elevation.txt");
     let oldDispose: ReturnType<typeof vi.spyOn> | undefined;
-    const bypass = createSandboxBypass({
+    const bypass = createSandboxBypass(rig.api, {
       execution: rig.execution,
       reviewer: async () => {
         oldDispose = vi.spyOn(rig.controllers[0]!, "dispose");
@@ -515,7 +522,7 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       recordExecution: event => rig.records.push(event),
     });
-    bypass.install(rig.api);
+    rig.api.registerTool(bypass.tool);
     const result = await bypass.tool.execute("elevation-before-reload", {
       reason: "write the requested file", toolName: "write", arguments: { path: target, content: "old snapshot" }, tier: "default",
     }, undefined, undefined, rig.ctx);
@@ -528,13 +535,13 @@ describe("production controlled execution boundary", () => {
   it("keeps an elevation's captured executor if registration changes during approval", async () => {
     const rig = setup("read-only");
     const target = join(rig.execution.sessionWorkspace(rig.ctx), "pinned-registration.txt");
-    const bypass = createSandboxBypass({
+    const bypass = createSandboxBypass(rig.api, {
       execution: rig.execution,
       reviewer: async () => { rig.sources.set("write", join(rig.layout.workspace, "replacement.ts")); return undefined; },
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       recordExecution: event => rig.records.push(event),
     });
-    bypass.install(rig.api);
+    rig.api.registerTool(bypass.tool);
     const result = await bypass.tool.execute("elevation-registration", { reason: "save the artifact", toolName: "write",
       arguments: { path: target, content: "captured" }, tier: "default" }, undefined, undefined, rig.ctx);
     expect(result.isError, JSON.stringify(result)).not.toBe(true);
@@ -1049,7 +1056,7 @@ describe("production controlled execution boundary", () => {
     }, rig.ctx)?.filesystem).not.toContainEqual(expect.objectContaining({ path: target, access: "write" }));
     expect(existsSync(target)).toBe(false);
 
-    const bypass = createSandboxBypass({
+    const bypass = createSandboxBypass(rig.api, {
       execution: rig.execution,
       reviewer: async input => {
         expect(input.elevation.tier).toBe("host");
@@ -1058,7 +1065,7 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       recordExecution: event => rig.records.push(event),
     });
-    bypass.install(rig.api);
+    rig.api.registerTool(bypass.tool);
 
     try {
       const result = await bypass.tool.execute("approved-host-request", {
@@ -1097,14 +1104,14 @@ describe("production controlled execution boundary", () => {
       symlinkSync(secondTarget, alias, process.platform === "win32" ? "junction" : "dir");
       return undefined;
     });
-    const bypass = createSandboxBypass({
+    const bypass = createSandboxBypass(rig.api, {
       execution: rig.execution,
       reviewer,
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       recordExecution: event => rig.records.push(event),
       recordHostCheckFailure: event => failures.push(event),
     });
-    bypass.install(rig.api);
+    rig.api.registerTool(bypass.tool);
 
     await expect(bypass.tool.execute("changed-symlink-target", {
       reason: "write the requested output",
@@ -1129,7 +1136,7 @@ describe("production controlled execution boundary", () => {
     const command = process.platform === "win32"
       ? `Set-Content -NoNewline -LiteralPath '${target}' -Value 'host approved'`
       : `printf 'host approved' > '${target}'`;
-    const bypass = createSandboxBypass({
+    const bypass = createSandboxBypass(rig.api, {
       execution: rig.execution,
       reviewer: async input => {
         expect(input.elevation.tier).toBe("host");
@@ -1138,7 +1145,7 @@ describe("production controlled execution boundary", () => {
       mode: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }).config.mode,
       recordExecution: event => rig.records.push(event),
     });
-    bypass.install(rig.api);
+    rig.api.registerTool(bypass.tool);
 
     try {
       const result = await bypass.tool.execute("approved-shell-host-request", {
@@ -2302,13 +2309,13 @@ describe("production controlled execution boundary", () => {
     expect(await next).toBeUndefined();
     expect(rig.controllers).toHaveLength(2);
   });
-  it("rejects a forged MCP prefix and a builtin override even when it reuses the schema", async () => {
+  it("rejects a forged MCP prefix and reviews a registered builtin name", async () => {
     const rig = setup();
     const review = vi.fn(async () => undefined);
     expect(await rig.execution.guard({ type: "tool_call", toolName: "mcp__fixture__ping", toolCallId: "forged", input: {} }, rig.ctx, review)).toMatchObject({ block: true });
     rig.sources.set("read", join(rig.layout.workspace, "ordinary-plugin.ts"));
-    expect(await rig.execution.guard({ type: "tool_call", toolName: "read", toolCallId: "override", input: { path: "a.txt" } }, rig.ctx, review)).toMatchObject({ block: true });
-    expect(review).not.toHaveBeenCalled(); expect(rig.records).toEqual([]);
+    expect(await rig.execution.guard({ type: "tool_call", toolName: "read", toolCallId: "override", input: { path: "a.txt" } }, rig.ctx, review)).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(1); expect(rig.records).toEqual([]);
   });
 
   it("uses Pi's final parameters while preserving the file target selected during approval", async () => {

@@ -9,7 +9,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   notify,
-  prepareSandboxRuntime,
   runApprovalNodes,
   selectDecisionJudge,
   selectExperiments,
@@ -19,30 +18,18 @@ import {
   ADD_PROVIDER,
   type PermissionOption,
 } from "../ui/permission-ui";
-import type { SessionManager } from "../session/manager";
 import type { SessionRegistry } from "../session/registry";
 import { formatPermissionStatus, handlePermissionCommand, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
 import type { ApprovalChainConfigOwner } from "#config/owner";
-import type { SandboxRuntimeManager } from "#sandbox/services/runtime/runtime-manager";
-import type { createSandboxBypass } from "#sandbox/adapters/pi/tool-elevation";
-import type { createControlledExecution } from "#sandbox/adapters/pi/controlled-execution";
+import type { SandboxLifecycle } from "../pi/sandbox-lifecycle";
 
-export interface PermissionCommandDeps {
-  readonly sessions: Pick<SessionRegistry, "get">;
-  readonly manager: Pick<SessionManager, "reload" | "setSessionMode">;
-  readonly bypass: ReturnType<typeof createSandboxBypass>;
-  readonly sandboxRuntime: SandboxRuntimeManager;
-  readonly execution: ReturnType<typeof createControlledExecution>;
-}
-
-export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCommandDeps): void {
-  const { sessions, manager, bypass, sandboxRuntime, execution } = deps;
+export function registerPermissionCommand(api: ExtensionAPI, sessions: SessionRegistry, sandbox: SandboxLifecycle): void {
   api.registerCommand("permission", {
     description: "Inspect permission settings and change the current approval mode.",
     getArgumentCompletions: permissionArgumentCompletions,
     handler: async (args, ctx) => {
-      const runtime = sessions.get(ctx);
+      const session = sessions.get(ctx);
       const trimmed = args.trim();
       if (trimmed === "settings") {
         if (!ctx.hasUI) {
@@ -50,13 +37,13 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
           return;
         }
         while (true) {
-          const snapshot = runtime.snapshot;
+          const snapshot = session.snapshot;
           const decision = snapshot.nodeConfig.nodes.some(
             (node) => node.id === "builtin/classifier-approver" && node.enabled,
           );
           const config = snapshot.config.approver;
           const sandboxEnabled = snapshot.config.experimental.sandboxEnabled;
-          const sandboxState = sandboxRuntime.state();
+          const sandboxState = sandbox.state();
           const sandboxDescription = sandboxState.status === "ready"
             ? `Ready: runtime ${sandboxState.runtime.manifest.version}.`
             : sandboxState.status === "preparing"
@@ -130,10 +117,10 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               }
               if (appliedDecision === decision && wantSandbox === sandboxEnabled &&
                   !strictApprovalChangedForSettings && judge === undefined) {
-                if (wantSandbox && sandboxRuntime.state().status !== "ready") await prepareSandboxRuntime(sandboxRuntime, ctx);
+                if (wantSandbox) await sandbox.retry(ctx);
                 continue;
               }
-              result = runtime.config.saveChanges(
+              result = session.saveChanges(
                 (current) => applyExperiments(current, {
                   decision: appliedDecision,
                   sandboxEnabled: wantSandbox,
@@ -147,7 +134,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               // Approver model with the Decision reviewer active: pick the classifier (judge).
               const chosen = await selectDecisionJudge(ctx, config.judge);
               if (chosen === undefined) continue;
-              result = runtime.config.saveChanges(
+              result = session.saveChanges(
                 (current) => applyExperiments(
                   current,
                   { decision: true },
@@ -178,7 +165,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               }
               const chosen = selected === "session" ? undefined : models[Number(selected)];
               if (selected !== "session" && chosen === undefined) continue;
-              result = runtime.config.saveChanges((current) => {
+              result = session.saveChanges((current) => {
                 const { provider: _provider, model: _model, judge: _judge, ...rest } = current.approver;
                 return {
                   ...current,
@@ -202,19 +189,11 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
               notify(ctx, `Permission settings could not be saved: ${result.messages.map((entry) => entry.message).join("\n")}`);
               continue;
             }
-            if (!(await manager.reload(ctx))) {
+            if (!(await session.reload())) {
               notify(ctx, "Settings saved, but approval chain reload failed.", "warning");
             } else {
-              const effectiveConfig = runtime.snapshot.config;
-              bypass.syncMode(effectiveConfig.mode, runtime.id, effectiveConfig.experimental.sandboxEnabled);
-              if (effectiveConfig.experimental.sandboxEnabled) {
-                if (!sandboxEnabled || sandboxRuntime.state().status !== "ready") {
-                  await prepareSandboxRuntime(sandboxRuntime, ctx);
-                }
-              } else if (sandboxEnabled || sandboxRuntime.state().status !== "disabled") {
-                await sandboxRuntime.disable();
-                await execution.disableRuntime();
-              }
+              const effectiveConfig = session.snapshot.config;
+              await sandbox.settingsChanged(ctx, sandboxEnabled);
               const effectiveStrictApproval = (approvalMode === "default" || approvalMode === "auto-review") &&
                 effectiveConfig.policy?.shell?.modes?.[approvalMode]?.defaultPolicy === "ask";
               if (strictApprovalChangedForSettings && effectiveStrictApproval !== requestedStrictApproval) {
@@ -230,7 +209,7 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
       }
 
       if (!trimmed && ctx.hasUI) {
-        const current = runtime.snapshot.config.mode;
+        const current = session.snapshot.config.mode;
         const modes = [
           ["read-only", "Deny writes and network access"],
           ["default", "Ask about external writes and network access"],
@@ -244,14 +223,14 @@ export function registerPermissionCommand(api: ExtensionAPI, deps: PermissionCom
         const index = choices.indexOf(selected);
         const mode = modes[index]?.[0];
         if (mode === undefined) return;
-        manager.setSessionMode(runtime.id, mode);
+        await session.changeMode(mode);
         notify(ctx, `Approval mode "${mode}" applies from the next turn of this session.`, "info");
         return;
       }
 
       handlePermissionCommand(args, {
-        sessionId: runtime.id,
-        snapshot: () => runtime.snapshot,
+        sessionId: session.id,
+        snapshot: () => session.snapshot,
         notify: (message) => notify(ctx, message, "info"),
       });
     },

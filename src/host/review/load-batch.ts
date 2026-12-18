@@ -5,7 +5,7 @@ import type { ExecutionBaselinePort } from "#approve-chain/runtime/run-step-chai
 import type { ReviewerSessionFacts } from "#approve-chain/services/context";
 import { PiHumanUI } from "../ui/human-approval";
 import type { BatchFacts } from "#approve-chain/runtime/approval-chain";
-import type { HostSession } from "../session/state";
+import type { SessionState } from "../session/state";
 import type { LoadBatchInput, ReviewHost } from "./call-review";
 
 import { pinReviewFacts } from "#approve-chain/services/context/review-evidence";
@@ -13,7 +13,7 @@ import { resolveOwner } from "../session/active-agent";
 
 export async function loadBatch(
   { options, audit: { write: audit, error: auditError }, text, pi }: ReviewHost,
-  session: HostSession,
+  session: SessionState,
   ctx: ExtensionContext,
   preparing: LoadBatchInput,
 ): Promise<BatchFacts | undefined> {

@@ -1,21 +1,18 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { SessionManager } from "../session/manager";
 import { createSandboxBypass } from "#sandbox/index";
 
 import type { ElevationExecution } from "#sandbox/adapters/pi/tool-elevation";
 import type { SessionRegistry } from "../session/registry";
 
-export function registerBypass(
+export function createBypassTool(
   api: ExtensionAPI,
-  sessions: Pick<SessionRegistry, "snapshot">,
+  sessions: SessionRegistry,
   execution: ElevationExecution,
-  host: Pick<SessionManager, "admitExecution" | "reviewSandboxBypass">,
 ) {
-  const bypass = createSandboxBypass({
-    reviewer: host.reviewSandboxBypass,
-    admitExecution: host.admitExecution,
+  return createSandboxBypass(api, {
+    reviewer: (input, ctx) => sessions.get(ctx).reviewBypass(input, ctx),
     execution,
-    mode: ctx => sessions.snapshot(ctx).config.mode,
+    mode: ctx => sessions.get(ctx).snapshot.config.mode,
     recordExecution: (event) => {
       try {
         api.appendEntry("permission:execution", { ...event });
@@ -31,6 +28,4 @@ export function registerBypass(
       }
     },
   });
-  bypass.install(api);
-  return bypass;
 }

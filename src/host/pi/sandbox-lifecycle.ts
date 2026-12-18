@@ -5,7 +5,7 @@ import { prepareSandboxRuntime } from "../ui/permission-ui";
 import { resolveGlobalExtensionConfigDir } from "#config/config-paths";
 import { SandboxRuntimeManager, createControlledExecution, parseRuntimeCatalog, probeSandboxRuntime } from "#sandbox/index";
 import { syncBypassMode } from "#sandbox/adapters/pi/tool-elevation";
-import type { SessionRegistry } from "../session/registry";
+import type { ApprovalChainConfigSnapshot } from "#config/owner";
 
 type Execution = Pick<ReturnType<typeof createControlledExecution>, "disableRuntime" | "prepareTurn">;
 
@@ -30,14 +30,28 @@ export function createSandboxRuntime(agentDir: string) {
 export class SandboxLifecycle {
   constructor(
     private readonly api: ExtensionAPI,
-    private readonly sessions: Pick<SessionRegistry, "get">,
+    private readonly snapshot: (ctx: ExtensionContext) => ApprovalChainConfigSnapshot,
     private readonly runtime: SandboxRuntimeManager,
     private readonly execution: Execution,
   ) {}
 
+  state() { return this.runtime.state(); }
+
+  async retry(ctx: ExtensionContext) {
+    if (this.state().status !== "ready") await prepareSandboxRuntime(this.runtime, ctx);
+  }
+
+  async settingsChanged(ctx: ExtensionContext, wasEnabled: boolean) {
+    if (this.syncMode(ctx)) {
+      if (!wasEnabled || this.state().status !== "ready") await prepareSandboxRuntime(this.runtime, ctx);
+    } else if (wasEnabled || this.state().status !== "disabled") {
+      await this.runtime.disable();
+      await this.execution.disableRuntime();
+    }
+  }
+
   private syncMode(ctx: ExtensionContext): boolean {
-    const session = this.sessions.get(ctx);
-    const { config } = session.snapshot;
+    const { config } = this.snapshot(ctx);
     syncBypassMode(this.api, config.mode, config.experimental.sandboxEnabled);
     return config.experimental.sandboxEnabled;
   }

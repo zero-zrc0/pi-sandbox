@@ -1,8 +1,6 @@
 import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
 import {
-  createBashToolDefinition, createPowerShellToolDefinition, createReadToolDefinition,
-  createWriteToolDefinition, createEditToolDefinition, createGrepToolDefinition,
-  createFindToolDefinition, createLsToolDefinition, createMcpExtension, getAgentDir,
+  createMcpExtension, getAgentDir,
   type McpExtensionOptions,
   type ExtensionAPI, type ExtensionContext, type ToolCallEvent, type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
@@ -53,9 +51,6 @@ type Block = { block: true; reason: string; reasonCode?: ReasonCode };
 type HostExecutionApproval = { kind: "host-execution"; reason: string };
 type ReviewOutcome = Block | HostExecutionApproval | undefined;
 type Review = (input?: SandboxReviewInput) => Promise<ReviewOutcome>;
-const factories = [createBashToolDefinition, createPowerShellToolDefinition, createReadToolDefinition,
-  createWriteToolDefinition, createEditToolDefinition, createGrepToolDefinition,
-  createFindToolDefinition, createLsToolDefinition];
 const FILE_TOOL_NAMES = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 /** Shell tools whose elevation is Host-only: the approved command runs once on the host. */
 
@@ -84,12 +79,8 @@ function piMcpConfigLoader(agentDir: string): McpExtensionOptions["loadConfig"] 
   }
 }
 
-export interface ExecutionAdmission {
-  admitExecution(ctx: ExtensionToolContext): Promise<() => void>;
-}
-
 export interface ControlledExecutionOptions {
-  readonly registrationPath?: string;
+  readonly registerTool: (definition: AnyToolDefinition) => void;
   readonly agentDir?: string;
   readonly snapshot: (ctx: ExtensionContext) => ApprovalChainConfigSnapshot;
   readonly controller?: (ctx: ExtensionContext, record: (record: ExecutionRecord) => void) => ExecutionController;
@@ -113,7 +104,6 @@ interface ExecutionBinding {
   definition?: AnyToolDefinition;
   readonly mcpRevision?: string;
   releaseMcp?: () => void;
-  releaseAdmission?: () => void;
   sourceEntryId?: string;
   dispatched?: boolean;
   running?: boolean;
@@ -124,7 +114,7 @@ interface ManagedToolLifecycle {
 }
 
 /** Approval runs through Pi; controlled execution starts from Pi's execute parameters. */
-export function createControlledExecution(options: ControlledExecutionOptions) {
+export function createControlledExecution(api: ExtensionAPI, options: ControlledExecutionOptions) {
   const disabledShell = process.platform === "win32" ? "bash" : "powershell";
   const egress = new EgressService();
   const sessions = new Map<string, SessionExecution>();
@@ -163,8 +153,6 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
   const defaultExecution = new AsyncLocalStorage<import("../../execution/plan").PlanBaselineScope>();
   const agentDirectory = resolve(options.agentDir ?? getAgentDir());
   const mcpLoadConfig = options.mcp?.loadConfig ?? piMcpConfigLoader(agentDirectory);
-  let api: ExtensionAPI;
-  let admission: ExecutionAdmission | undefined;
   let activeContext: ExtensionContext | undefined;
   const runtimeState = () => options.runtime?.state() ?? { status: "disabled" as const };
   const readyRuntime = (): ResolvedRuntimeFiles | undefined => {
@@ -373,7 +361,6 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     binding.releaseMcp?.();
     binding.execution.refs -= 1;
     closeRetired(binding.execution);
-    binding.releaseAdmission?.();
   }
 
   function releaseCalls(sessionId: string, sourceEntryId?: string): void {
@@ -403,20 +390,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
 
   function owns(name: string): boolean {
     const definition = owned.get(name);
-    if (definition?.exposure === "hidden") return false;
-    return isCurrentOwnedDefinition(name, definition);
-  }
-
-  function isCurrentOwnedDefinition(
-    name: string,
-    definition = owned.get(name),
-  ): boolean {
-    const visible = api.getAllTools().filter(tool => tool.name === name);
-    const path = visible[0]?.sourceInfo?.path;
-    const expected = options.registrationPath ?? fileURLToPath(new URL("../../../index.ts", import.meta.url));
-    const normalize = (value: string) => process.platform === "win32" ? resolve(value).toLowerCase() : resolve(value);
-    return definition !== undefined && visible.length === 1 && visible[0]!.parameters === definition.parameters &&
-      typeof path === "string" && normalize(path) === normalize(expected);
+    return definition !== undefined && definition.exposure !== "hidden";
   }
 
   async function createSessionExecution(ctx: ExtensionContext): Promise<SessionExecution> {
@@ -647,18 +621,10 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     const id = ctx.sessionManager.getSessionId();
     let binding = bindings.get(id)?.get(toolCallId);
     if (binding === undefined) {
-      const releaseAdmission = await admission?.admitExecution(ctx);
-      try {
-        const current = await session(ctx);
-        if (!owns(name)) throw new Error("sandbox-unmanaged-tool: tool registration was replaced");
-        if (bindings.get(id)?.has(toolCallId)) throw new Error("tool execution is already bound");
-        bindCall(id, toolCallId, current, undefined, name);
-        binding = bindings.get(id)!.get(toolCallId)!;
-        if (releaseAdmission !== undefined) binding.releaseAdmission = releaseAdmission;
-      } catch (error) {
-        releaseAdmission?.();
-        throw error;
-      }
+      const current = await session(ctx);
+      if (bindings.get(id)?.has(toolCallId)) throw new Error("tool execution is already bound");
+      bindCall(id, toolCallId, current, undefined, name);
+      binding = bindings.get(id)!.get(toolCallId)!;
     }
     if (binding.running) throw new Error("tool execution is already running");
     binding.running = true;
@@ -691,9 +657,6 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       const sessionId = ctx.sessionManager.getSessionId();
       const { execution: current } = await beginToolExecution(ctx, toolCallId, original.name);
       try {
-        if (bindings.get(sessionId)?.get(toolCallId)?.definition === undefined && !owns(original.name)) {
-          throw new Error("sandbox-unmanaged-tool: owned builtin registration was replaced");
-        }
         const executionInput = selectedFileArguments(original.name, toolCallId, input, ctx);
         if (current.snapshot.config.mode === "full-access" || !current.snapshot.config.experimental.sandboxEnabled) {
           return await fullAccessBuiltin!.execute(toolCallId, executionInput, signal, onUpdate, ctx);
@@ -741,7 +704,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
       execute: async () => { throw new Error(blockWithCode("HOST_EXECUTION_UNAVAILABLE").reason); },
     } : registered;
     owned.set(definition.name, exposed);
-    api.registerTool(exposed);
+    options.registerTool(exposed);
   }
 
   function recordIdentity(sessionId: string, toolCallId: string, toolName: string) {
@@ -1026,7 +989,7 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
     },
     resolveHostTool(name: string, schema: AnyToolDefinition["parameters"]): AnyToolDefinition | undefined {
       const definition = hostExecutors.get(name);
-      return definition?.parameters === schema && isCurrentOwnedDefinition(name)
+      return definition?.parameters === schema && owns(name)
         ? definition
         : undefined;
     },
@@ -1208,7 +1171,6 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         if (retainedDefinition === undefined && registeredMatches.length !== 1) return blockWithCode("HOST_CHECK_FAILED");
         const registeredTool = registeredMatches[0];
         if (retainedDefinition === undefined && registeredTool?.exposure === "hidden") return blockWithCode("SANDBOX_DENIED");
-        if (retainedDefinition === undefined && owned.has(event.toolName) && !owns(event.toolName)) return blockWithCode("HOST_CHECK_FAILED");
         if (retainedDefinition === undefined && !owns(event.toolName)) {
           const answer = await review();
           if (answer !== undefined) {
@@ -1240,47 +1202,39 @@ export function createControlledExecution(options: ControlledExecutionOptions) {
         if (!allowed) releaseCall(sessionId, event.toolCallId);
       }
     },
-    install(pi: ExtensionAPI, gate?: ExecutionAdmission) {
-      admission = gate;
-      api = pi;
-      for (const factory of factories) register(factory(process.cwd()), true);
-      pi.on("session_start", async (_event, ctx) => { closedSessions.delete(ctx.sessionManager.getSessionId()); await session(ctx); });
-      pi.on("tool_execution_end", (event, ctx) => {
-        const sessionId = ctx.sessionManager.getSessionId();
-        releaseCall(sessionId, event.toolCallId);
-        const selected = selectedFileTargets.get(sessionId);
-        selected?.delete(event.toolCallId);
-        if (selected?.size === 0) selectedFileTargets.delete(sessionId);
-      });
-      pi.on("turn_end", (event, ctx) => releaseCalls(ctx.sessionManager.getSessionId(), event.messageEntryId));
-      pi.on("agent_end", (_event, ctx) => releaseCalls(ctx.sessionManager.getSessionId()));
-      pi.on("session_shutdown", async (_event, ctx) => {
-        const id = ctx.sessionManager.getSessionId();
-        const cancelling = cancelManagedSession(id);
-        closedSessions.add(id);
-        epochs.set(id, (epochs.get(id) ?? 0) + 1);
-        selectedFileTargets.delete(id);
-        releaseCalls(id);
-        const previous = sessions.get(id); sessions.delete(id);
-        retireExecution(previous);
-        const closing = [...executions].filter(execution => execution.sessionId === id)
-          .map(execution => execution.closing ?? execution.adapter.dispose());
-        await Promise.all([cancelling, ...closing, pendingSessions.get(id)?.catch(() => undefined), mcp.close()]);
-        egress.closeSession(id);
-        revisions.delete(id);
-        mcpSnapshots.delete(id);
-        pendingMcpSnapshots.delete(id);
-      });
-      pi.on("session_before_switch", async (_event, ctx) => {
-        await cancelManagedSession(ctx.sessionManager.getSessionId());
-      });
-      pi.on("session_before_fork", async (_event, ctx) => {
-        await cancelManagedSession(ctx.sessionManager.getSessionId());
-      });
-      pi.on("mcp_servers_change", (_event, ctx) => {
-        if (mcpSchedules[0] !== undefined && mcpSchedules[0].ready === undefined) return;
-        return configurationChanged(ctx.sessionManager.getSessionId());
-      });
+    hasBinding(id: string, toolCallId: string) {
+      return bindings.get(id)?.has(toolCallId) === true;
+    },
+    registerBuiltin(definition: AnyToolDefinition) { register(definition, true); },
+    async startSession(ctx: ExtensionContext) {
+      closedSessions.delete(ctx.sessionManager.getSessionId());
+      await session(ctx);
+    },
+    releaseCall,
+    releaseCalls,
+    cancelManagedSession,
+    mcpChanged(id: string) {
+      if (mcpSchedules[0] !== undefined && mcpSchedules[0].ready === undefined) return;
+      return configurationChanged(id);
+    },
+    async closeSession(id: string) {
+      const cancelling = cancelManagedSession(id);
+      closedSessions.add(id);
+      epochs.set(id, (epochs.get(id) ?? 0) + 1);
+      selectedFileTargets.delete(id);
+      releaseCalls(id);
+      const previous = sessions.get(id); sessions.delete(id);
+      retireExecution(previous);
+      const closing = [...executions].filter(execution => execution.sessionId === id)
+        .map(execution => execution.closing ?? execution.adapter.dispose());
+      await Promise.all([cancelling, ...closing, pendingSessions.get(id)?.catch(() => undefined), mcp.close()]);
+      egress.closeSession(id);
+      revisions.delete(id);
+      mcpSnapshots.delete(id);
+      pendingMcpSnapshots.delete(id);
+    },
+    registerMcp() {
+      const pi = api;
       const mcpApi = Object.create(pi) as ExtensionAPI;
       mcpApi.registerTool = definition => { mcpToolNames.add(definition.name); register(definition, false); };
       mcpApi.getMcpServers = () => mcpChanges.getStore()?.servers ??

@@ -78,7 +78,6 @@ export interface SandboxBypassOptions {
   readonly execution: ElevationExecution;
   readonly reviewer: (input: SandboxBypassReviewInput, ctx: ExtensionToolContext) => Promise<Block | undefined>;
   readonly mode: (ctx: ExtensionContext) => PermissionMode;
-  readonly admitExecution?: (ctx: ExtensionToolContext) => Promise<() => void>;
   readonly recordExecution: (input: {
     readonly sessionId: string;
     readonly toolCallId: string;
@@ -122,8 +121,7 @@ function findUniqueTool(api: ExtensionAPI, name: string): ToolInfo | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export function createSandboxBypass(options: SandboxBypassOptions) {
-  let api: ExtensionAPI | undefined;
+export function createSandboxBypass(api: ExtensionAPI, options: SandboxBypassOptions) {
   const { execution, reviewer } = options;
   const usedCalls = new Map<string, Set<string>>();
 
@@ -159,7 +157,6 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     inputValue: unknown,
     ctx: ExtensionToolContext,
   ): PreparedRequest | Block {
-    if (api === undefined) return { block: true, reason: execution.renderReason("HOST_EXECUTION_UNAVAILABLE") };
     const mode = options.mode(ctx);
     const policyRevision = execution.configurationRevision(ctx);
     if (mode === "full-access") return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
@@ -271,7 +268,6 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       throw new Error(formatPiSandboxError(prepared.reason));
     }
     const request = prepared;
-    if (api === undefined) throw new Error(execution.renderReason("HOST_EXECUTION_UNAVAILABLE"));
     if (request.sessionId !== sessionId) {
       throw hostCheckFailure(request, "request-validation", "session changed before approval");
     }
@@ -368,13 +364,11 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
     ctx: ExtensionToolContext,
   ) {
     const targetToolCallId = `${toolCallId}:sandbox-bypass-target`;
-    const releaseAdmission = await options.admitExecution?.(ctx);
     try {
       await execution.pinElevation?.(ctx, targetToolCallId, input.toolName);
       return await executePinned(toolCallId, input, signal, onUpdate, ctx);
     } finally {
-      try { execution.releaseElevation?.(ctx, targetToolCallId); }
-      finally { releaseAdmission?.(); }
+      execution.releaseElevation?.(ctx, targetToolCallId);
     }
   }
 
@@ -392,15 +386,10 @@ export function createSandboxBypass(options: SandboxBypassOptions) {
       executionMode: "sequential" as const,
       execute,
     },
-    install(apiValue: ExtensionAPI) {
-      api = apiValue;
-      api.registerTool(this.tool);
-    },
     clearSession(sessionId: string) {
       usedCalls.delete(sessionId);
     },
     syncMode(mode: PermissionMode, _sessionId?: string, sandboxEnabled = true) {
-      if (api === undefined) return;
       syncBypassMode(api, mode, sandboxEnabled);
     },
   };

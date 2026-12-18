@@ -1,6 +1,9 @@
-import { createSessionManager, type SessionManager } from "../../src/host/session/manager";
+import type { SessionDependencies } from "../../src/host/session/session";
+import { createPiAdapter } from "../../src/host/pi/adapter";
+import { AuditService } from "../../src/audit";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { SessionRegistry } from "../../src/host/session/registry";
-import { installEvents } from "../../src/host/pi/events";
+import { registerEvents } from "../../src/host/pi/events";
 import { HumanApprovalNode } from "#approve-chain/nodes/human";
 /**
  * Phase 12 host integration.
@@ -17,6 +20,7 @@ import { join } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
+  ExtensionToolContext,
   SessionEntry,
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
@@ -70,6 +74,15 @@ import { createReviewerSessionMemory } from "#approve-chain/services/context/ses
 const CWD = "E:\\work\\project";
 const SESSION_ID = "session-1";
 const OWNER = "default";
+
+function createSessions(
+  api: Parameters<typeof createPiAdapter>[0],
+  options: Omit<SessionDependencies, "pi" | "audit" | "agentDir"> & { audit?: AuditService },
+) {
+  const agentDir = getAgentDir();
+  const deps = { agentDir, pi: createPiAdapter(api), audit: new AuditService({ agentDir }), ...options };
+  return new SessionRegistry(deps);
+}
 
 function makeSession(): { readonly id: string; readonly entries: SessionEntry[] } {
   return { id: SESSION_ID, entries: [] };
@@ -486,7 +499,7 @@ async function waitFor(predicate: () => boolean, label: string): Promise<void> {
   throw new Error(`timed out waiting for ${label}`);
 }
 interface Harness {
-  readonly extension: SessionManager;
+  readonly extension: SessionRegistry;
   readonly api: FakeApi;
   readonly chain: FakeChain;
   readonly publications: PublicationsHarness;
@@ -543,7 +556,8 @@ async function harness(options: {
   const chain = makeChain(options.onChainInput);
   const audit: AuditEvent[] = [];
   const api = makeApi(options.tools ?? [{ name: "bash" }, { name: "write" }], options.toolRegistryFailure === true);
-  const sessions = new SessionRegistry(api.api, {
+  const auditService = new AuditService({
+    agentDir: getAgentDir(),
     observer: {
       write: (event) => {
         audit.push(event);
@@ -551,7 +565,8 @@ async function harness(options: {
       },
     },
   });
-  const extension = createSessionManager(sessions, {
+  const extension = createSessions(api.api, {
+    audit: auditService,
     resources: () => ({ analysis, ...fakeSessionPaths(), ...(options.pathSession && { pathSession: options.pathSession }) }),
     publications: options.publications ?? publications.port,
     runChain: options.runChain === null ? undefined : options.runChain ?? chain.port,
@@ -562,7 +577,7 @@ async function harness(options: {
     ...(options.bypassToolName === undefined ? {} : { bypassToolName: options.bypassToolName }),
     ...(options.learning === undefined ? {} : { learning: options.learning }),
   });
-  installEvents(api.api, extension);
+  registerEvents(api.api, extension);
   await api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
   return {
     extension,
@@ -584,6 +599,90 @@ async function harness(options: {
   };
 }
 
+describe("SessionRegistry", () => {
+  it("reuses one session per ID and isolates pending modes and shutdown", async () => {
+    const api = makeApi();
+    const closeSandbox = vi.fn(async () => {});
+    const sessions = createSessions(api.api, {
+      publications: { publish: async () => makePublication() },
+      closeSandbox,
+    });
+    registerEvents(api.api, sessions);
+    const ctx = makeContext(makeSession());
+    const a = sessions.get(ctx);
+    const b = sessions.get(makeContext({ id: "another-session" }));
+    expect(sessions.get(makeContext(makeSession()))).toBe(a);
+    expect([...sessions.values()]).toEqual([a, b]);
+    await Promise.all([a.start(), b.start()]);
+    await a.beginTurn();
+    await a.changeMode("read-only");
+    expect(a.getMode()).toBe("default");
+    a.endTurn("first");
+    await a.beginTurn();
+    expect(a.getMode()).toBe("read-only");
+    expect(b.getMode()).toBe("default");
+
+    await Promise.all([sessions.close(a.id, "quit"), sessions.close(a.id, "quit")]);
+    expect(closeSandbox).toHaveBeenCalledTimes(1);
+    await api.fire("turn_end", { type: "turn_end", messageEntryId: "late" }, ctx);
+    await api.fire("agent_end", { type: "agent_end" }, ctx);
+    expect(sessions.find(a.id)).toBeUndefined();
+    expect([...sessions.values()]).toEqual([b]);
+    await sessions.close(b.id, "quit");
+  });
+
+  it("drains captured calls during reload and blocks new reviews once the agent stops", async () => {
+    const drain = Promise.withResolvers<void>();
+    const draining = Promise.withResolvers<void>();
+    const sessions = createSessions(makeApi().api, {
+      publications: { publish: async () => makePublication() },
+      hasBinding: (_, call) => call === "captured",
+      sandbox: {
+        guard: async (_event, _ctx, review) => review(),
+        drainSession: () => { draining.resolve(); return drain.promise; },
+      },
+    });
+    const ctx = makeContext(makeSession());
+    const session = sessions.get(ctx);
+    await session.start();
+    session.agentStart();
+    await session.beginTurn();
+    const closing = sessions.close(session.id, "reload");
+    const tool = { execute: vi.fn(async () => ({ content: [], details: {} })) };
+    await session.executeTool(tool, "running", {}, undefined, undefined, ctx as ExtensionToolContext);
+    session.agentEnd();
+    await draining.promise;
+    await session.executeTool(tool, "captured", {}, undefined, undefined, ctx as ExtensionToolContext);
+    expect(tool.execute).toHaveBeenCalledTimes(2);
+    expect(await session.reviewToolCall({ type: "tool_call", toolName: "read", toolCallId: "late",
+      input: { path: "file" } } as ToolCallEvent)).toMatchObject({ block: true });
+    drain.resolve();
+    await closing;
+    expect(sessions.find(session.id)).toBeUndefined();
+  });
+
+  it("keeps the mode stable during an unbound tool and releases it on failure", async () => {
+    const h = await harness();
+    const session = h.extension.get(h.ctx);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<never>();
+    const result = session.executeTool({
+      execute: async () => {
+        started.resolve();
+        return finish.promise;
+      },
+    }, "standalone", {}, undefined, undefined, h.ctx as ExtensionToolContext);
+    await started.promise;
+    await session.changeMode("read-only");
+    expect(session.getMode()).toBe("default");
+    finish.reject(new Error("failed tool"));
+    await expect(result).rejects.toThrow("failed tool");
+    await session.changeMode("full-access");
+    expect(session.getMode()).toBe("full-access");
+    await h.extension.close(session.id, "quit");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // §5 publication lifecycle
 // ---------------------------------------------------------------------------
@@ -598,12 +697,12 @@ describe("host publication lifecycle (§5)", () => {
       },
     };
     const h = await harness({ publications: port });
-    expect(h.extension.state().sessions[0]?.publication).toBe("unavailable");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.publication).toBe("unavailable");
     fail = false;
     expect(await h.toolCall("initial-load-failed")).toMatchObject({ block: true });
     expect(h.chain.calls).toHaveLength(0);
     await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
-    expect(h.extension.state().sessions[0]?.publication).toBe("ready");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.publication).toBe("ready");
   });
 
   it("blocks the session after a node reload fails until a valid reload succeeds", async () => {
@@ -617,12 +716,12 @@ describe("host publication lifecycle (§5)", () => {
     const h = await harness({ publications: port });
     fail = true;
     await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
-    expect(h.extension.state().sessions[0]?.publication).toBe("unavailable");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.publication).toBe("unavailable");
     expect(await h.toolCall("node-load-failed")).toMatchObject({ block: true });
     expect(h.chain.calls).toHaveLength(0);
     fail = false;
     await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
-    expect(h.extension.state().sessions[0]?.publication).toBe("ready");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.publication).toBe("ready");
   });
 
   it("finishes the current turn before a startup failure blocks the next turn", async () => {
@@ -638,7 +737,7 @@ describe("host publication lifecycle (§5)", () => {
     await waitFor(() => h.chain.calls.length === 1, "old batch");
     fail = true;
     await h.fire("resources_discover", { type: "resources_discover", cwd: CWD, reason: "reload" });
-    expect(h.extension.state().sessions[0]?.publication).toBe("ready");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.publication).toBe("ready");
     h.chain.resolve(chainResult(h.chain.calls[0]!.step.state, "before-failed-reload", "allow", 1));
     expect(await old).toBeUndefined();
     await h.fire("turn_end", { type: "turn_end", messageEntryId: "entry-1" });
@@ -679,7 +778,7 @@ describe("host publication lifecycle (§5)", () => {
   it("starts one runtime on session_start and audits it", async () => {
     const h = await harness();
     expect(h.publications.inputs).toHaveLength(1);
-    expect(h.extension.state().sessions[0]?.publication).toBe("ready");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.publication).toBe("ready");
     expect(h.audit.some((event) => event.kind === "publication" )).toBe(true);
   });
 
@@ -687,11 +786,11 @@ describe("host publication lifecycle (§5)", () => {
     const chainInputs: RunStepChainInput[] = [];
     const h = await harness({ onChainInput: (input) => chainInputs.push(input) });
 
-    h.extension.setSessionMode(SESSION_ID, "read-only");
+    await h.extension.get(h.ctx).changeMode("read-only");
     const call = h.toolCall("call-session-mode");
     await waitFor(() => h.chain.calls.length === 1, "session-mode chain run");
 
-    expect(h.extension.state().sessions[0]?.mode).toBe("read-only");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.mode).toBe("read-only");
     expect(h.publications.inputs).toHaveLength(1);
     expect(chainInputs[0]?.step.mode).toBe("read-only");
     h.chain.resolve(chainResult(h.chain.calls[0]!.step.state, "call-session-mode", "allow", 1));
@@ -702,10 +801,13 @@ describe("host publication lifecycle (§5)", () => {
     const publications = makePublications(["default", "read-only"]);
     const changes = vi.fn<NonNullable<PublicationFactoryPort["changes"]>>(() => undefined);
     const h = await harness({ publications: { ...publications.port, changes } });
+    const execute = () => h.extension.get(h.ctx).executeTool(
+      { execute: async () => ({ content: [], details: {} }) },
+      "standalone", {}, undefined, undefined, h.ctx as ExtensionToolContext,
+    );
     for (const id of ["one", "two"]) {
       await h.fire("turn_start", { type: "turn_start" });
-      const release = await h.extension.admitExecution(h.ctx);
-      release();
+      await execute();
       await h.fire("turn_end", { type: "turn_end", messageEntryId: id });
     }
     expect(changes).toHaveBeenCalledTimes(2);
@@ -713,17 +815,16 @@ describe("host publication lifecycle (§5)", () => {
     expect(publications.disposed).toEqual([]);
 
     changes.mockReturnValueOnce("permissions");
-    const release = await h.extension.admitExecution(h.ctx);
-    release();
+    await execute();
     expect(publications.disposed).toEqual([1]);
-    expect(h.extension.state().sessions[0]?.mode).toBe("read-only");
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.mode).toBe("read-only");
   });
 
   it("binds mode before the request and applies the latest selection at the next turn", async () => {
     const configurationChanged = vi.fn();
     const h = await harness({ sandbox: { guard: async (_event, _ctx, review) => review(), configurationChanged } });
     await h.fire("turn_start", { type: "turn_start" });
-    h.extension.setSessionMode(SESSION_ID, "read-only");
+    await h.extension.get(h.ctx).changeMode("read-only");
     for (const id of ["model-B", "model-C"]) {
       await h.fire("model_select", { type: "model_select", model: { provider: "test", id }, source: "set" });
     }
@@ -790,7 +891,7 @@ describe("host publication lifecycle (§5)", () => {
         return { ...makePublication(), dispose: () => { events.push(`close:${name}`); } };
       },
     } });
-    expect(await h.extension.reload(h.ctx)).toBe(true);
+    expect(await h.extension.get(h.ctx).reload()).toBe(true);
     expect(events).toEqual(["load:initial", "commit", "close:initial", "load:new"]);
   });
 
@@ -804,8 +905,8 @@ describe("host publication lifecycle (§5)", () => {
         return { ...makePublication(), dispose: () => { disposals += 1; } };
       },
     } });
-    expect(await h.extension.reload(h.ctx)).toBe(false);
-    expect(h.extension.state().sessions[0]?.publication).toBe("ready");
+    expect(await h.extension.get(h.ctx).reload()).toBe(false);
+    expect(h.extension.find(SESSION_ID)?.getStatus()?.publication).toBe("ready");
     expect(loads).toBe(1);
     expect(disposals).toBe(0);
   });
@@ -825,20 +926,20 @@ describe("host publication lifecycle (§5)", () => {
         }),
     };
     const api = makeApi();
-    const extension = createSessionManager(new SessionRegistry(api.api), {
+    const extension = createSessions(api.api, {
       resources: () => ({ ...fakeSessionPaths(), analysis: makeAnalysis() }),
       publications: port,
       runChain: makeChain().port,
       memory: { create: () => makeFakeMemory().memory },
       contextStore,
     });
-    installEvents(api.api, extension);
+    registerEvents(api.api, extension);
     const starting = api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
     await waitFor(() => release !== undefined, "deferred publication start");
     const shutdown = api.fire("session_shutdown", { type: "session_shutdown", reason: "new" }, ctx);
     release?.();
     await Promise.all([starting, shutdown]);
-    expect(extension.state().sessions).toHaveLength(0);
+    expect([...extension.values()]).toHaveLength(0);
     expect(disposed).toEqual([1]);
   });
 
@@ -861,7 +962,7 @@ describe("host tool call processing (§6)", () => {
     }))));
     expect(await h.toolCall("call-0", "bash", { command: "pwd" })).toMatchObject({ block: true });
     expect(bindBatch).not.toHaveBeenCalled();
-    expect(h.extension.state().sessions[0]).toMatchObject({ activeSteps: 0, pendingCalls: 0 });
+    expect(h.extension.find(SESSION_ID)?.getStatus()).toMatchObject({ activeSteps: 0, pendingCalls: 0 });
   });
 
 
@@ -931,14 +1032,14 @@ describe("host tool call processing (§6)", () => {
     const session = makeSession();
     const ctx = makeContext(session);
     const api = makeApi();
-    const extension = createSessionManager(new SessionRegistry(api.api), {
+    const extension = createSessions(api.api, {
       resources: () => ({ ...fakeSessionPaths(), analysis: makeAnalysis() }),
       publications: { publish: async () => { throw new Error("no config"); } },
       runChain: makeChain().port,
       memory: { create: () => makeFakeMemory().memory },
       contextStore,
     });
-    installEvents(api.api, extension);
+    registerEvents(api.api, extension);
     await api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
     const answer = await api.fire("tool_call", { type: "tool_call", toolCallId: "call-1", toolName: "bash", input: { command: "ls" } } as unknown as ToolCallEvent, ctx);
     expect(answer).toEqual({ block: true, reason: "Approval channel unavailable." });
@@ -1510,9 +1611,9 @@ describe("host sandbox bypass channel (§6)", () => {
       reason: "first",
       elevation: { tier: "host" as const },
     };
-    const first = h.extension.reviewSandboxBypass(request, h.ctx as never);
+    const first = h.extension.get(h.ctx).reviewBypass(request, h.ctx as never);
     await waitFor(() => h.chain.calls.length === 1, "bypass chain run");
-    const changed = h.extension.reviewSandboxBypass({ ...request, reason: "second" }, h.ctx as never);
+    const changed = h.extension.get(h.ctx).reviewBypass({ ...request, reason: "second" }, h.ctx as never);
     h.chain.resolve(chainResult(h.chain.calls[0]!.step.state, request.toolCallId, "allow", 1));
     expect(await changed).toEqual({ block: true, reason: "Host check failed." });
     expect(await first).toBeUndefined();
@@ -1520,7 +1621,7 @@ describe("host sandbox bypass channel (§6)", () => {
 
   it("answers an approved elevation in the dedicated bypass channel with a host-execution result", async () => {
     const h = await harness();
-    const answerPromise = h.extension.reviewSandboxBypass(
+    const answerPromise = h.extension.get(h.ctx).reviewBypass(
       {
         toolCallId: "call-6",
         targetToolName: "write",
@@ -1540,7 +1641,7 @@ describe("host sandbox bypass channel (§6)", () => {
 
   it("blocks an unresolved escalation in the dedicated bypass channel", async () => {
     const h = await harness();
-    const answerPromise = h.extension.reviewSandboxBypass(
+    const answerPromise = h.extension.get(h.ctx).reviewBypass(
       {
         toolCallId: "call-6u",
         targetToolName: "write",
@@ -1561,7 +1662,7 @@ describe("host sandbox bypass channel (§6)", () => {
 
   it("refuses a bypass elevation when the approval chain denies it", async () => {
     const h = await harness();
-    const answerPromise = h.extension.reviewSandboxBypass(
+    const answerPromise = h.extension.get(h.ctx).reviewBypass(
       {
         toolCallId: "call-6d",
         targetToolName: "write",
@@ -1580,7 +1681,7 @@ describe("host sandbox bypass channel (§6)", () => {
 
   it("audits a bypass denial with the target tool, its arguments and the reason", async () => {
     const h = await harness();
-    const answerPromise = h.extension.reviewSandboxBypass(
+    const answerPromise = h.extension.get(h.ctx).reviewBypass(
       {
         toolCallId: "call-6a",
         targetToolName: "write",
@@ -1621,7 +1722,7 @@ describe("host sandbox bypass channel (§6)", () => {
       runChain: input => runStepChain(input),
     });
 
-    const answer = await h.extension.reviewSandboxBypass({
+    const answer = await h.extension.get(h.ctx).reviewBypass({
       toolCallId: "classifier-fault",
       targetToolName: "write",
       arguments: { path: "notes.txt", content: "safe" },
@@ -1761,7 +1862,7 @@ describe("host session events (§7)", () => {
   it("disposes session resources and the current publication on shutdown", async () => {
     const h = await harness();
     await h.fire("session_shutdown", { type: "session_shutdown", reason: "quit" });
-    expect(h.extension.state().sessions).toHaveLength(0);
+    expect([...h.extension.values()]).toHaveLength(0);
     expect(h.publications.disposed).toEqual([1]);
   });
 });
@@ -2103,7 +2204,7 @@ describe("host spec-conformance fixes", () => {
 
       runChain: input => runStepChain(input),
     });
-    const answer = await h.extension.reviewSandboxBypass({ toolCallId: "auto-host", targetToolName: "write",
+    const answer = await h.extension.get(h.ctx).reviewBypass({ toolCallId: "auto-host", targetToolName: "write",
       arguments: { path: "notes.txt", content: "safe" }, reason: "save output",
       elevation: { tier: "host" },
     }, h.ctx as never);
@@ -2301,7 +2402,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
   it("shows the requested Host tier, target path and sandbox boundary", async () => {
     vi.stubEnv("LC_ALL", "en-US");
     const { h, driver } = await askHarness();
-    const review = h.extension.reviewSandboxBypass({
+    const review = h.extension.get(h.ctx).reviewBypass({
       toolCallId: "explicit-host-review",
       targetToolName: "write",
       arguments: { path: "/tmp/external.txt", content: "approved" },
@@ -2368,7 +2469,7 @@ describe("session-scoped ask decisions (§5.6)", () => {
     expect(await first).toBeUndefined();
     expect(chains).toHaveLength(1);
 
-    expect(await h.extension.reload(h.ctx)).toBe(true);
+    expect(await h.extension.get(h.ctx).reload()).toBe(true);
     const second = h.toolCall("call-b", "bash", { command: "git status --short" });
     expect(await second).toBeUndefined();
     // The family grant is a chain link: the second call enters the chain.

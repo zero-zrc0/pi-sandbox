@@ -33,7 +33,7 @@ export interface PermissionPublication {
   dispose(): void | Promise<void>;
 }
 
-export interface HostSessionState {
+export interface SessionStatus {
   readonly sessionId: string;
   readonly publication: "ready" | "unavailable";
   readonly activeSteps: number;
@@ -41,11 +41,7 @@ export interface HostSessionState {
   readonly mode: PermissionMode | undefined;
 }
 
-export interface HostState {
-  readonly sessions: readonly HostSessionState[];
-}
-
-export interface HostSession {
+export interface SessionState {
   readonly id: string;
   readonly memory: ReviewerSessionMemory;
   readonly askDecisions: AskSessionMemory;
@@ -70,10 +66,10 @@ export interface HostSession {
   readonly handledToolCallIds: Set<string>;
   readonly failedBeforeExecution: Set<string>;
   readonly pinned: Map<string, PinnedReview>;
-  ctx: ExtensionContext | undefined;
+  ctx: ExtensionContext;
   disposed: boolean;
 }
 
-export function effectiveMode(session: HostSession): PermissionMode | undefined {
+export function effectiveMode(session: SessionState): PermissionMode | undefined {
   return session.turn === undefined ? session.modeOverride ?? session.publication?.mode : session.turn.mode;
 }

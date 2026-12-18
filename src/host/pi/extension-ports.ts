@@ -26,7 +26,7 @@ import type { PermissionMode, PermissionPublication } from "../session/state";
 import type { SandboxPort } from "../review/call-review";
 import type { HumanUI, PathSession } from "#approve-chain/nodes/human";
 
-export type { PermissionMode, PermissionPublication, HostSessionState, HostState } from "../session/state";
+export type { PermissionMode, PermissionPublication, SessionStatus } from "../session/state";
 export type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "../review/call-review";
 export type { HumanUI, PathSession } from "#approve-chain/nodes/human";
 export type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "../review/sandbox-bypass-review";

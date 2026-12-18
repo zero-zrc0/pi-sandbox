@@ -2,14 +2,14 @@ import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-
 import type { Reason } from "#approve-chain/contracts";
 import type { StepOutcome } from "#approve-chain/index";
 import { sanitizeAuditReason } from "#approve-chain/services/audit/audit";
-import type { HostSession } from "../session/state";
+import type { SessionState } from "../session/state";
 import type { AuditEvent } from "../pi/extension-ports";
 
 import { reasonForBlockedOutcome } from "./review-result";
 
 export function auditStep(
   audit: (event: AuditEvent) => void,
-  session: HostSession,
+  session: SessionState,
   requestId: string,
   prepared: { readonly stepKey: string },
   event: ToolCallEvent,

@@ -3,7 +3,7 @@ import type { AuditService } from "../../audit";
 import type { SessionOptions } from "../pi/extension-ports";
 import type { createPiAdapter } from "../pi/adapter";
 import type { approvalText, ApprovalLanguage } from "../ui/approval-i18n";
-import type { SessionManager } from "../session/manager";
+import type { ApprovalPublications } from "../session/publication-lifecycle";
 import { resolveOwner } from "../session/active-agent";
 import { auditStep } from "./audit";
 import { loadBatch } from "./load-batch";
@@ -22,7 +22,7 @@ import type { ToolElevationRequest } from "../../approve-chain";
 import { createPermissionRequestId } from "#approve-chain/contracts/permission-request-id";
 import type { HumanPromptTarget } from "#approve-chain/nodes/human";
 import { effectiveMode } from "../session/state";
-import type { HostSession, PermissionPublication } from "../session/state";
+import type { SessionState, PermissionPublication } from "../session/state";
 
 import type { BatchContext } from "#approve-chain/runtime/approval-chain";
 import type { Call } from "#approve-chain/runtime/step-calls";
@@ -141,6 +141,7 @@ export interface LoadBatchInput {
 }
 
 export interface ReviewHost {
+  readonly publications: Pick<ApprovalPublications, "signal" | "ensure">;
   readonly chain: ApprovalChain;
   readonly pi: ReturnType<typeof createPiAdapter>;
   readonly audit: AuditService;
@@ -148,12 +149,9 @@ export interface ReviewHost {
   readonly options: Pick<SessionOptions, "sandbox" | "humanUI" | "promptTimeoutMs" | "bypassToolName"> & Required<Pick<SessionOptions, "resources">>;
 }
 
-export type ReviewSessions = Pick<SessionManager, "ensurePublication" | "publicationLifetimes">;
-
 export async function resolveApproval(
   host: ReviewHost,
-  sessions: ReviewSessions,
-  session: HostSession,
+  session: SessionState,
   ctx: ExtensionContext,
   event: ToolCallEvent,
   input: CallReviewOptions,
@@ -175,7 +173,7 @@ export async function resolveApproval(
       sanctionedArgumentRewrite: call => options.sandbox?.sanctionedArgumentRewrite?.(
         call.toolName, call.arguments, event.input, ctx) === true,
       mode,
-      signal: AbortSignal.any([ctx.signal, sessions.publicationLifetimes.get(publication)?.signal]
+      signal: AbortSignal.any([ctx.signal, host.publications.signal(publication)]
         .filter((signal): signal is AbortSignal => signal !== undefined)),
       onError: error => audit.error(session.id, "analysis", error),
       load: approval => loadBatch(host, session, ctx, {
@@ -228,9 +226,8 @@ export async function resolveApproval(
     return true;
   }
 
-  session.ctx = ctx;
   if (!chain.has(session.id, event.toolCallId) && !input.publication && !session.publication) {
-    await sessions.ensurePublication(ctx, session);
+    await host.publications.ensure(ctx, session);
   }
   const parent = nonEmpty((event as { parentToolCallId?: unknown }).parentToolCallId);
   const requestId = createPermissionRequestId();

@@ -5,14 +5,14 @@ import { projectRulesLocation, resolvePiRoot, resolveProjectIdentity } from "#ap
 import { FileProjectRulesStore } from "#approve-chain/services/policy/project-rules/storage";
 import type { createControlledExecution } from "#sandbox/index";
 
-import type { SessionRegistry } from "../session/registry";
+import type { SessionRuntimeDeps } from "../session/runtime";
 
 function learningJudge(_ctx: unknown, { learningModel }: PermissionPublication): string | undefined {
   return learningModel === undefined ? undefined : `${learningModel.provider}/${learningModel.id}`;
 }
 
 export function createLearningPort(
-  { agentDir, getAllTools }: Pick<SessionRegistry, "agentDir" | "getAllTools">,
+  { agentDir, getAllTools }: SessionRuntimeDeps,
   execution: Pick<ReturnType<typeof createControlledExecution>, "snapshotForCall" | "sandboxCapability">,
 ): LearningPort {
   return {

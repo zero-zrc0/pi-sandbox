@@ -1,9 +1,4 @@
-import { createControlledExecution as createControlledExecutionImpl, type ControlledExecutionOptions } from "./adapters/pi/controlled-execution";
-
-export function createControlledExecution(options: ControlledExecutionOptions) {
-  return createControlledExecutionImpl(options);
-}
-
+export { createControlledExecution} from "./adapters/pi/controlled-execution";
 export { createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "./adapters/pi/tool-elevation";
 export { createCodemodeHostToolExecutor } from "./codemode/host-execution";
 export { createManagedCodemodeExtension } from "./codemode/tool-adapter";

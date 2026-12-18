@@ -59,7 +59,7 @@ function setup(options: {
   const defaultExecute = vi.fn(async () => result);
   const validateElevation = vi.fn(() => true);
   const reviewer = vi.fn<SandboxBypassOptions["reviewer"]>();
-  const bypass = createSandboxBypass({
+  const bypass = createSandboxBypass(api, {
     reviewer,
     mode: () => mode,
     recordExecution: recorded,
@@ -78,7 +78,7 @@ function setup(options: {
       validateElevation,
     },
   });
-  bypass.install(api);
+  api.registerTool(bypass.tool);
 
   const callableTarget = {
     name: TARGET,
