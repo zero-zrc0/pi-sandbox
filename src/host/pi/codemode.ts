@@ -5,30 +5,27 @@ import {
   createCodemodeHostToolExecutor,
   createManagedCodemodeExtension,
   createPiCodemodeRuntimeFactory,
-  type createControlledExecution,
-  type SandboxRuntimeManager,
+  type SandboxTools,
 } from "#sandbox/index";
 
 export function registerCodemode(
   api: ExtensionAPI,
-  sandboxRuntime: Pick<SandboxRuntimeManager, "state">,
-  execution: Pick<ReturnType<typeof createControlledExecution>, "renderReason" | "snapshotForCall" | "registerManagedTool">,
+  sandbox: Pick<SandboxTools, "readyRuntime" | "renderReason" | "snapshotForCall" | "registerManagedTool">,
 ) {
   const codemodeSupervisor = new CodemodeRuntimeSupervisor({
-    createRuntime: createPiCodemodeRuntimeFactory(() => {
-      const state = sandboxRuntime.state();
-      return state.status === "ready" ? state.runtime : undefined;
-    }, execution.renderReason),
+    createRuntime: createPiCodemodeRuntimeFactory(sandbox.readyRuntime, sandbox.renderReason),
   });
   const codemodeToolInfo = (name: string) => api.getAllTools().find((tool) => tool.name === name);
   const codemodeExecutor = createCodemodeHostToolExecutor({
     supervisor: codemodeSupervisor,
     resolveBackend(ctx, toolCallId) {
-      const { config } = execution.snapshotForCall(ctx, toolCallId);
-      return config.mode === "full-access" ? "full-access" : "restricted";
+      const { config } = sandbox.snapshotForCall(ctx, toolCallId);
+      if (config.mode === "full-access") return "full-access";
+      if (!config.experimental.sandboxEnabled) throw new Error("sandbox-unavailable: OS sandbox is disabled");
+      return "restricted";
     },
     resolveSensitivePaths(ctx, toolCallId) {
-      const { config } = execution.snapshotForCall(ctx, toolCallId);
+      const { config } = sandbox.snapshotForCall(ctx, toolCallId);
       return collectSensitivePaths({
         agentDirectory: getAgentDir(),
         cwd: ctx.cwd,
@@ -41,7 +38,7 @@ export function registerCodemode(
   });
   createManagedCodemodeExtension({
     execute: codemodeExecutor,
-    registerTool: (tool) => execution.registerManagedTool(tool, {
+    registerTool: (tool) => sandbox.registerManagedTool(tool, {
       cancelSession: codemodeExecutor.cancelSession,
     }),
   })(api);

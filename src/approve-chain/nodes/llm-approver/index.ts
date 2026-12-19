@@ -19,8 +19,6 @@ export type {
   LlmNodeBounds,
   LlmNodeEvent,
   LlmProfileRequest,
-  LlmProjectRule,
-  LlmProjectRulesSnapshot,
   LlmReviewerProfile,
   LlmTransportEvent,
 } from "#approve-chain/nodes/llm-approver/types";

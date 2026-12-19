@@ -5,13 +5,11 @@ import type { Reason } from "../../contracts/decision-reasons";
  * Reviewer context domain vocabulary.
  *
  * This module owns the frozen facts every reviewer-context consumer shares:
- * the session view, its revisions, projected evidence, the context
- * selection and the deferred-learning lifecycle ports. Artifact-level behavior
- * lives in the sibling modules; this file only fixes shapes and limits so the
+ * the session view, its revisions, projected evidence and context selection.
+ * Artifact-level behavior lives in the sibling modules; this file fixes shapes and limits so the
  * host integration layer can join the session memory, the context store and
  * the approval nodes without re-deriving any of them.
  */
-import type { LearningCommitResult } from "#approve-chain/services/policy/project-rules/learning";
 
 // ---------------------------------------------------------------------------
 // Resource limits (§1, §8, §9, §10)
@@ -30,12 +28,6 @@ export const REVIEW_MEMORY_LIMITS = Object.freeze({
   maxViewBytes: 16 * 1024 * 1024,
   /** Entries walked from the old leaf to the new leaf before a full rebuild. */
   maxIncrementalEntries: 4_096,
-});
-
-/** Deferred learning lifecycle limits (§10). */
-export const REVIEW_LEARNING_LIMITS = Object.freeze({
-  defaultPending: 128,
-  defaultTtlMs: 5 * 60_000,
 });
 
 /** Token budget constants (§9). */
@@ -64,12 +56,11 @@ export interface ReviewSessionRevisions {
 }
 
 /**
- * Every revision a review was made against. Project-rule revisions are owned by
- * the project-rule service and joined by the host; the session counters are
- * owned by the session memory.
+ * Every revision a review was made against. Configuration and policy revisions
+ * are joined by the host; session counters are owned by the session memory.
  */
 export interface ReviewRevisions extends ReviewSessionRevisions {
-  readonly projectRules: number;
+  readonly configuration: number;
   readonly intent: number;
 }
 
@@ -181,6 +172,7 @@ export interface ReviewerSessionFacts {
   readonly view: ReviewView;
   readonly revisions: ReviewRevisions;
   readonly mode: ReviewerMode;
+  readonly sessionMemoryScopes?: ReadonlyMap<string, string>;
   readonly execution?: {
     readonly cwd?: string;
     readonly workspace?: string;
@@ -336,77 +328,21 @@ export interface ReviewerContextStore {
   dispose(): void;
 }
 
-// ---------------------------------------------------------------------------
-// Deferred learning lifecycle (§10)
-// ---------------------------------------------------------------------------
-
-/** The immutable call facts a deferred candidate is bound to. */
-export interface LearningCallFacts {
+/** One final call eligible for session-memory finalization. */
+export interface SessionMemoryFinalCall {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly parentToolCallId?: string;
   readonly arguments: Readonly<Record<string, unknown>>;
-  readonly units: readonly ChainCallUnit[];
-}
-
-/** One node accept: legal model allow plus the frozen facts it was made against. */
-export interface LearningAcceptInput {
-  readonly attemptId: string;
-  readonly stepKey: string;
-  readonly sessionId: string;
-  readonly call: LearningCallFacts;
-  readonly view: ReviewView;
-  readonly revisions: ReviewRevisions;
-  readonly mode: ReviewerMode;
-  readonly verdict: "allow" | "deny" | "ask";
-}
-
-/** One call of a final host decision; `decision` is the final verdict. */
-export interface LearningFinalCall extends LearningCallFacts {
   readonly decision: ChainCallDecision;
 }
 
-/**
- * Final host decision for one step. Pending candidates are committed only when
- * the call finally has the same verdict; its units are analysis metadata.
- */
-export interface LearningFinalizeInput {
+export interface SessionMemoryFinalizeInput {
   readonly stepKey: string;
   readonly sessionId: string;
   readonly owner: string;
-  readonly calls: readonly LearningFinalCall[];
-  /** Current mode at finalize time; when supplied it must still match the accept. */
-  readonly mode?: ReviewerMode;
-  /** Current revisions at finalize time; when supplied they must equal the accept. */
-  readonly revisions?: ReviewRevisions;
-  readonly signal?: AbortSignal;
-  readonly deadline?: number | null;
-}
-
-/** Facts handed to the durable learning transaction when a pending candidate finalizes. */
-export interface DeferredLearningCommitInput {
-  readonly sessionId: string;
-  readonly stepKey: string;
-  readonly toolCallId: string;
-  readonly attemptId: string;
-  readonly call: LearningCallFacts;
-  readonly view: ReviewView;
-  readonly revisions: ReviewRevisions;
+  readonly calls: readonly SessionMemoryFinalCall[];
   readonly mode: ReviewerMode;
-  readonly verdict: "allow" | "deny";
+  readonly revisions: ReviewRevisions;
   readonly signal?: AbortSignal;
-  readonly deadline?: number | null;
-}
-
-/** Injected durable-commit seam; the host owns admission construction. */
-export interface ReviewerLearningCommitPort {
-  commit(input: DeferredLearningCommitInput): LearningCommitResult | Promise<LearningCommitResult>;
-}
-
-/** The accept-side surface a model node depends on. */
-export interface ReviewerLearningLifecycle {
-  beginAttempt(): string;
-  stage(attemptId: string, toolCallId: string, learning: unknown): number;
-  accept(input: LearningAcceptInput): void;
-  discardAttempt(attemptId: string): void;
 }

@@ -160,6 +160,7 @@ export function toNodeEntries(
 /* Formal approval-chain model (section 4)                             */
 /* ------------------------------------------------------------------ */
 
+/** Accepted for compatibility; project-rule learning is no longer used. */
 export const learningConfigSchema = z.strictObject({
   enabled: z.boolean().default(false),
 });

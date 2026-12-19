@@ -48,7 +48,7 @@ export function verifyFactsFor(
   if (input.owner !== owner) return false;
   const pins = [...session.pinned.values()].filter((pin) =>
     pin.sessionFacts.mode === input.mode &&
-    pin.sessionFacts.revisions.projectRules === input.revisions.projectRules &&
+    pin.sessionFacts.revisions.configuration === input.revisions.configuration &&
     pin.sessionFacts.revisions.intent === input.revisions.intent &&
     pin.sessionFacts.view.captureSeq === input.view.captureSeq &&
     pin.sessionFacts.view.historyVersion === input.view.historyVersion &&

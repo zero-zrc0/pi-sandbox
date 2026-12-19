@@ -1,6 +1,6 @@
 import type { SessionDependencies } from "../../src/host/session/session";
 import { createPiAdapter } from "../../src/host/pi/adapter";
-import { AuditService } from "../../src/audit";
+import { SANDBOX_BYPASS_TOOL_NAME } from "#sandbox/index";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { SessionRegistry } from "../../src/host/session/registry";
 import { registerEvents } from "../../src/host/pi/events";
@@ -15,6 +15,7 @@ import { HumanApprovalNode } from "#approve-chain/nodes/human";
  * outcome is a worked example from the spec; blocked means the call is denied.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -31,7 +32,6 @@ import {
   type AuditEvent,
   type AuditSinkPort,
   type ContextStorePort,
-  type LearningPort,
   type MemoryPort,
   type PermissionPublication,
   type PublicationFactoryInput,
@@ -60,10 +60,8 @@ import { createBuiltinApprovalNode } from "#approve-chain/nodes/approval-node";
 import { ApprovalNode, type ApprovalNodeLoadPlan } from "../../src/sdk";
 import type {
   ReviewerContextStore,
-  ReviewerLearningLifecycle,
   ReviewerSessionMemory,
   ReviewView,
-  LearningFinalizeInput,
 } from "#approve-chain/services/context";
 import { createReviewerSessionMemory } from "#approve-chain/services/context/session-memory";
 
@@ -75,12 +73,19 @@ const CWD = "E:\\work\\project";
 const SESSION_ID = "session-1";
 const OWNER = "default";
 
+function fakeSandbox() {
+  return {
+    prepareRuntime: vi.fn(async () => {}), start: vi.fn(async () => {}), prepareTurn: vi.fn(async () => {}),
+    updateConfig: vi.fn(), hasBinding: (_call: string) => false, close: vi.fn(async () => {}),
+  };
+}
+
 function createSessions(
   api: Parameters<typeof createPiAdapter>[0],
-  options: Omit<SessionDependencies, "pi" | "audit" | "agentDir"> & { audit?: AuditService },
+  options: Omit<SessionDependencies, "pi" | "agentDir">,
 ) {
   const agentDir = getAgentDir();
-  const deps = { agentDir, pi: createPiAdapter(api), audit: new AuditService({ agentDir }), ...options };
+  const deps = { agentDir, pi: createPiAdapter(api), ...options };
   return new SessionRegistry(deps);
 }
 
@@ -407,9 +412,8 @@ function makePublication(
     nodes,
     judgmentInputs: makeJudgmentInputs(),
     mode,
-    rulesRevision: 7,
+    configurationRevision: 7,
     intentRevision: 9,
-    learningEnabled: false,
     dispose: () => undefined,
   };
 }
@@ -531,9 +535,7 @@ async function harness(options: {
   readonly onAnalyze?: (capture: StepInput) => void;
   readonly publications?: PublicationFactoryPort;
   readonly sandbox?: SandboxPort;
-  readonly bypassToolName?: string;
   readonly nodes?: readonly NodeBinding[];
-  readonly learning?: LearningPort;
   readonly auditSink?: AuditSinkPort;
   readonly uiNotify?: () => void;
   readonly toolRegistryFailure?: boolean;
@@ -556,17 +558,14 @@ async function harness(options: {
   const chain = makeChain(options.onChainInput);
   const audit: AuditEvent[] = [];
   const api = makeApi(options.tools ?? [{ name: "bash" }, { name: "write" }], options.toolRegistryFailure === true);
-  const auditService = new AuditService({
-    agentDir: getAgentDir(),
-    observer: {
-      write: (event) => {
-        audit.push(event);
-        options.auditSink?.write(event);
-      },
+  const auditObserver: AuditSinkPort = {
+    write: (event) => {
+      audit.push(event);
+      options.auditSink?.write(event);
     },
-  });
+  };
   const extension = createSessions(api.api, {
-    audit: auditService,
+    auditObserver,
     resources: () => ({ analysis, ...fakeSessionPaths(), ...(options.pathSession && { pathSession: options.pathSession }) }),
     publications: options.publications ?? publications.port,
     runChain: options.runChain === null ? undefined : options.runChain ?? chain.port,
@@ -574,8 +573,6 @@ async function harness(options: {
     ...(options.humanUI === undefined ? {} : { humanUI: options.humanUI }),
     contextStore,
     ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
-    ...(options.bypassToolName === undefined ? {} : { bypassToolName: options.bypassToolName }),
-    ...(options.learning === undefined ? {} : { learning: options.learning }),
   });
   registerEvents(api.api, extension);
   await api.fire("session_start", { type: "session_start", reason: "startup" }, ctx);
@@ -600,12 +597,36 @@ async function harness(options: {
 }
 
 describe("SessionRegistry", () => {
+  it("writes session audit events to the default log", async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), "pi-session-audit-"));
+    const sessions = new SessionRegistry({
+      agentDir,
+      pi: createPiAdapter(makeApi().api),
+      publications: { publish: async () => makePublication() },
+    });
+    try {
+      const session = sessions.get(makeContext(makeSession()));
+      session.recordExecution({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: {} });
+      const record = JSON.parse(readFileSync(join(agentDir, "logs", "debug.jsonl"), "utf8"));
+      expect(record).toMatchObject({
+        event: "approval_chain", kind: "execution", sessionId: SESSION_ID,
+        phase: "start", toolCallId: "call-1", toolName: "bash",
+      });
+      await sessions.close(session.id, "quit");
+    } finally {
+      rmSync(agentDir, { recursive: true, force: true });
+    }
+  });
+
   it("reuses one session per ID and isolates pending modes and shutdown", async () => {
     const api = makeApi();
-    const closeSandbox = vi.fn(async () => {});
+    const first = fakeSandbox();
     const sessions = createSessions(api.api, {
+      sandbox: {
+        guard: async (_event, _ctx, review) => review(),
+        createSandbox: id => id === SESSION_ID ? first : fakeSandbox(),
+      },
       publications: { publish: async () => makePublication() },
-      closeSandbox,
     });
     registerEvents(api.api, sessions);
     const ctx = makeContext(makeSession());
@@ -623,7 +644,7 @@ describe("SessionRegistry", () => {
     expect(b.getMode()).toBe("default");
 
     await Promise.all([sessions.close(a.id, "quit"), sessions.close(a.id, "quit")]);
-    expect(closeSandbox).toHaveBeenCalledTimes(1);
+    expect(first.close).toHaveBeenCalledTimes(1);
     await api.fire("turn_end", { type: "turn_end", messageEntryId: "late" }, ctx);
     await api.fire("agent_end", { type: "agent_end" }, ctx);
     expect(sessions.find(a.id)).toBeUndefined();
@@ -636,9 +657,9 @@ describe("SessionRegistry", () => {
     const draining = Promise.withResolvers<void>();
     const sessions = createSessions(makeApi().api, {
       publications: { publish: async () => makePublication() },
-      hasBinding: (_, call) => call === "captured",
       sandbox: {
         guard: async (_event, _ctx, review) => review(),
+        createSandbox: () => ({ ...fakeSandbox(), hasBinding: call => call === "captured" }),
         drainSession: () => { draining.resolve(); return drain.promise; },
       },
     });
@@ -1619,6 +1640,27 @@ describe("host sandbox bypass channel (§6)", () => {
     expect(await first).toBeUndefined();
   });
 
+  it("reviews a reused host execution request after a new agent run begins", async () => {
+    const h = await harness();
+    const request = {
+      toolCallId: "reused-call",
+      targetToolName: "write",
+      arguments: { path: "a.txt", content: "x" },
+      reason: "write the file",
+      elevation: { tier: "host" as const },
+    };
+    const first = h.extension.get(h.ctx).reviewBypass(request, h.ctx as never);
+    await waitFor(() => h.chain.calls.length === 1, "first bypass review");
+    h.chain.resolve(chainResult(h.chain.calls[0]!.step.state, request.toolCallId, "allow", 1));
+    expect(await first).toBeUndefined();
+
+    await h.fire("before_agent_start", { type: "before_agent_start" });
+    const second = h.extension.get(h.ctx).reviewBypass(request, h.ctx as never);
+    await waitFor(() => h.chain.calls.length === 2, "fresh bypass review");
+    h.chain.resolve(chainResult(h.chain.calls[1]!.step.state, request.toolCallId, "deny", 1));
+    expect(await second).toMatchObject({ block: true });
+  });
+
   it("answers an approved elevation in the dedicated bypass channel with a host-execution result", async () => {
     const h = await harness();
     const answerPromise = h.extension.get(h.ctx).reviewBypass(
@@ -1739,10 +1781,9 @@ describe("host sandbox bypass channel (§6)", () => {
 // ---------------------------------------------------------------------------
 
 describe("host sandbox guard channel (§6)", () => {
-  it("leaves the configured bypass tool to its dedicated review channel", async () => {
+  it("leaves the bypass tool to its dedicated review channel", async () => {
     let guarded = 0;
     const h = await harness({
-      bypassToolName: "request_sandbox_bypass",
       sandbox: {
         guard: async () => {
           guarded += 1;
@@ -1751,7 +1792,7 @@ describe("host sandbox guard channel (§6)", () => {
       },
     });
 
-    expect(await h.toolCall("call-bypass", "request_sandbox_bypass", {})).toBeUndefined();
+    expect(await h.toolCall("call-bypass", SANDBOX_BYPASS_TOOL_NAME, {})).toBeUndefined();
     expect(guarded).toBe(0);
     expect(h.chain.calls).toHaveLength(0);
   });
@@ -1963,49 +2004,6 @@ describe("default human selector facts (§9)", () => {
 // Spec-conformance fixes (retired generations, learning seam, audit, ordering)
 // ---------------------------------------------------------------------------
 
-interface FakeLearningPort {
-  readonly port: LearningPort;
-  readonly model: ReviewerLearningLifecycle;
-  readonly finalized: LearningFinalizeInput[];
-  readonly discarded: string[];
-  readonly disposeCount: () => number;
-}
-
-function makeLearningPort(): FakeLearningPort {
-  const finalized: LearningFinalizeInput[] = [];
-  const discarded: string[] = [];
-  let disposed = 0;
-  const model = {
-    beginAttempt: () => "attempt-1",
-    stage: () => 0,
-    accept: () => undefined,
-    discardAttempt: () => undefined,
-  } as unknown as ReviewerLearningLifecycle;
-  return {
-    model,
-    finalized,
-    discarded,
-    disposeCount: () => disposed,
-    port: {
-      create: () => ({
-        model,
-        stepRunner: {
-          finalize: (input) => {
-            finalized.push(input);
-            return { ok: false as const, reason: "no-pending" };
-          },
-          discard: (toolCallId) => {
-            discarded.push(toolCallId);
-          },
-        },
-        dispose: () => {
-          disposed += 1;
-        },
-      }),
-    },
-  };
-}
-
 describe("host spec-conformance fixes", () => {
   it("waits for execution drain before closing approval and starting the next turn", async () => {
     let release!: () => void;
@@ -2024,20 +2022,6 @@ describe("host spec-conformance fixes", () => {
     await next;
     expect(h.publications.disposed).toEqual([1]);
     expect(h.publications.inputs).toHaveLength(2);
-  });
-
-  it("passes the model lifecycle to the publication and the runner lifecycle to the step runner", async () => {
-    const learning = makeLearningPort();
-    const h = await harness({ learning: learning.port });
-    expect(h.publications.inputs[0]?.session.learning).toBe(learning.model);
-
-    const call = h.toolCall("call-learn");
-    await waitFor(() => h.chain.calls.length === 1, "learning chain run");
-    h.chain.resolve(chainResult(h.chain.calls[0]!.step.state, "call-learn", "allow", 1));
-    expect(await call).toBeUndefined();
-    await waitFor(() => learning.finalized.length === 1, "learning finalize");
-    expect(learning.finalized[0]?.stepKey).toBe("call:call-learn");
-    expect(learning.finalized[0]?.calls.map((entry) => entry.decision)).toEqual(["allow"]);
   });
 
   it("audits accepted call decisions with the step identity", async () => {

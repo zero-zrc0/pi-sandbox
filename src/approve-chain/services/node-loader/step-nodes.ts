@@ -77,7 +77,6 @@ export interface StepPreparationInput {
   readonly selectedFileTargets?: Readonly<Record<string, { readonly requestedPath: string; readonly resolvedPath: string }>>;
   /** The execution layer's per-call file reach; absent when the host cannot confine. */
   readonly executionBaseline?: ExecutionBaselinePort;
-  readonly projectRules?: PolicyNodeOptions["projectRules"];
   /** True once this preparation's own controller aborted. */
   readonly cancelled: () => boolean;
   /** False once a newer preparation or evidence revision superseded this one. */
@@ -132,7 +131,6 @@ function assembleNodes(
       workspaceBulkDeleteAction: SANDBOX_BULK_DELETE_ACTION,
       ...(input.executionBaseline === undefined ? {} : { executionBaseline: input.executionBaseline }),
       sandboxCapabilities: input.sandboxCapabilities,
-      ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
     },
   });
   return Object.freeze([

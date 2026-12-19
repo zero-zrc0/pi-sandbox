@@ -1,3 +1,4 @@
+import { AuditService } from "../../audit";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { AuditEvent, ReviewerHostSessionLike, SessionOptions } from "../pi/extension-ports";
 import type { ReviewHost } from "../review/call-review";
@@ -11,6 +12,7 @@ import { createModeReminder } from "./mode-reminder";
 import type { SessionState, SessionStatus, PermissionPublication } from "./state";
 import { effectiveMode } from "./state";
 import { createStepRunner } from "#approve-chain/index";
+import { ModelSessionMemory } from "#approve-chain/nodes/session-memory/model-memory";
 
 function installHost(ctx: ExtensionContext): ReviewerHostSessionLike {
   const manager = ctx.sessionManager;
@@ -34,25 +36,25 @@ export function currentBranch(session: SessionState): readonly SessionEntry[] {
 
 export function createSessionState(
   ctx: ExtensionContext,
-  options: Pick<ReviewHost, "pi" | "audit"> & Pick<SessionOptions, "memory" | "contextStore" | "clock" | "learning" | "runChain">,
+  options: Pick<ReviewHost, "pi" | "audit"> & Pick<SessionOptions, "memory" | "contextStore" | "clock" | "runChain">,
 ): SessionState {
   const id = ctx.sessionManager.getSessionId();
   const now = options.clock ?? Date.now;
   const host = installHost(ctx);
   const memory = options.memory?.create({ host, now }) ?? createReviewerSessionMemory({ host, now });
   const context = options.contextStore?.create(now) ?? createReviewerContextStore({ now });
-  const learning = options.learning?.create({ sessionId: id, now, ctx }) ?? { dispose: () => undefined };
+  const modelMemory = new ModelSessionMemory();
   const session: SessionState = {
     id,
     memory,
     askDecisions: createAskSessionMemory(),
     commandGrants: createSessionCommandGrants(),
     context,
-    learning,
+    modelMemory,
     runner: createStepRunner({
       runChain: options.runChain ?? driveStepChain,
-      audit: options.audit,
-      ...(learning.stepRunner === undefined ? {} : { learning: learning.stepRunner }),
+      audit: { write: event => AuditService.write(event, options.audit) },
+      sessionMemory: modelMemory,
     }),
     humanQueue: new HumanApprovalQueue(),
     reminder: createModeReminder({
@@ -109,11 +111,6 @@ export async function disposeSessionState(
     input.auditError(session.id, "memory-dispose", error);
   }
   session.commandGrants.clear();
-  try {
-    session.learning.dispose();
-  } catch (error) {
-    input.auditError(session.id, "learning-dispose", error);
-  }
   const current = session.publication;
   session.publication = undefined;
   if (current !== undefined) await input.disposePublication(session, current, "publication-shutdown");

@@ -144,7 +144,7 @@ function showRuntimeDownloadProgress(
   };
 }
 
-export async function prepareSandboxRuntime(manager: SandboxRuntimeManager, ctx: ExtensionContext) {
+export async function prepareSandboxRuntime(manager: Pick<SandboxRuntimeManager, "prepare">, ctx: ExtensionContext) {
   notify(ctx, "Preparing OS Sandbox runtime.", "info");
   let progressDialog: RuntimeDownloadProgressDialog | undefined;
   const state = await manager.prepare({

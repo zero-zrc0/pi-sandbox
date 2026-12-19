@@ -1,8 +1,9 @@
+import { AuditService } from "../../audit";
 import type { SessionState } from "../session/state";
 import { auditDeny } from "./audit";
 import { resolveApproval, type ReviewHost } from "./call-review";
 import type { ExtensionToolContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "../../canonical-json";
 import { sentenceFor } from "#approve-chain/contracts/decision-reasons";
 import type { ToolElevation } from "../../approve-chain";
 
@@ -35,12 +36,12 @@ export async function reviewSandboxBypass(
   } as unknown as ToolCallEvent;
   if (session === undefined) {
     const reason = sentenceFor("APPROVAL_CHANNEL_UNAVAILABLE");
-    auditDeny(host.audit.write, ctx, event, { reason, reasonCode: "APPROVAL_CHANNEL_UNAVAILABLE" });
+    auditDeny(entry => AuditService.write(entry, host.audit), ctx, event, { reason, reasonCode: "APPROVAL_CHANNEL_UNAVAILABLE" });
     return { block: true, reason };
   }
   if (session.handledToolCallIds.has(input.toolCallId)) {
     const reason = sentenceFor("HOST_CHECK_FAILED");
-    auditDeny(host.audit.write, ctx, event, { reason, reasonCode: "HOST_CHECK_FAILED" });
+    auditDeny(entry => AuditService.write(entry, host.audit), ctx, event, { reason, reasonCode: "HOST_CHECK_FAILED" });
     return { block: true, reason };
   }
   session.handledToolCallIds.add(input.toolCallId);
@@ -69,7 +70,7 @@ export async function reviewSandboxBypass(
     }),
   });
   if (answer !== undefined && !("kind" in answer && answer.kind === "host-execution")) {
-    auditDeny(host.audit.write, ctx, event, answer);
+    auditDeny(entry => AuditService.write(entry, host.audit), ctx, event, answer);
     return { block: true, reason: answer.reason };
   }
   return undefined;

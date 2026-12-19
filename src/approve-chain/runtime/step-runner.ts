@@ -4,7 +4,7 @@ import { prepareAnalyzedCalls } from "../contracts/prepare";
  *
  * One chain run per step, one join promise per direct call. The runner owns the
  * host-side lifecycle: begin validation, capacity, abort
- * linking, per-call results, invalidation and deferred-learning release.
+ * linking, per-call results, invalidation and session-memory finalization.
  *
  * The host validates the tool events before reserving a step. The runner
  * owns call settlement and passes the initialized state to the node chain.
@@ -18,7 +18,7 @@ import type {
   StepState,
 } from "#approve-chain/contracts";
 import type {
-  LearningFinalizeInput,
+  SessionMemoryFinalizeInput,
   ReviewerMode,
   ReviewerSessionFacts,
 } from "#approve-chain/services/context/types";
@@ -101,8 +101,8 @@ export interface StepHandle extends StepIdentity {
   ): Promise<StepOutcome>;
 }
 
-export interface StepRunnerLearningPort {
-  finalize(input: LearningFinalizeInput): unknown | Promise<unknown>;
+export interface StepRunnerSessionMemoryPort {
+  finalize(input: SessionMemoryFinalizeInput): unknown | Promise<unknown>;
   discard(toolCallId: string): void;
   dispose?(): void;
 }
@@ -110,7 +110,7 @@ export interface StepRunnerLearningPort {
 export interface StepRunnerOptions {
   readonly audit?: RunStepChainInput["audit"];
   readonly runChain: (input: RunStepChainInput) => Promise<ChainCompletion | RunStepChainResult>;
-  readonly learning?: StepRunnerLearningPort;
+  readonly sessionMemory?: StepRunnerSessionMemoryPort;
 }
 
 export interface StepRunner {
@@ -196,7 +196,7 @@ interface StepRecord {
 
 export function createStepRunner(options: StepRunnerOptions): StepRunner {
   const limits = STEP_RUNNER_LIMITS;
-  const learning = options.learning;
+  const sessionMemory = options.sessionMemory;
 
   const active = new Set<StepRecord>();
   const findActive = (key: string) => {
@@ -294,16 +294,16 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
   }
 
   /**
-   * Settle the deferred-learning candidates for one finished step: blocked and
+   * Settle the session-memory suggestions for one finished step: blocked and
    * unresolved calls are discarded immediately, final verdicts are finalized after
-   * the join delivery. A learning failure never changes the host decision.
+   * the join delivery. A memory failure never changes the host decision.
    */
-  function releaseLearning(
+  function releaseSessionMemory(
     step: StepRecord,
     outcomes: readonly StepOutcome[],
     finalState: StepState | undefined,
   ): void {
-    const port = learning;
+    const port = sessionMemory;
     if (port === undefined) return;
 
     const finalDecisions = new Map<string, "allow" | "deny">();
@@ -330,12 +330,11 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
         toolName: call.toolName,
         ...(call.parentToolCallId === undefined ? {} : { parentToolCallId: call.parentToolCallId }),
         arguments: call.arguments,
-        units: call.units,
         decision: finalDecisions.get(call.toolCallId)!,
       }));
     if (calls.length === 0) return;
 
-    const input: LearningFinalizeInput = Object.freeze({
+    const input: SessionMemoryFinalizeInput = Object.freeze({
       stepKey: step.stepKey,
       sessionId: step.handle.sessionId,
       owner: step.sessionFacts.view.owner,
@@ -343,7 +342,6 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
       mode: step.mode,
       revisions: step.sessionFacts.revisions,
       signal: step.signal,
-      deadline: null,
     });
     queueMicrotask(() => queueMicrotask(() => {
       if (disposed || step.signal.aborted) return;
@@ -357,7 +355,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
           void Promise.resolve(returned).catch(() => undefined);
         }
       } catch {
-        // Deferred learning never changes a delivered decision.
+        // Session memory never changes a delivered decision.
       }
     }));
   }
@@ -373,7 +371,7 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     step.detachAbort();
     const finalOutcomes = Array.from(step.calls.values(), (call, index) =>
       call.settle(outcomes[index] ?? blocked("no-result"), finalState));
-    releaseLearning(step, finalOutcomes, finalState);
+    releaseSessionMemory(step, finalOutcomes, finalState);
     step.resolveDone(finalOutcomes);
   }
 
@@ -526,9 +524,9 @@ export function createStepRunner(options: StepRunnerOptions): StepRunner {
     epoch += 1;
     tearDownActive("disposed");
     try {
-      learning?.dispose?.();
+      sessionMemory?.dispose?.();
     } catch {
-      // Releasing deferred learning never changes a host decision.
+      // Releasing session memory never changes a host decision.
     }
   }
 

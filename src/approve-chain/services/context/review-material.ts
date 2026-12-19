@@ -16,13 +16,11 @@ export function reviewMaterial(input: {
   readonly calls: readonly ChainCallMaterial[];
   readonly supplementaryEvidence: readonly SupplementaryEvidence[];
   readonly supplementaryOmitted?: boolean;
-  readonly projectRules?: { readonly rules: readonly unknown[]; readonly rulesRevision?: number; readonly intentRevision?: number };
   readonly imageSourceEntryIds?: readonly string[];
 }) {
   const { baselines, ...execution } = input.execution ?? {};
   return {
     guidance: input.guidance,
-    ...(input.projectRules === undefined ? {} : { projectRules: { rules: input.projectRules.rules } }),
     messages: input.messages,
     ...(input.messagesOmitted ? { messagesOmitted: true,
       omissionNotice: "Some history was omitted to fit the budget. Missing user instructions may exist; do not infer that an omitted action was authorized." } : {}),

@@ -7,7 +7,7 @@ import { createLlmApproverNode } from "#approve-chain/nodes/llm-approver";
 import { createClassifierApproverNode } from "#approve-chain/nodes/classifier-approver";
 import { boundedDebugPayload } from "../../review-debug";
 import type { ApprovalChainConfigSnapshot } from "#config/owner";
-import type { AuditService } from "../../audit";
+import { AuditService, type AuditOptions } from "../../audit";
 import type { PublicationFactoryInput } from "./extension-ports";
 
 function modelApprover(config: ApprovalChainConfigSnapshot["config"]["approver"]): ApproverConfig {
@@ -57,9 +57,9 @@ function modelApprover(config: ApprovalChainConfigSnapshot["config"]["approver"]
   };
 }
 
-export function prepareModelNodes(input: PublicationFactoryInput, snapshot: ApprovalChainConfigSnapshot, audit: AuditService, debugEnabled: boolean) {
+export function prepareModelNodes(input: PublicationFactoryInput, snapshot: ApprovalChainConfigSnapshot, audit: AuditOptions, debugEnabled: boolean) {
   const { sessionId } = input.session;
-  const reviewDebug = audit.debug;
+  const reviewDebug = (event: Record<string, unknown>) => AuditService.debug(event, audit);
   const configuredJudge = snapshot.config.approver.judge;
   const modelPair = configuredJudge?.type === "pi-model" && configuredJudge.provider && configuredJudge.model
     ? { provider: configuredJudge.provider, id: configuredJudge.model }
@@ -72,8 +72,6 @@ export function prepareModelNodes(input: PublicationFactoryInput, snapshot: Appr
     find: (provider, modelId) => input.ctx.modelRegistry.find(provider, modelId),
     findClassifier: (provider, modelId) => input.ctx.modelRegistry.findOfType("classifier", provider, modelId),
   }, modelPair === undefined ? undefined : { provider: modelPair.provider, modelId: modelPair.id }, classifierPair);
-  const learningModel = !snapshot.config.learning.enabled || modelPair === undefined
-    ? undefined : modelRegistry.find(modelPair.provider, modelPair.id);
   const modelNodes = assembleModelNodes({
 
     effectiveNodes: snapshot.nodeConfig.nodes,
@@ -81,8 +79,7 @@ export function prepareModelNodes(input: PublicationFactoryInput, snapshot: Appr
     registry: modelRegistry,
     context: input.session.context,
     evidence: input.session.evidence,
-    ...(snapshot.config.learning.enabled && input.session.learning !== undefined ? { learning: input.session.learning } : {}),
-    ...(snapshot.config.learning.enabled && input.session.projectRules !== undefined ? { projectRules: input.session.projectRules } : {}),
+    ...(input.session.sessionMemory === undefined ? {} : { sessionMemory: input.session.sessionMemory }),
     complete: async (model, context, options) => {
       const reasoning = reviewerThinking(model);
       const startedAt = new Date().toISOString();
@@ -216,5 +213,5 @@ export function prepareModelNodes(input: PublicationFactoryInput, snapshot: Appr
     });
     return { ...binding, timeoutMs, node: wrapped };
   });
-  return { nodes, learningModel, dispose: () => modelNodes.dispose() };
+  return { nodes, dispose: () => modelNodes.dispose() };
 }

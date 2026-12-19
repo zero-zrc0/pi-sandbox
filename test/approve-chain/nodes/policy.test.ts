@@ -41,7 +41,6 @@ interface RunOptions {
   readonly sandboxCallId?: string;
   readonly additionalLocalPaths?: readonly string[];
   readonly enabledShellNodes?: readonly string[];
-  readonly projectRules?: PolicyNodeOptions["projectRules"];
 }
 
 /**
@@ -101,7 +100,6 @@ async function decide(command: string, options: RunOptions = {}): Promise<CallSu
     ...(options.sandboxRun === undefined ? {} : { sandboxCapabilities: new Map([[options.sandboxCallId ?? "c", options.sandboxRun]]) }),
     ...(options.additionalLocalPaths === undefined ? {} : { additionalLocalPaths: options.additionalLocalPaths }),
     ...(options.enabledShellNodes === undefined ? {} : { enabledShellNodes: options.enabledShellNodes }),
-    ...(options.projectRules === undefined ? {} : { projectRules: options.projectRules }),
     ...(options.defaultPolicy === undefined
       ? {}
       : { shellPolicy: { rules: [], modes: { default: { defaultPolicy: options.defaultPolicy }, "auto-review": { defaultPolicy: options.defaultPolicy } } } }),
@@ -279,19 +277,6 @@ describe("policy node: default mode", () => {
     });
     expect(summary.decision).toBe("ask");
     expect(summary.reasons[0]?.reason).toMatchObject({ code: "MODE_ELEVATION_DENIED" });
-  });
-
-  it("applies a learned allow to an ask without overriding a hard deny or an incomplete parse", async () => {
-    const projectRules = vi.fn(async () => "allow" as const);
-    expect((await decide("", { toolName: "write", arguments: { path: "out.txt" }, defaultPolicy: "ask", projectRules })).decision).toBe("allow");
-    expect(projectRules.mock.calls).toHaveLength(1);
-    expect((await decide("", { toolName: "write", arguments: { path: "out.txt" }, mode: "read-only", projectRules })).decision).toBe("deny");
-    expect(projectRules.mock.calls).toHaveLength(1);
-    expect((await decide("echo 'unterminated", { projectRules })).decision).toBe("ask");
-  });
-
-  it("applies a learned deny even when ordinary policy permits the call", async () => {
-    expect((await decide("cat README.md", { projectRules: async () => "deny" })).decision).toBe("deny");
   });
 
   it("lets an explicit rule allow resolve strict unknown without changing other checks", async () => {

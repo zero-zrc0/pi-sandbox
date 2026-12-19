@@ -1,8 +1,12 @@
 import type {
   ExtensionContext, ExtensionToolContext, ToolCallEvent, ToolExecutionStartEvent, ToolExecutionEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import { AuditService, type AuditOptions } from "../../audit";
+import type { AuditSinkPort } from "../../audit-events";
+import { createReviewDebugAuditObserver } from "../../review-debug";
 import { ApprovalChain } from "#approve-chain/index";
 import { createStepPreparation } from "#approve-chain/services/node-loader/step-nodes";
+import type { Sandbox } from "#sandbox/index";
 import type { AnyToolDefinition } from "#sandbox/adapters/pi/execution-adapter";
 import { formatPiSandboxError } from "../../error-format";
 import { unpublishPermissionsService } from "../../service";
@@ -19,12 +23,9 @@ import { ApprovalPublications } from "./publication-lifecycle";
 import { createSessionRuntime, type SessionRuntime } from "./runtime";
 import { effectiveMode, type SessionState, type PermissionMode } from "./state";
 
-export interface SessionDependencies extends SessionOptions, Pick<ReviewHost, "pi" | "audit"> {
+export interface SessionDependencies extends SessionOptions, Pick<ReviewHost, "pi"> {
   readonly agentDir: string;
-  readonly startSandbox?: (ctx: ExtensionContext) => Promise<void>;
-  readonly startExecution?: (ctx: ExtensionContext) => Promise<void>;
-  readonly closeSandbox?: (id: string) => Promise<void>;
-  readonly hasBinding?: (id: string, call: string) => boolean;
+  readonly auditObserver?: AuditSinkPort;
 }
 
 export class Session {
@@ -33,22 +34,36 @@ export class Session {
   private readonly state: SessionState;
   private readonly review: ReviewHost;
   private readonly publications: ApprovalPublications;
+  readonly sandbox?: Sandbox;
   private resources?: SessionRuntime;
   private closing?: Promise<void>;
 
   constructor(ctx: ExtensionContext, private readonly options: SessionDependencies) {
-    const { pi, audit } = options;
-    this.state = createSessionState(ctx, options);
+    const { pi } = options;
+    let notified = false;
+    const audit: AuditOptions = {
+      agentDir: options.agentDir,
+      onFailure: () => {
+        if (notified) return;
+        notified = true;
+        this.warnAuditFailure();
+      },
+    };
+    audit.observer = options.auditObserver ?? createReviewDebugAuditObserver(
+      event => AuditService.debug(event, audit), () => audit.enabled !== false,
+    );
+    this.state = createSessionState(ctx, { ...options, audit });
+    this.sandbox = options.sandbox?.createSandbox?.(this.id, this.snapshot);
     this.publications = new ApprovalPublications(
       options.publications ?? createPublicationFactory(this.runtime, audit), audit, options.sandbox,
+      () => this.sandbox?.updateConfig(this.snapshot),
     );
     this.review = {
       pi, audit, publications: this.publications,
-      chain: new ApprovalChain(createStepPreparation(audit)),
+      chain: new ApprovalChain(createStepPreparation({ error: (id, area, error) => AuditService.error(id, area, error, audit) })),
       text: approvalText[resolveApprovalLanguage()],
       options: {
         sandbox: options.sandbox, humanUI: options.humanUI, promptTimeoutMs: options.promptTimeoutMs,
-        bypassToolName: options.bypassToolName,
         resources: options.resources ?? (() => {
           const { workspaceDir, tempDir, normalizer, sessionRules, analysis } = this.runtime;
           return { workspaceDir, tempDir, analysis, pathSession: { workspaceDir, normalizer, sessionRules } };
@@ -83,13 +98,13 @@ export class Session {
   async start() {
     if (this.closing) throw new Error("session-disposed");
     const ctx = this.ctx;
-    if (this.options.startSandbox) {
+    if (this.sandbox) {
       this.runtime.reportConfig.report();
       this.runtime.reportPolicy.report(getActiveAgentName(ctx) ?? "");
-      await this.options.startSandbox(ctx);
+      await this.sandbox.prepareRuntime(ctx, true);
     }
     await this.publications.ensure(ctx, this.state);
-    if (!this.state.disposed) await this.options.startExecution?.(ctx);
+    if (!this.state.disposed) await this.sandbox?.start(ctx);
   }
 
   async changeMode(mode: PermissionMode | null) {
@@ -169,9 +184,9 @@ export class Session {
     try {
       this.options.sandbox?.invalidate?.(session.id);
     } catch (error) {
-      this.review.audit.error(session.id, "sandbox-invalidate", error);
+      AuditService.error(session.id, "sandbox-invalidate", error, this.review.audit);
     }
-    this.review.audit.write({ kind: "invalidate", sessionId: session.id, reason });
+    AuditService.write({ kind: "invalidate", sessionId: session.id, reason }, this.review.audit);
   }
 
   private bindTurn() {
@@ -195,9 +210,9 @@ export class Session {
     const transition = Promise.resolve().then(async () => {
       try {
         await this.preparePermissions(ctx, refresh);
-        if (session.publication !== undefined) await this.options.sandbox?.prepareTurn?.(ctx);
+        if (session.publication !== undefined) await this.sandbox?.prepareTurn(ctx);
       } catch (error) {
-        this.review.audit.error(session.id, "runtime-startup", error);
+        AuditService.error(session.id, "runtime-startup", error, this.review.audit);
         const previous = session.publication;
         session.publication = undefined;
         session.publicationBlocked = true;
@@ -232,7 +247,6 @@ export class Session {
   }
 
   userInput(text: string) {
-    try { this.state.learning.onUserInput?.(); } catch { /* Learning is advisory. */ }
     try { this.state.memory.noteUserInput(text); } catch { /* Capture fails closed. */ }
     this.invalidate("user-input");
   }
@@ -280,11 +294,11 @@ export class Session {
 
   async executeTool(tool: Pick<AnyToolDefinition, "execute">, ...args: Parameters<AnyToolDefinition["execute"]>) {
     // A captured call must use its existing binding, even while a reload waits for it to finish.
-    if (this.options.hasBinding?.(this.id, args[0])) return tool.execute(...args);
+    if (this.sandbox?.hasBinding(args[0])) return tool.execute(...args);
     const release = await this.admitExecution(args[4]);
     if (!release) throw new Error("session-disposed");
     try {
-      if (this.options.hasBinding?.(this.id, args[0])) throw new Error("tool execution is already bound");
+      if (this.sandbox?.hasBinding(args[0])) throw new Error("tool execution is already bound");
       return await tool.execute(...args);
     } finally {
       release();
@@ -296,11 +310,11 @@ export class Session {
     if (ended && event.parentToolCallId === undefined && event.isError && event.durationMs === undefined) {
       this.state.failedBeforeExecution.add(event.toolCallId);
     }
-    this.review.audit.write({
+    AuditService.write({
       kind: "execution", sessionId: this.id, toolCallId: event.toolCallId, toolName: event.toolName,
       ...(event.parentToolCallId === undefined ? {} : { parentToolCallId: event.parentToolCallId }),
       ...(ended ? { phase: "end", isError: event.isError === true } : { phase: "start" }),
-    });
+    }, this.review.audit);
   }
 
   close(reason: string) {
@@ -319,14 +333,14 @@ export class Session {
       }
       this.review.chain.cancel(this.id);
       await disposeSessionState(session, {
-        auditError: this.review.audit.error,
+        auditError: (id, area, error) => AuditService.error(id, area, error, this.review.audit),
         disposePublication: (target, publication, area) => this.publications.dispose(target, publication, area),
       });
     } finally {
       try {
-        await this.options.closeSandbox?.(this.id);
+        await this.sandbox?.close();
       } finally {
-        this.review.audit.dispose(this.id);
+        this.review.audit.observer?.disposeSession?.(this.id);
         if (this.resources) {
           unpublishPermissionsService(this.id);
           this.resources.analysis.dispose();

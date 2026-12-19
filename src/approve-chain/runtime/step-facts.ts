@@ -1,7 +1,7 @@
 import type { ToolElevationRequest } from "../contracts/elevation";
 /** Select the host-verified batch from a Pi event and its assistant manifest. */
 import { readStepInput, type StepInput, type StepInputDraft } from "#approve-chain/contracts";
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "../../canonical-json";
 import type { ReviewManifestCall, ReviewStepManifest } from "#approve-chain/services/context/types";
 
 /** Step key boundary of a per-call capture; the rest of the key is the call id. */

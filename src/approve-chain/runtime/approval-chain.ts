@@ -7,7 +7,6 @@ import type { ReviewerMode, ReviewerSessionFacts } from "../services/context/typ
 export interface BatchFacts {
   readonly input: StepPreparationInput;
   readonly sessionFacts: ReviewerSessionFacts;
-  readonly abandon?: () => void;
 }
 
 export interface BatchContext extends Omit<StepEventInput, "event"> {
@@ -110,7 +109,6 @@ export class ApprovalChain {
     } finally {
       if (!started) {
         step.cancel("chain-failed");
-        try { facts?.abandon?.(); } catch { /* Learning is advisory. */ }
       }
     }
   }

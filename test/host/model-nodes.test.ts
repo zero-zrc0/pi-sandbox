@@ -26,7 +26,6 @@ import type {
 import type { DecisionApproverNodeDependencies } from "#approve-chain/nodes/classifier-approver/types";
 import type {
   ReviewerContextStore,
-  ReviewerLearningLifecycle,
   ReviewerMode,
   ReviewerSessionFacts,
   ReviewRevisions,
@@ -39,7 +38,6 @@ import {
   type ModelAssemblyInput,
   type ModelNodeAssembly,
   type ModelNodeEvent,
-  type ProjectRulesPort,
 } from "../../src/host/review/model-nodes";
 import { REVIEW_PROMPT } from "#approve-chain/nodes/review-prompt";
 
@@ -136,8 +134,7 @@ interface HarnessOptions {
   readonly classify?: ModelAssemblyInput["classify"];
   readonly fetch?: typeof fetch;
   readonly now?: () => number;
-  readonly learning?: NonNullable<ModelAssemblyInput["learning"]>;
-  readonly projectRules?: NonNullable<ModelAssemblyInput["projectRules"]>;
+  readonly sessionMemory?: NonNullable<ModelAssemblyInput["sessionMemory"]>;
   readonly evidence?: ReviewEvidence;
   readonly llmDispose?: () => void;
   readonly decisionDispose?: () => void;
@@ -200,8 +197,7 @@ function harness(options: HarnessOptions = {}): Harness {
     ...(options.guidance === undefined ? {} : { guidance: options.guidance }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.now === undefined ? {} : { now: options.now }),
-    ...(options.learning === undefined ? {} : { learning: options.learning }),
-    ...(options.projectRules === undefined ? {} : { projectRules: options.projectRules }),
+    ...(options.sessionMemory === undefined ? {} : { sessionMemory: options.sessionMemory }),
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
   };
 
@@ -777,25 +773,19 @@ const REVISIONS: ReviewRevisions = {
   owner: 1,
   navigation: 2,
   authorization: 3,
-  projectRules: 4,
+  configuration: 4,
   intent: 5,
 };
 
-function projectRulesPort(
-  snapshot: ProjectRulesPort["snapshot"],
-): ProjectRulesPort {
-  return { snapshot };
-}
-
 describe("llm dependency wiring", () => {
   it("forwards the injected seams by identity", () => {
-    const learning = {} as ReviewerLearningLifecycle;
+    const sessionMemory = { stage: () => undefined };
     const now = () => 1_111;
     const h = harness({
       effectiveNodes: LLM_ONLY,
       approver: { provider: "anthropic", modelId: "approver-model" },
       models: { "anthropic/approver-model": APPROVER_MODEL },
-      learning,
+      sessionMemory,
       now,
     });
 
@@ -804,51 +794,11 @@ describe("llm dependency wiring", () => {
     expect(deps.complete).toBe(h.input.complete);
     expect(deps.resolveSession({} as never)).toBeUndefined();
     expect(deps.verifyFacts({ owner: OWNER, mode: MODE, view: VIEW, revisions: REVISIONS, calls: [] })).toBe(false);
-    expect(deps.learning).toBe(learning);
+    expect(deps.sessionMemory).toBe(sessionMemory);
     expect(deps.now).toBe(now);
     expect("bounds" in deps).toBe(false);
     expect("resolveProjectRules" in deps).toBe(false);
     expect(deps.onEvent).toBeUndefined();
-  });
-
-  it("resolves project rules through the injected port", async () => {
-    const rules = { rulesRevision: 4, intentRevision: 5, rules: [] };
-    const snapshot = vi.fn(() => rules);
-    const h = harness({
-      effectiveNodes: LLM_ONLY,
-      approver: { provider: "anthropic", modelId: "approver-model" },
-      models: { "anthropic/approver-model": APPROVER_MODEL },
-      projectRules: projectRulesPort(snapshot),
-    });
-
-    const resolveProjectRules = h.llmDeps().resolveProjectRules;
-    expect(resolveProjectRules).toBeTypeOf("function");
-    const resolved = await resolveProjectRules?.(
-      { owner: OWNER, mode: MODE, view: VIEW, revisions: REVISIONS },
-    );
-
-    expect(resolved).toBe(rules);
-    expect(snapshot.mock.calls).toEqual([
-      [{ owner: OWNER, mode: MODE, view: VIEW, revisions: REVISIONS }],
-    ]);
-  });
-
-  it("forwards a pending project-rules snapshot unchanged", async () => {
-    const rules = { rulesRevision: 4, intentRevision: 5, rules: [] };
-    const h = harness({
-      effectiveNodes: LLM_ONLY,
-      approver: { provider: "anthropic", modelId: "approver-model" },
-      models: { "anthropic/approver-model": APPROVER_MODEL },
-      projectRules: projectRulesPort(async () => rules),
-    });
-
-    const resolved = await h.llmDeps().resolveProjectRules?.({
-      owner: OWNER,
-      mode: MODE,
-      view: VIEW,
-      revisions: REVISIONS,
-    });
-    expect(resolved).toBe(rules);
   });
 
   it("reads pinned facts and rejects stale evidence", async () => {

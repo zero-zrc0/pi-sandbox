@@ -16,31 +16,33 @@ afterEach(() => {
 });
 
 describe("audit service", () => {
-  it("writes a configured log without Pi and isolates sessions and instances", () => {
+  it("uses per-call output and failure callbacks without retaining state", () => {
+    const entries: Record<string, unknown>[] = [];
+    const failures: string[] = [];
+    AuditService.error("first", "approval", "one", { output: { write: event => entries.push(event) } });
+    AuditService.debug({ sessionId: "second" }, {
+      output: { write() { throw new Error("full"); } },
+      onFailure: id => failures.push(id),
+    });
+    AuditService.debug({ sessionId: "third" }, { output: { write: event => entries.push(event) } });
+    expect(entries).toEqual([
+      { event: "approval_chain", kind: "error", sessionId: "first", area: "approval", detail: "one" },
+      { sessionId: "third" },
+    ]);
+    expect(failures).toEqual(["second"]);
+  });
+
+  it("uses the caller's enabled flag and log location independently", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-audit-"));
     directories.push(agentDir);
-    const first = new AuditService({ agentDir });
-    const second = new AuditService({ agentDir: join(agentDir, "second") });
-    first.configure("same-id", false);
-    first.error("same-id", "hidden", "ignored");
-    first.error("other", "approval", "one");
-    second.error("same-id", "execution", "two");
+    AuditService.error("same-id", "hidden", "ignored", { agentDir, enabled: false });
+    AuditService.error("other", "approval", "one", { agentDir });
+    AuditService.error("same-id", "execution", "two", { agentDir: join(agentDir, "second") });
     const read = (root: string) => JSON.parse(readFileSync(join(root, "logs", "debug.jsonl"), "utf8"));
     expect(read(agentDir)).toMatchObject({ sessionId: "other", area: "approval" });
     expect(read(join(agentDir, "second"))).toMatchObject({ sessionId: "same-id", area: "execution" });
   });
 
-  it("isolates output failures and resets warnings when a session is released", () => {
-    const audit = new AuditService({ agentDir: tmpdir(), output: { write() { throw new Error("full"); } } });
-    const warnings: string[] = [];
-    audit.onFailure = id => warnings.push(id);
-    audit.error("s", "approval", "one");
-    audit.debug({ sessionId: "s", event: "review_end" });
-    expect(warnings).toEqual(["s"]);
-    audit.dispose("s");
-    audit.error("s", "execution", "two");
-    expect(warnings).toEqual(["s", "s"]);
-  });
 });
 
 describe("review debug log", () => {

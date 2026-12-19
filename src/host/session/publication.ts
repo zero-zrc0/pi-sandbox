@@ -10,11 +10,11 @@ import type {
 import { isReviewDebugEnabled } from "../../review-debug";
 import { compileJudgmentInputs } from "#config/judgment-inputs";
 import type { ApprovalChainConfigSnapshot } from "#config/owner";
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "../../canonical-json";
 import type { PolicyLoaderView } from "#config/policy-loader";
 import { prepareModelNodes } from "../pi/model-review";
 import type { SessionRuntime } from "./runtime";
-import type { AuditService } from "../../audit";
+import { AuditService, type AuditOptions } from "../../audit";
 
 /** Assign a new revision when the effective policy for a session changes. */
 export function createPolicyIntentRevision(): (runtime: object, view: PolicyLoaderView) => number {
@@ -29,7 +29,7 @@ export function createPolicyIntentRevision(): (runtime: object, view: PolicyLoad
   };
 }
 
-export function createPublicationFactory(runtime: SessionRuntime, audit: AuditService): PublicationFactoryPort {
+export function createPublicationFactory(runtime: SessionRuntime, audit: AuditOptions): PublicationFactoryPort {
   const intentRevision = createPolicyIntentRevision();
 
   return {
@@ -57,7 +57,7 @@ export function createPublicationFactory(runtime: SessionRuntime, audit: AuditSe
         runtime.snapshot;
       if (snapshot.source === "invalid") throw new Error("approval configuration is invalid");
       const debugEnabled = isReviewDebugEnabled(snapshot.nodeConfig.nodes);
-      audit.configure(runtime.id, debugEnabled);
+      audit.enabled = debugEnabled;
       const agent = getActiveAgentName(input.ctx);
       const loadedPolicy = runtime.config.policy(agent, snapshot);
       const policy = input.mcpServerNames === undefined ? loadedPolicy
@@ -78,16 +78,13 @@ export function createPublicationFactory(runtime: SessionRuntime, audit: AuditSe
         modelNodes.dispose();
         throw error;
       }
-      const { learningModel } = modelNodes;
       let disposed = false;
       return {
         nodes: [...loaded.bindings, ...modelNodes.nodes],
         judgmentInputs,
         mode: snapshot.config.mode,
-        rulesRevision: snapshot.revision,
+        configurationRevision: snapshot.revision,
         intentRevision: intentRevision(runtime, policy),
-        learningEnabled: snapshot.config.learning.enabled,
-        ...(learningModel === undefined ? {} : { learningModel }),
         async dispose() {
           if (disposed) return;
           disposed = true;

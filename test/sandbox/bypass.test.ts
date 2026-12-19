@@ -223,6 +223,17 @@ describe("one-time sandbox bypass tool", () => {
     expect(failedReview.targetExecute).not.toHaveBeenCalled();
   });
 
+  it("sends a reused request ID through review again", async () => {
+    const test = setup();
+    test.reviewer.mockResolvedValueOnce({ block: true, reason: "Human denied." });
+    test.reviewer.mockResolvedValueOnce(undefined);
+
+    await expect(test.execute("same-call")).rejects.toThrow("Human denied.");
+    await expect(test.execute("same-call")).resolves.toBe(result);
+    expect(test.reviewer).toHaveBeenCalledTimes(2);
+    expect(test.targetExecute).toHaveBeenCalledTimes(1);
+  });
+
   it("binds an explicit request to its session and rejects cancellation", async () => {
     const wrongSession = setup();
     wrongSession.reviewer.mockImplementation(async () => {
@@ -231,7 +242,6 @@ describe("one-time sandbox bypass tool", () => {
     });
     await expect(wrongSession.execute()).rejects.toThrow("Host check failed.");
     expect(wrongSession.targetExecute).not.toHaveBeenCalled();
-    wrongSession.bypass.clearSession("bypass-session");
     expect(wrongSession.getActiveTools()).toEqual([SANDBOX_BYPASS_TOOL_NAME]);
 
     const cancelled = setup();

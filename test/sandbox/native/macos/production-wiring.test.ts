@@ -120,13 +120,13 @@ describe.skipIf(process.platform !== "darwin")("darwin production controller wir
       registerTool: tool => api.registerTool(tool),
       agentDir,
       runtime: { state: () => ({ status: "ready", runtime }) },
-      snapshot: () => snapshot,
       mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
     });
     registerBuiltinTools(execution);
     registerExecutionEvents(api, execution);
-    api.on("session_start", (_, ctx) => execution.startSession(ctx));
-    api.on("session_shutdown", (_, ctx) => execution.closeSession(ctx.sessionManager.getSessionId()));
+    const sandbox = execution.createSandbox(ctx.sessionManager.getSessionId(), snapshot);
+    api.on("session_start", (_, ctx) => sandbox.start(ctx));
+    api.on("session_shutdown", () => sandbox.close());
     execution.registerMcp();
     for (const handler of handlers.get("session_start") ?? []) await handler({ type: "session_start" }, ctx);
 

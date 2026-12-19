@@ -36,6 +36,7 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
   let owner: ReturnType<typeof createApprovalChainConfigOwner>;
   let manager: SandboxRuntimeManager;
   let execution: ReturnType<typeof createControlledExecution>;
+  let sandbox: ReturnType<typeof execution.createSandbox>;
   const definitions = new Map<string, AnyToolDefinition>();
   const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
   let ctx: ExtensionToolContext;
@@ -85,14 +86,14 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
     execution = createControlledExecution(api, {
       registerTool: tool => api.registerTool(tool),
       agentDir,
-      snapshot: (snapshotCtx: ExtensionContext) => owner.snapshot({ sessionId: snapshotCtx.sessionManager.getSessionId() }),
       runtime: manager,
       mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
     });
     registerBuiltinTools(execution);
     registerExecutionEvents(api, execution);
-    api.on("session_start", (_, ctx) => execution.startSession(ctx));
-    api.on("session_shutdown", (_, ctx) => execution.closeSession(ctx.sessionManager.getSessionId()));
+    sandbox = execution.createSandbox("macos-e2e-session", owner.snapshot({ sessionId: "macos-e2e-session" }));
+    api.on("session_start", (_, ctx) => sandbox.start(ctx));
+    api.on("session_shutdown", () => sandbox.close());
     execution.registerMcp();
     ctx = { cwd: workspace, isProjectTrusted: () => true,
       sessionManager: SessionManager.inMemory(workspace, { id: "macos-e2e-session" }),
@@ -158,7 +159,7 @@ describe.skipIf(!nativeReady)("native macOS runtime end to end", () => {
     const deniedPath = join(homeDir, ".agents", "skills", "demo", "SKILL.md");
     writeFileSync(configPath, JSON.stringify({ mode: "default", experimental: { sandboxEnabled: true },
       execution: { denyPaths: [deniedPath] } }));
-    owner.reload();
+    sandbox.updateConfig(owner.reload({ sessionId: sandbox.id }));
     const deniedRead = { type: "tool_call" as const, toolName: "read", toolCallId: "macos-control-deny-path", input: { path: deniedPath } };
     expect(await execution.guard(deniedRead, ctx, async () => undefined)).toBeUndefined();
     await expect(definitions.get("read")!.execute(deniedRead.toolCallId, deniedRead.input, undefined, undefined, ctx as never))

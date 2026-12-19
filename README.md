@@ -25,6 +25,8 @@ Pi 工具调用可能同时读写文件、启动进程或联网，按工具名�
 
 内置节点是 `builtin/structure-analysis`、`builtin/policy`、`builtin/session-memory`、`builtin/llm-approver`、`builtin/classifier-approver` 和 `builtin/human`；`builtin/policy` 内部按优先级运行责任链，`builtin/session-memory` 应用会话内已记住的批准和拒绝。旧内置 id 不再接受。
 
+在 `auto-review` 模式下，LLM 可以建议在当前会话记住一次允许或拒绝；仅当最终审批结果一致时才会记住。后续完全匹配的工具、参数、目标和执行配置可以复用该决定，会话结束后清除。项目规则学习及其持久化已移除；旧的 `learning.enabled` 配置仍可读取，但不影响会话记忆。
+
 每次 Pi turn 开始时，扩展检查权限配置和 MCP 文件的变化，未变化时复用已准备的配置。当前 turn 的提示、审批和工具执行共用一份快照。期间通过 `/permission` 保存的设置和外部文件改动从下一个 turn 生效，无需手动重载。同一会话中明确记住的授权在切换后仍可使用。
 
 自定义节点继承 `@sirzero/pi-sandbox/sdk` 的 `ApprovalNode`。在 `evaluate(step: ApprovalStepView)` 中通过 `step.calls` 读取调用参数、分析单元和 Shell 事实，并按 `toolCallId` 返回决定或复核。

@@ -37,7 +37,7 @@ import {
   type ReviewProjectionInput,
 } from "#approve-chain/services/context/projection";
 import { type ApprovalEvidence, type ReviewView } from "#approve-chain/services/context/types";
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "../../../src/canonical-json";
 
 const ENTRY_STAMP = "2026-01-01T00:00:00.000Z";
 const MESSAGE_STAMP = 1_000;

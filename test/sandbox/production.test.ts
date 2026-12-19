@@ -70,12 +70,6 @@ function setup(
   } as unknown as ExtensionToolContext;
   const paths = resolveConfigPaths({ agentDir: layout.agent, cwd: layout.workspace });
   const owner = createApprovalChainConfigOwner({ paths, cwd: layout.workspace, projectTrusted: true, platform: process.platform });
-  // Production keeps one config owner per session (src/index.ts runtimeFor).
-  // Most cases share the single owner; the cross-session sandbox-tool case
-  // registers a second one so its rule table really differs.
-  const sessionOwners = new Map<string, ReturnType<typeof createApprovalChainConfigOwner>>([
-    [ctx.sessionManager.getSessionId(), owner],
-  ]);
   if (mode !== "default" || sandboxEnabled) {
     mkdirSync(join(layout.agent, "extensions", "pi-sandbox"), { recursive: true });
     writeFileSync(paths.globalConfigFile, JSON.stringify({ mode, experimental: { sandboxEnabled } }));
@@ -194,17 +188,21 @@ function setup(
     registerTool: tool => api.registerTool(tool),
     agentDir: layout.agent,
     runtime: { state: () => runtimeState },
-    snapshot: (snapshotCtx: ExtensionContext) => {
-      const id = snapshotCtx.sessionManager.getSessionId();
-      return (sessionOwners.get(id) ?? owner).snapshot({ sessionId: id });
-    },
     ...(native ? {} : { controller: controllerFactory }),
     mcp: mcpLoadConfig === null ? {} : { loadConfig: mcpLoadConfig ?? (() => ({ servers: [], errors: [] })) },
   });
   registerBuiltinTools(execution);
   registerExecutionEvents(api, execution);
-  api.on("session_start", (_, ctx) => execution.startSession(ctx));
-  api.on("session_shutdown", (_, ctx) => execution.closeSession(ctx.sessionManager.getSessionId()));
+  const id = ctx.sessionManager.getSessionId();
+  const sandbox = execution.createSandbox(id, owner.snapshot({ sessionId: id }));
+  const sandboxes = new Map([[id, sandbox]]);
+  api.on("session_start", (_, ctx) => sandboxes.get(ctx.sessionManager.getSessionId())!.start(ctx));
+  api.on("session_shutdown", (_, ctx) => sandboxes.get(ctx.sessionManager.getSessionId())?.close());
+  function reload() {
+    const next = owner.reload({ sessionId: id });
+    sandbox.updateConfig(next);
+    return next;
+  }
   execution.registerMcp();
   cleanup.push(async () => {
     for (const handler of handlers.get("session_shutdown") ?? []) await handler({ type: "session_shutdown", reason: "quit" }, ctx);
@@ -215,24 +213,80 @@ function setup(
   const emit = async (name: string, eventContext: ExtensionToolContext = ctx, event: unknown = { type: name }) => {
     for (const handler of handlers.get(name) ?? []) await handler(event, eventContext);
   };
-  return { layout, paths, ctx, owner, sessionOwners, execution, definitions, sources, records, controllers, registeredServers, api, emit, runtimeDirectory };
+  return { layout, paths, ctx, owner, reload, sandbox, sandboxes, execution, definitions, sources, records, controllers, registeredServers, api, emit, runtimeDirectory };
 }
 
 describe("production controlled execution boundary", () => {
+  it("shares runtime preparation without letting a disabled sandbox stop another session", async () => {
+    const rig = setup();
+    let state: SandboxRuntimeState = { status: "disabled" };
+    const prepareRuntime = vi.fn(async () => {
+      state = { status: "ready", runtime: {} as ResolvedRuntimeFiles };
+    });
+    const tools = createControlledExecution(rig.api, { runtime: { state: () => state }, prepareRuntime });
+    const first = tools.createSandbox(rig.sandbox.id, rig.sandbox.snapshot);
+    const id = "other";
+    const ctx = { ...rig.ctx, sessionManager: SessionManager.inMemory(rig.layout.workspace, { id }) };
+    const second = tools.createSandbox(id, rig.owner.snapshot({ sessionId: id }));
+    await first.prepareRuntime(rig.ctx);
+    await second.prepareRuntime(ctx);
+    expect(prepareRuntime).toHaveBeenCalledTimes(1);
+    writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: false } }));
+    first.updateConfig(rig.reload());
+    await first.prepareRuntime(rig.ctx);
+    await first.close();
+    expect(tools.state().status).toBe("ready");
+    expect(second.snapshot.config.experimental.sandboxEnabled).toBe(true);
+    await second.close();
+  });
+
+  it("adopts a global sandbox change independently and preserves bound calls across sessions", async () => {
+    const rig = setup();
+    const id = "second-session";
+    const other = { ...rig.ctx, sessionManager: SessionManager.inMemory(rig.layout.workspace, { id }) };
+    const second = rig.execution.createSandbox(id, rig.owner.snapshot({ sessionId: id }));
+    rig.sandboxes.set(id, second);
+    await rig.sandbox.start(rig.ctx);
+    await second.start(other);
+    const event = { type: "tool_call" as const, toolName: "read", toolCallId: "same-id", input: { path: "example" } };
+    for (const ctx of [rig.ctx, other]) {
+      expect(await rig.execution.guard(event, ctx, async () => undefined)).toBeUndefined();
+    }
+    const revision = rig.execution.configurationRevision(other);
+    expect(rig.owner.saveChanges(config => ({ ...config, experimental: { sandboxEnabled: false } })).ok).toBe(true);
+    rig.reload();
+    await rig.execution.configurationChanged(rig.sandbox.id);
+    await rig.sandbox.prepareTurn(rig.ctx);
+    const enabled = (ctx: ExtensionContext, call: string) =>
+      rig.execution.snapshotForCall(ctx, call).config.experimental.sandboxEnabled;
+    expect(enabled(rig.ctx, "new")).toBe(false);
+    expect(enabled(rig.ctx, event.toolCallId)).toBe(true);
+    expect(enabled(other, "new")).toBe(true);
+    expect(rig.execution.configurationRevision(other)).toBe(revision);
+    await rig.sandbox.close();
+    expect(second.hasBinding(event.toolCallId)).toBe(true);
+    expect(enabled(other, event.toolCallId)).toBe(true);
+    rig.execution.releaseCall(id, event.toolCallId);
+    second.updateConfig(rig.owner.snapshot({ sessionId: id }));
+    await second.prepareTurn(other);
+    expect(enabled(other, "new")).toBe(false);
+    await second.close();
+  });
+
   it("updates the configuration revision only when its actual inputs change", () => {
     const rig = setup();
     const first = rig.execution.configurationRevision(rig.ctx);
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     expect(rig.execution.configurationRevision(rig.ctx)).toBe(first);
 
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true } }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     const changed = rig.execution.configurationRevision(rig.ctx);
     expect(changed).not.toBe(first);
     expect(rig.execution.configurationRevision(rig.ctx)).toBe(changed);
 
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "default", experimental: { sandboxEnabled: true } }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     expect(rig.execution.configurationRevision(rig.ctx)).not.toBe(changed);
     expect(rig.execution.configurationRevision(rig.ctx)).not.toBe(first);
   });
@@ -264,9 +318,9 @@ describe("production controlled execution boundary", () => {
       manifest: { version: "1.0.0", backendId: "backend-a" }, source: "managed", files: {} } } as unknown as SandboxRuntimeState;
     const execution = createControlledExecution(rig.api, {
       registerTool: tool => rig.api.registerTool(tool),
-      snapshot: ctx => rig.owner.snapshot({ sessionId: ctx.sessionManager.getSessionId() }),
       runtime: { state: () => runtime },
     });
+    execution.createSandbox(rig.sandbox.id, rig.sandbox.snapshot);
     const initial = execution.configurationRevision(rig.ctx);
     runtime = structuredClone(runtime);
     expect(execution.configurationRevision(rig.ctx)).toBe(initial);
@@ -285,7 +339,7 @@ describe("production controlled execution boundary", () => {
       writeFileSync(secretFile, "private-file-data");
       writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "default", experimental: { sandboxEnabled: true },
         execution: { denyPaths: [secretDir, secretFile] } }));
-      rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+      rig.reload();
       const command = "set -eu; printf saved > sibling.txt; test ! -e private-dir/data.txt; " +
         "test \"$(stat -c %s private.txt)\" = 0; printf protected";
       const event = { type: "tool_call" as const, toolName: "bash", toolCallId: "sensitive-linux", input: { command } };
@@ -323,7 +377,7 @@ describe("production controlled execution boundary", () => {
       writeFileSync(secretFile, "private-file-data");
       writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "default", experimental: { sandboxEnabled: true },
         execution: { denyPaths: [secretDir, secretFile] } }));
-      rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+      rig.reload();
       const command = ["$ErrorActionPreference='Stop'",
         "[IO.File]::WriteAllText('sibling.txt', 'saved')",
         "try { [void][IO.File]::ReadAllText('private-dir/data.txt'); exit 11 } catch {}",
@@ -345,7 +399,7 @@ describe("production controlled execution boundary", () => {
     const secret = join(rig.layout.workspace, "missing-secret");
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true },
       execution: { denyPaths: [secret] } }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     const args = { path: "out.txt", content: "approved" };
     const elevation = rig.execution.prepareElevation("write", args, "default", rig.ctx);
     if ("block" in elevation) throw new Error(elevation.reason);
@@ -365,7 +419,7 @@ describe("production controlled execution boundary", () => {
     writeFileSync(secret, "fixture");
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true },
       execution: { denyPaths: [secret] } }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     const event = { type: "tool_call" as const, toolName: "write", toolCallId: "sensitive-capture",
       input: { path: "out.txt", content: "approved" } };
     const elevation = rig.execution.prepareElevation("write", event.input, "default", rig.ctx);
@@ -514,7 +568,7 @@ describe("production controlled execution boundary", () => {
       reviewer: async () => {
         oldDispose = vi.spyOn(rig.controllers[0]!, "dispose");
         writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "full-access", experimental: { sandboxEnabled: true } }));
-        rig.owner.reload({ sessionId: "controlled-session" });
+        rig.reload();
         rig.execution.configurationChanged("controlled-session");
         expect(oldDispose).not.toHaveBeenCalled();
         return undefined;
@@ -672,7 +726,7 @@ describe("production controlled execution boundary", () => {
       const oldController = rig.controllers[0]!;
       const dispose = vi.spyOn(oldController, "dispose");
       writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true } }));
-      rig.owner.reload({ sessionId: "controlled-session" });
+      rig.reload();
       rig.execution.configurationChanged("controlled-session");
 
       const next = { type: "tool_call" as const, toolName: "read", toolCallId: "new-call", input: { path: "input.txt" } };
@@ -706,7 +760,7 @@ describe("production controlled execution boundary", () => {
     const running = rig.definitions.get("bash")!.execute(event.toolCallId, event.input, undefined, undefined, rig.ctx);
     await waitFor(() => existsSync(marker));
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "read-only", experimental: { sandboxEnabled: true } }));
-    rig.owner.reload({ sessionId: "controlled-session" });
+    rig.reload();
     rig.execution.configurationChanged("controlled-session");
     expect(dispose).not.toHaveBeenCalled();
     const result = await running;
@@ -720,7 +774,7 @@ describe("production controlled execution boundary", () => {
     const rig = setup("default", false, "ok", true, egress);
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true },
       execution: { network: { mode: "allowlist", allow: [{ host: "example.com", port: 443 }] } } }));
-    rig.owner.reload({ sessionId: "controlled-session" });
+    rig.reload();
     const marker = join(rig.layout.workspace, "network-running.marker");
     const event = { type: "tool_call" as const, toolName: "bash", toolCallId: "network-running-old",
       input: { command: "printf started > network-running.marker; sleep 1; printf finished" } };
@@ -729,7 +783,7 @@ describe("production controlled execution boundary", () => {
     await waitFor(() => existsSync(marker) && egress.activeLeaseCount === 1);
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true },
       execution: { network: { mode: "none" } } }));
-    rig.owner.reload({ sessionId: "controlled-session" });
+    rig.reload();
     rig.execution.configurationChanged("controlled-session");
     expect(egress.activeLeaseCount).toBe(1);
     const result = await running;
@@ -877,7 +931,7 @@ describe("production controlled execution boundary", () => {
     const deniedPath = join(home, ".agents", "skills", "demo", "SKILL.md");
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "default", experimental: { sandboxEnabled: true },
       execution: { denyPaths: [deniedPath] } }));
-    rig.owner.reload();
+    rig.reload();
     const deniedRead = { type: "tool_call" as const, toolName: "read", toolCallId: "control-deny-path-read", input: { path: deniedPath } };
     expect(await rig.execution.guard(deniedRead, rig.ctx, review)).toBeUndefined();
     const deniedResult = await rig.definitions.get("read")!.execute(deniedRead.toolCallId, deniedRead.input, undefined, undefined, rig.ctx)
@@ -1330,7 +1384,7 @@ describe("production controlled execution boundary", () => {
       const running = rig.definitions.get("powershell")!.execute(event.toolCallId, event.input, abort.signal, undefined, rig.ctx);
       await waitFor(() => respond !== undefined, 20_000);
       writeFileSync(config, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "none" } } }));
-      rig.owner.reload({ sessionId: "controlled-session" });
+      rig.reload();
       rig.execution.configurationChanged("controlled-session");
       expect(closed).toBe(false);
       respond!();
@@ -1833,7 +1887,7 @@ describe("production controlled execution boundary", () => {
         shell: { rules: [], modes: { [mode]: { defaultPolicy: strict ? "ask" : "sandbox-run" } } },
       },
     }));
-    const snapshot = rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    const snapshot = rig.reload();
     expect(snapshot.source).toBe("global");
     expect(snapshot.config.experimental).toEqual({ sandboxEnabled });
     await rig.execution.guard({ type: "tool_call", toolName: "read", toolCallId: `establish-${mode}-${strict}`, input: { path: "a.txt" } }, rig.ctx, async () => undefined);
@@ -1856,7 +1910,7 @@ describe("production controlled execution boundary", () => {
     await rig.execution.guard({ type: "tool_call", toolName: "read", toolCallId: "establish-reload", input: { path: "a.txt" } }, rig.ctx, async () => undefined);
     mkdirSync(dirname(rig.paths.globalConfigFile), { recursive: true });
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "none" } } }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     rig.registeredServers.push({ name: "fixture", extensionPath: join(rig.layout.workspace, "extension.ts"), config: {
       command: process.execPath, args: [fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))], exposure: "direct",
     } });
@@ -1873,7 +1927,7 @@ describe("production controlled execution boundary", () => {
 
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true },
       execution: { network: { mode: "none" } }, policy: { tool: { "mcp__fixture__ping": "ask" } } }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     rig.execution.configurationChanged(rig.ctx.sessionManager.getSessionId());
     const second = await invoke("mcp-after-reload");
     const secondText = second.content.find(part => part.type === "text");
@@ -2124,7 +2178,7 @@ describe("production controlled execution boundary", () => {
       execution: { network: networkMode === "none" ? { mode: "none" } : { mode: "allowlist", allow: [{ host: "example.com", port: 443 }] } },
       policy: { shell: { rules: [], modes: { "auto-review": { defaultPolicy: "ask" } } } },
     }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     const server = createServer(async (request, response) => {
       if (request.method === "GET") { response.writeHead(405).end(); return; }
       if (request.method === "DELETE") { response.writeHead(200).end(); return; }
@@ -2244,7 +2298,7 @@ describe("production controlled execution boundary", () => {
     writeFileSync(secret, "codemode-secret-content");
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ mode: "default",
       experimental: { sandboxEnabled: true }, execution: { denyPaths: [secret] } }));
-    rig.owner.reload();
+    rig.reload();
     const review = vi.fn(async () => undefined);
     const requests: SandboxExecutionRequest[] = [];
     const execute = ExecutionController.prototype.execute;
@@ -2274,7 +2328,7 @@ describe("production controlled execution boundary", () => {
     const rig = setup();
     mkdirSync(dirname(rig.paths.globalConfigFile), { recursive: true });
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ experimental: { sandboxEnabled: true }, execution: { network: { mode: "all" } } }));
-    rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+    rig.reload();
     const path = rig.paths.projectConfigFile;
     const writeNetwork = (port: number) => {
       mkdirSync(dirname(path), { recursive: true });
@@ -2284,7 +2338,7 @@ describe("production controlled execution boundary", () => {
     const event = { type: "tool_call" as const, toolName: "read", toolCallId: "network-revision", input: { path: "a.txt" } };
     const result = await rig.execution.guard(event, rig.ctx, async () => {
       writeNetwork(8443);
-      rig.owner.reload({ sessionId: rig.ctx.sessionManager.getSessionId() });
+      rig.reload();
       return undefined;
     });
     expect(result).toBeUndefined();
@@ -2378,7 +2432,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
       ? JSON.parse(readFileSync(rig.paths.globalConfigFile, "utf8")) as Record<string, unknown>
       : {};
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ ...current, sandboxTools: rules }));
-    rig.owner.reload();
+    rig.reload();
   }
 
   function sandboxTool(name: string, path: string, options: Record<string, unknown> = {}) {
@@ -2693,7 +2747,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const otherSession = { cwd: otherWorkspace, isProjectTrusted: () => true,
       sessionManager: SessionManager.inMemory(otherWorkspace, { id: "second-session" }),
     } as unknown as ExtensionToolContext;
-    rig.sessionOwners.set("second-session", otherOwner);
+    rig.sandboxes.set("second-session", rig.execution.createSandbox("second-session", otherOwner.snapshot({ sessionId: "second-session" })));
     await rig.emit("session_start", otherSession, { type: "session_start", reason: "startup" });
 
     // The first session's own snapshot still declares the tool, so its call
@@ -2728,7 +2782,7 @@ describe("sandbox-hosted tools through the controlled executor (design §6)", ()
     const current = JSON.parse(readFileSync(rig.paths.globalConfigFile, "utf8")) as Record<string, unknown>;
     writeFileSync(rig.paths.globalConfigFile, JSON.stringify({ ...current, sandboxTools: [],
       policy: { tool: { counter_tool: "allow" } } }));
-    rig.owner.reload();
+    rig.reload();
     rig.execution.configurationChanged("controlled-session");
     const review = vi.fn(async () => undefined);
     const event = { type: "tool_call" as const, toolName: "counter_tool", toolCallId: "plain-allow", input: {} };

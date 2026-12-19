@@ -10,10 +10,9 @@ import type { PermissionMode, ReviewRevisions, ReviewView } from "../../../contr
 import type {
   ChainCallMaterial,
   ReviewerContextStore,
-  ReviewerLearningLifecycle,
   ReviewerSessionFacts,
 } from "#approve-chain/services/context";
-import { type JsonObject } from "../../../json";
+import type { ModelSessionMemory } from "#approve-chain/nodes/session-memory/model-memory";
 
 /**
  * Injected completion seam, structurally the public Pi `complete` call. The
@@ -35,20 +34,6 @@ export interface LlmGuidance {
   readonly path: string;
   readonly content: string;
   readonly trusted: boolean;
-}
-
-export interface LlmProjectRule {
-  readonly id: string;
-  readonly effect: "allow" | "deny";
-  readonly status: "active" | "needs_review" | "revoked";
-  readonly applicable: boolean;
-  readonly match: JsonObject;
-}
-
-export interface LlmProjectRulesSnapshot {
-  readonly rulesRevision: number;
-  readonly intentRevision: number;
-  readonly rules: readonly LlmProjectRule[];
 }
 
 export interface LlmReviewerProfile {
@@ -112,13 +97,6 @@ export interface LlmApproverNodeDependencies {
   readonly resolveProfile: (input: LlmProfileRequest) => LlmReviewerProfile | undefined;
   readonly resolveModel: (profile: LlmReviewerProfile) => Model<Api> | undefined;
   readonly complete: LlmCompleteFn;
-  readonly resolveProjectRules?: (input: {
-    readonly owner: string;
-    readonly mode: PermissionMode;
-    readonly view: ReviewView;
-    readonly revisions: ReviewRevisions;
-    readonly signal?: AbortSignal;
-  }) => LlmProjectRulesSnapshot | undefined | Promise<LlmProjectRulesSnapshot | undefined>;
   readonly verifyFacts: (input: {
     readonly owner: string;
     readonly mode: PermissionMode;
@@ -129,7 +107,7 @@ export interface LlmApproverNodeDependencies {
       readonly call: CallState;
     }[];
   }) => boolean;
-  readonly learning?: ReviewerLearningLifecycle;
+  readonly sessionMemory?: Pick<ModelSessionMemory, "stage">;
   readonly now?: () => number;
   readonly estimateTokens?: (text: string) => number;
   readonly bounds?: LlmNodeBounds;

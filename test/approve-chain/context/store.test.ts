@@ -12,7 +12,7 @@ function facts(): ReviewerSessionFacts {
       { entryKey: "assistant", sourceEntryId: "assistant", kind: "assistant", content: "reading", edited: false },
     ],
   };
-  return { view, mode: "auto-review", revisions: { owner: 1, navigation: 0, authorization: 1, projectRules: 0, intent: 0 } };
+  return { view, mode: "auto-review", revisions: { owner: 1, navigation: 0, authorization: 1, configuration: 0, intent: 0 } };
 }
 
 describe("review context selection", () => {

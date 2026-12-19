@@ -1,5 +1,5 @@
 import { cloneFrozenJson } from "#approve-chain/services/tool-analysis/tool-access/tool-definition";
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "./canonical-json";
 
 export type JsonValue =
   | null

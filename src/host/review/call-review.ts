@@ -1,5 +1,5 @@
 import type { ApprovalChain } from "#approve-chain/index";
-import type { AuditService } from "../../audit";
+import { AuditService, type AuditOptions } from "../../audit";
 import type { SessionOptions } from "../pi/extension-ports";
 import type { createPiAdapter } from "../pi/adapter";
 import type { approvalText, ApprovalLanguage } from "../ui/approval-i18n";
@@ -16,7 +16,7 @@ import type {
   ExecutionBaselinePort,
   SessionReviewRequest,
 } from "#approve-chain/runtime/run-step-chain";
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "../../canonical-json";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import type { ToolElevationRequest } from "../../approve-chain";
 import { createPermissionRequestId } from "#approve-chain/contracts/permission-request-id";
@@ -70,7 +70,6 @@ export interface SandboxPort {
   /** Refresh file-backed MCP configuration after a Pi reload starts. */
   refreshMcp?(ctx: ExtensionContext): void | Promise<void>;
   prepareMcpConfiguration?(ctx: ExtensionContext, refresh: boolean): McpConfigurationCandidate | undefined;
-  prepareTurn?(ctx: ExtensionContext): Promise<void>;
   /** Prevent new MCP batches from binding before a server-change event is installed. */
   beginMcpChange?(deferred?: boolean): void;
   selectFileTargets?(calls: StepInput["calls"], ctx: ExtensionContext): Readonly<Record<string, HumanPromptTarget>>;
@@ -144,9 +143,9 @@ export interface ReviewHost {
   readonly publications: Pick<ApprovalPublications, "signal" | "ensure">;
   readonly chain: ApprovalChain;
   readonly pi: ReturnType<typeof createPiAdapter>;
-  readonly audit: AuditService;
+  readonly audit: AuditOptions;
   readonly text: typeof approvalText[ApprovalLanguage];
-  readonly options: Pick<SessionOptions, "sandbox" | "humanUI" | "promptTimeoutMs" | "bypassToolName"> & Required<Pick<SessionOptions, "resources">>;
+  readonly options: Pick<SessionOptions, "sandbox" | "humanUI" | "promptTimeoutMs"> & Required<Pick<SessionOptions, "resources">>;
 }
 
 export async function resolveApproval(
@@ -175,7 +174,7 @@ export async function resolveApproval(
       mode,
       signal: AbortSignal.any([ctx.signal, host.publications.signal(publication)]
         .filter((signal): signal is AbortSignal => signal !== undefined)),
-      onError: error => audit.error(session.id, "analysis", error),
+      onError: error => AuditService.error(session.id, "analysis", error, audit),
       load: approval => loadBatch(host, session, ctx, {
         approval, cwd: ctx.cwd, captured, owner, mode, publication,
         event, request: input,
@@ -239,7 +238,7 @@ export async function resolveApproval(
     runner: session.runner,
     capture,
     verify,
-    audit: (step, result) => auditStep(audit.write, session, requestId, step, event, result),
+    audit: (step, result) => auditStep(entry => AuditService.write(entry, audit), session, requestId, step, event, result),
   });
   if (outcome.decision === "blocked" && outcome.reason === "capture-mismatch") return blockedAnswer("HOST_CHECK_FAILED");
   return answerFor(outcome, input.hostExecutionRequest);

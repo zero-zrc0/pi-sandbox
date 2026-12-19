@@ -6,25 +6,20 @@ import type {
   SessionProjection,
 } from "@earendil-works/pi-coding-agent";
 import type {
-  StepInput,
-} from "#approve-chain/contracts";
-import type {
   ReviewerContextStore,
-  ReviewerLearningLifecycle,
   ReviewerSessionMemory,
-  ReviewView,
 } from "#approve-chain/services/context";
 import type {
   RunStepChainInput,
   ChainCompletion,
   RunStepChainResult,
 } from "#approve-chain/runtime/run-step-chain";
-import type { ProjectRulesPort } from "../review/model-nodes";
-import type { PolicyNodeOptions } from "#approve-chain/nodes/policy";
-import type { StepRunnerLearningPort } from "#approve-chain/index";
 import type { PermissionMode, PermissionPublication } from "../session/state";
+import type { Sandbox } from "#sandbox/index";
+import type { ApprovalChainConfigSnapshot } from "#config/owner";
 import type { SandboxPort } from "../review/call-review";
 import type { HumanUI, PathSession } from "#approve-chain/nodes/human";
+import type { ModelSessionMemory } from "#approve-chain/nodes/session-memory/model-memory";
 
 export type { PermissionMode, PermissionPublication, SessionStatus } from "../session/state";
 export type { ReviewAnswer, SandboxPort, SandboxReviewInput } from "../review/call-review";
@@ -34,8 +29,7 @@ export type { SandboxBypassReviewAnswer, SandboxBypassReviewInput } from "../rev
 export interface PublicationSession {
   readonly sessionId: string;
   readonly context: ReviewerContextStore;
-  readonly learning?: ReviewerLearningLifecycle;
-  readonly projectRules?: ProjectRulesPort;
+  readonly sessionMemory?: ModelSessionMemory;
   readonly evidence: ReviewEvidence;
 }
 
@@ -83,30 +77,6 @@ export interface ContextStorePort {
   create(now: () => number): ReviewerContextStore;
 }
 
-export interface LearningPort {
-  create(input: {
-    readonly sessionId: string;
-    readonly now: () => number;
-    readonly ctx: ExtensionContext;
-  }): {
-    /** The accept-side lifecycle the model nodes consume. */
-    readonly model?: ReviewerLearningLifecycle;
-    readonly projectRules?: ProjectRulesPort;
-    /** The finalize/discard-side lifecycle the step runner consumes. */
-    readonly stepRunner?: StepRunnerLearningPort;
-    /** Freeze registry and execution facts for this batch before policy runs. */
-    readonly policyForStep?: (input: { readonly ctx: ExtensionContext; readonly capture: StepInput;
-      readonly publication: PermissionPublication; readonly mode: PermissionMode; readonly view: ReviewView }) => Promise<{
-        readonly policy?: PolicyNodeOptions["projectRules"];
-        readonly rulesRevision: number;
-        readonly intentRevision: number;
-        readonly dispose?: () => void;
-      }>;
-    readonly onUserInput?: () => void;
-    dispose(): void;
-  };
-}
-
 /** The subset of the Pi session a reviewer memory reads. */
 export interface ReviewerHostSessionLike {
   getSessionId(): string;
@@ -128,9 +98,9 @@ export interface SessionOptions {
   readonly clock?: () => number;
   readonly memory?: MemoryPort;
   readonly contextStore?: ContextStorePort;
-  readonly learning?: LearningPort;
-  readonly sandbox?: SandboxPort;
-  readonly bypassToolName?: string;
+  readonly sandbox?: SandboxPort & {
+    createSandbox?(id: string, snapshot: ApprovalChainConfigSnapshot): Sandbox;
+  };
   readonly humanUI?: HumanUI;
   /** Default local prompt timeout for the built-in human selector. */
   readonly promptTimeoutMs?: number;

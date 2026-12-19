@@ -1,6 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type {
-  LlmProjectRulesSnapshot,
   LlmReviewerProfile,
 } from "#approve-chain/nodes/llm-approver/types";
 import { freezeJson } from "../../../json";
@@ -111,30 +110,4 @@ export function captureModel(
     return undefined;
   }
   return captured as unknown as Model<Api>;
-}
-
-export function captureProjectRules(
-  value: LlmProjectRulesSnapshot | undefined,
-): LlmProjectRulesSnapshot | undefined {
-  if (value === undefined) return undefined;
-  try {
-    const captured = freezeJson(value) as unknown as LlmProjectRulesSnapshot;
-    if (!Number.isSafeInteger(captured.rulesRevision) || captured.rulesRevision < 0) return undefined;
-    if (!Number.isSafeInteger(captured.intentRevision) || captured.intentRevision < 0) return undefined;
-    if (!Array.isArray(captured.rules)) return undefined;
-    for (const rule of captured.rules) {
-      if (
-        typeof rule.id !== "string" || rule.id.trim() === "" ||
-        (rule.effect !== "allow" && rule.effect !== "deny") ||
-        (rule.status !== "active" && rule.status !== "needs_review" && rule.status !== "revoked") ||
-        typeof rule.applicable !== "boolean" ||
-        rule.match === null || typeof rule.match !== "object" || Array.isArray(rule.match)
-      ) {
-        return undefined;
-      }
-    }
-    return captured;
-  } catch {
-    return undefined;
-  }
 }

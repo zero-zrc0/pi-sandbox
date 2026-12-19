@@ -30,7 +30,7 @@ export type {
   StepHandle,
   StepOutcome,
   StepRunner,
-  StepRunnerLearningPort,
+  StepRunnerSessionMemoryPort,
   StepRunnerLimits,
   StepRunnerOptions,
 } from "./runtime/step-runner";

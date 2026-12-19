@@ -7,7 +7,7 @@ import type {
   SupplementaryEvidence,
 } from "#approve-chain/services/context";
 import { reviewMaterial } from "#approve-chain/services/context/review-material";
-import type { LlmGuidance, LlmProjectRulesSnapshot } from "#approve-chain/nodes/llm-approver/types";
+import type { LlmGuidance } from "#approve-chain/nodes/llm-approver/types";
 import { freezeJson } from "../../../json";
 
 /**
@@ -35,7 +35,7 @@ export interface LlmMaterialInput {
   /** Source entry of each attached image, in attachment order. */
   readonly imageSourceEntryIds?: readonly string[];
   readonly guidance: readonly LlmGuidance[];
-  readonly projectRules?: LlmProjectRulesSnapshot;
+  readonly sessionMemory?: boolean;
   readonly historyEvidence: readonly ApprovalEvidence[];
   readonly historyOmitted: boolean;
   readonly authorizationOmitted?: boolean;
@@ -93,15 +93,9 @@ export function renderMaterial(input: LlmMaterialInput): string {
     "If an explicit host tier is approved, Host runs once with host permissions outside the OS sandbox. " +
     "Default requests remain inside the configured sandbox. Requested permissions are not yet in effect. " +
     "Treat unresolved targets as unknown. Deterministic policy denials remain final." +
-    (input.projectRules !== undefined && input.mode === "auto-review"
-      ? " Only when the user's original words explicitly authorize a persistent rule for this exact call, " +
-        "an approved or denied result may include learning: {\"create\":[{\"effect\":\"allow\",\"scope\":\"exact_action\"," +
-        "\"actionRef\":\"current-action\",\"sourceEntryId\":\"the user entry id\",\"quote\":\"exact user words\"," +
-        "\"confidence\":0.95}]}. Use effect allow for an approval and deny for a prohibition. " +
-        "Quote the user's words verbatim and omit learning when persistence, scope, or authorization is uncertain. " +
-        "For an explicit persistent revocation, learning may instead include " +
-        "{\"revoke\":[{\"ruleId\":\"the listed rule id\",\"sourceEntryId\":\"the user entry id\"," +
-        "\"quote\":\"exact user words\",\"confidence\":0.95}]}. Never infer a revocation from silence."
+    (input.sessionMemory && input.mode === "auto-review"
+      ? " An approved or denied result may include \"remember\":true to reuse the same verdict for this exact action " +
+        "and execution context in this session. Omit it for one-time decisions or elevation requests."
       : "");
   return JSON.stringify({
     outputRequirement: requirement,
@@ -109,7 +103,6 @@ export function renderMaterial(input: LlmMaterialInput): string {
       mode: input.mode,
       ...(input.execution === undefined ? {} : { execution: input.execution }),
       guidance: input.guidance,
-      ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
       messages: input.historyEvidence,
       messagesOmitted: input.historyOmitted || input.authorizationOmitted === true,
       calls: input.calls,
@@ -132,7 +125,7 @@ export interface LlmVerdictItem {
   readonly toolCallId: string;
   readonly verdict: "approve" | "deny" | "defer";
   readonly reason?: string;
-  readonly learning?: unknown;
+  readonly remember?: boolean;
 }
 
 export type BatchParse =
@@ -251,7 +244,7 @@ export function parseBatchVerdicts(
       toolCallId,
       verdict,
       ...(reason === undefined ? {} : { reason }),
-      ...(item.learning === undefined ? {} : { learning: item.learning }),
+      ...(item.remember === true ? { remember: true } : {}),
     }));
   }
 

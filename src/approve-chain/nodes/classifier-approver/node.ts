@@ -35,9 +35,6 @@ import type {
   DecisionNodeEvent,
 } from "#approve-chain/nodes/classifier-approver/types";
 import type { DecisionClassifierProfile } from "#approve-chain/nodes/classifier-approver/model";
-import type { LlmProjectRulesSnapshot } from "#approve-chain/nodes/llm-approver/types";
-import { captureProjectRules } from "#approve-chain/nodes/llm-approver/profile";
-import { awaitSignal } from "#approve-chain/nodes/llm-approver/runtime";
 
 /**
  * The classifier reviewer's stable node id. The id is a hard rename of the
@@ -263,7 +260,6 @@ export function createClassifierApproverNode(
     readonly facts: ReviewerSessionFacts;
     readonly profile: DecisionClassifierProfile;
     readonly guidance: DecisionGuidanceSelection;
-    readonly projectRules?: LlmProjectRulesSnapshot;
   }): ClassifierContext {
     const configuredBudget = decisionBudget(input.profile.contextBudgetTokens);
     const modelWindow = input.profile.kind === "pi-classifier" ? input.profile.model.contextWindow : configuredBudget.max;
@@ -286,7 +282,6 @@ export function createClassifierApproverNode(
           mode: input.facts.mode,
           ...(input.facts.execution === undefined ? {} : { execution: input.facts.execution }),
           guidance,
-          ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
           messages: historyEvidence,
           messagesOmitted: historyOmitted || input.selection.historyOmitted || input.selection.authorizationOmitted,
           calls,
@@ -433,22 +428,6 @@ export function createClassifierApproverNode(
         const profile = deps.resolveProfile(facts.view.owner);
         if (profile === undefined) throw new Error("classifier-unavailable");
         const guidance = guidanceFor(facts.view.owner);
-        let projectRules: LlmProjectRulesSnapshot | undefined;
-        if (deps.resolveProjectRules !== undefined) {
-          let resolved: LlmProjectRulesSnapshot | undefined;
-          try {
-            resolved = await awaitSignal(Promise.resolve(deps.resolveProjectRules({
-              owner: facts.view.owner, mode: facts.mode, view: facts.view,
-              revisions: facts.revisions, signal: step.signal,
-            })), step.signal);
-          } catch {
-            throw new Error("project-rules-unavailable");
-          }
-          projectRules = captureProjectRules(resolved);
-          if (projectRules === undefined) throw new Error("project-rules-invalid");
-          if (projectRules.rulesRevision !== facts.revisions.projectRules ||
-              projectRules.intentRevision !== facts.revisions.intent) throw new Error("stale-input");
-        }
         const consumer = `${CLASSIFIER_APPROVER_NODE_ID}\u0000${facts.view.sessionId}\u0000${facts.view.owner}`;
         const configuredBudget = decisionBudget(profile.contextBudgetTokens).max;
         const modelWindow = profile.kind === "pi-classifier" ? profile.model.contextWindow : configuredBudget;
@@ -470,7 +449,6 @@ export function createClassifierApproverNode(
         const callMaterials = calls.map(call => projectCallMaterial(call, call.shellAnalysis?.targets));
         const classifierContext = contextFor({
           selection, calls: callMaterials, facts, profile, guidance,
-          ...(projectRules === undefined ? {} : { projectRules }),
         });
         requests += 1;
         const response = await classifyOnce(

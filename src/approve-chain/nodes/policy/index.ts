@@ -91,9 +91,6 @@ export interface PolicyNodeOptions {
    * still has to opt in, and the receipt is validated from these claims.
    */
   readonly sandboxCapabilities?: ReadonlyMap<string, SandboxRunCapability>;
-  /** Host-owned learned rules use these same projected access facts. */
-  readonly projectRules?: (input: { readonly call: CallState; readonly facts: ChainCallFacts;
-    readonly step: StepContext }) => Promise<"allow" | "deny" | "none">;
 }
 
 export interface SandboxRunCapability {
@@ -184,19 +181,10 @@ async function decideOneCall(
     };
   }
   const parseFailure = await parseFailureReason(call, options);
-  const learned = call.hostExecutionRequest === undefined
-    ? await options.projectRules?.({ call, facts: callFacts, step: context })
-    : undefined;
-  if (learned === "deny") {
-    return { toolCallId: call.toolCallId, decision: "deny", reason: { code: "RULE_DENIED", detail: "project rule denied this call" } };
-  }
   if (parseFailure !== undefined && (verdict.state === "allow" || verdict.state === "unknown")) {
     // An incomplete parse cannot prove what the command does. The ask is a
     // normal decision: a user node may still replace it.
     return { toolCallId: call.toolCallId, decision: "ask", reason: parseFailure };
-  }
-  if (learned === "allow" && verdict.state === "ask" && parseFailure === undefined) {
-    return { toolCallId: call.toolCallId, decision: "allow" };
   }
   if (verdict.state === "allow") {
     return { toolCallId: call.toolCallId, decision: "allow" };

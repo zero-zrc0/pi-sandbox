@@ -5,7 +5,7 @@ import type { ChainCallMaterial, ReviewerSessionFacts } from "#approve-chain/ser
 const facts: ReviewerSessionFacts = {
   view: { owner: "owner", sessionId: "session", historyVersion: 1, captureSeq: 2, leafId: "leaf",
     branchRootId: "root", transcript: [], authorization: [], degraded: false },
-  revisions: { owner: 0, navigation: 0, authorization: 0, projectRules: 0, intent: 0 },
+  revisions: { owner: 0, navigation: 0, authorization: 0, configuration: 0, intent: 0 },
   mode: "auto-review", execution: { cwd: "/project", workspace: "/session" },
 };
 const call = (toolCallId: string): ChainCallMaterial => ({ toolCallId, toolName: "read", arguments: { path: "file" },
@@ -39,13 +39,12 @@ describe("shared reviewer material", () => {
     expect(JSON.stringify(first)).not.toContain("captureSeq");
   });
 
-  it("keeps internal revision counters out of model-visible project rules and call history", () => {
+  it("keeps internal revision counters out of model-visible call history", () => {
     const pending: ChainCallMaterial = { ...call("one"),
       history: [{ revision: 12, nodeId: "policy", priority: null, decision: "ask" }],
       review: { revision: 13, nodeId: "reviewer", decision: "deny" } };
     const material = reviewMaterial({ mode: facts.mode, guidance: [], messages: [], messagesOmitted: false,
-      calls: [pending], supplementaryEvidence: [], projectRules: { rulesRevision: 5, intentRevision: 6, rules: [] } });
-    expect(material.projectRules).toEqual({ rules: [] });
+      calls: [pending], supplementaryEvidence: [] });
     expect(material.pendingCalls[0]?.history[0]).not.toHaveProperty("revision");
     expect(material.pendingCalls[0]?.review).not.toHaveProperty("revision");
   });

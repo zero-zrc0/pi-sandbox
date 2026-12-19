@@ -81,9 +81,8 @@ function publication(overrides: Partial<PermissionPublication> = {}): Permission
     nodes: Object.freeze([]),
     judgmentInputs: judgment(),
     mode: "default",
-    rulesRevision: 7,
+    configurationRevision: 7,
     intentRevision: 9,
-    learningEnabled: false,
     dispose: () => undefined,
     ...overrides,
   };

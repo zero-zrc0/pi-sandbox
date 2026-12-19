@@ -14,7 +14,7 @@
  */
 import type { SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import type { CallState } from "#approve-chain/contracts";
-import { canonicalJson } from "../policy/project-rules/types";
+import { canonicalJson } from "../../../canonical-json";
 import {
   type ApprovalEvidence,
   type ApprovalEvidenceSource,

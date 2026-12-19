@@ -13,7 +13,6 @@ import type {
   ModelsClassifierOptions,
 } from "@earendil-works/pi-ai";
 import type { DecisionClassifierProfile } from "#approve-chain/nodes/classifier-approver/model";
-import type { LlmApproverNodeDependencies } from "#approve-chain/nodes/llm-approver/types";
 
 export interface DecisionGuidanceEntry {
   readonly path: string;
@@ -83,7 +82,6 @@ export interface DecisionApproverNodeDependencies {
   ) => Promise<ClassifierResult>;
   readonly rubric?: string;
   readonly resolveGuidance?: (owner: string) => DecisionGuidanceSelection;
-  readonly resolveProjectRules?: LlmApproverNodeDependencies["resolveProjectRules"];
   readonly fetch?: typeof fetch;
   readonly now?: () => number;
   readonly packingContractVersion?: number;

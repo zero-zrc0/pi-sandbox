@@ -8,7 +8,7 @@
  * The key is the tool name plus the canonical JSON of the call arguments, so
  * any argument change asks again.
  */
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "../../../canonical-json";
 
 export type AskSessionDecision = "allow" | "deny";
 

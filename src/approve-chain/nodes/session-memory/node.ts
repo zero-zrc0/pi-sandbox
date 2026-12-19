@@ -9,6 +9,7 @@ import { createPermissionRequestId } from "../../contracts/permission-request-id
 import type { AskSessionRecord } from "../../services/policy/ask-session-memory";
 import type { SessionCommandGrants } from "../../services/policy/session-command-grants";
 import { PATH_SESSION_TOOLS, SHELL_SESSION_TOOLS, sessionCommandUnits } from "../../services/policy/session-commands";
+import type { ModelSessionMemory } from "./model-memory";
 
 interface SessionReviewAudit {
   readonly kind: "session-decision";
@@ -26,6 +27,8 @@ export interface SessionMemory {
     read(request: SessionReviewRequest): (AskSessionRecord & { readonly reason?: Reason }) | undefined;
   };
   readonly commandGrants: Pick<SessionCommandGrants, "size" | "matches">;
+  readonly modelDecisions?: Pick<ModelSessionMemory, "read">;
+  readonly modelScopes?: ReadonlyMap<string, string>;
   readonly elevationCallId?: string;
   readonly audit: (event: SessionReviewAudit) => void;
 }
@@ -94,7 +97,20 @@ export function createSessionMemoryNode(options: SessionMemoryNodeOptions): Chai
       for (const call of context.state.calls) {
         if (call.review !== undefined || call.decision === "deny") continue;
         try {
-          const review = await lookup(memory, callReviewRequest(call));
+          let review = await lookup(memory, callReviewRequest(call));
+          if (review === undefined) {
+            const remembered = memory.modelDecisions?.read(call, {
+              cwd: memory.cwd, mode, scope: memory.modelScopes?.get(call.toolCallId),
+            });
+            if (remembered !== undefined) {
+              memory.audit({ kind: "session-decision", sessionId: memory.sessionId,
+                toolCallId: call.toolCallId, toolName: call.toolName,
+                decision: remembered.decision, requestId: remembered.requestId });
+              review = remembered.decision === "allow"
+                ? { toolCallId: call.toolCallId, decision: "approve" }
+                : { toolCallId: call.toolCallId, decision: "deny", reason: remembered.reason ?? { code: "AUTO_REVIEW_DENIED" } };
+            }
+          }
           // A remembered approval cannot authorize an escalation.
           if (review && (review.decision === "deny" || call.decision === "ask")) reviews.push(review);
         } catch {

@@ -22,9 +22,9 @@ import type { SessionRegistry } from "../session/registry";
 import { formatPermissionStatus, handlePermissionCommand, permissionArgumentCompletions } from "#config/command";
 import { applyExperiments, type ExperimentJudge } from "#config/experiments";
 import type { ApprovalChainConfigOwner } from "#config/owner";
-import type { SandboxLifecycle } from "../pi/sandbox-lifecycle";
+import type { SandboxTools } from "#sandbox/index";
 
-export function registerPermissionCommand(api: ExtensionAPI, sessions: SessionRegistry, sandbox: SandboxLifecycle): void {
+export function registerPermissionCommand(api: ExtensionAPI, sessions: SessionRegistry, sandbox: Pick<SandboxTools, "state">): void {
   api.registerCommand("permission", {
     description: "Inspect permission settings and change the current approval mode.",
     getArgumentCompletions: permissionArgumentCompletions,
@@ -117,7 +117,7 @@ export function registerPermissionCommand(api: ExtensionAPI, sessions: SessionRe
               }
               if (appliedDecision === decision && wantSandbox === sandboxEnabled &&
                   !strictApprovalChangedForSettings && judge === undefined) {
-                if (wantSandbox) await sandbox.retry(ctx);
+                if (wantSandbox) await session.sandbox?.prepareRuntime(ctx, true);
                 continue;
               }
               result = session.saveChanges(
@@ -193,7 +193,7 @@ export function registerPermissionCommand(api: ExtensionAPI, sessions: SessionRe
               notify(ctx, "Settings saved, but approval chain reload failed.", "warning");
             } else {
               const effectiveConfig = session.snapshot.config;
-              await sandbox.settingsChanged(ctx, sandboxEnabled);
+              await session.sandbox?.prepareRuntime(ctx, true);
               const effectiveStrictApproval = (approvalMode === "default" || approvalMode === "auto-review") &&
                 effectiveConfig.policy?.shell?.modes?.[approvalMode]?.defaultPolicy === "ask";
               if (strictApprovalChangedForSettings && effectiveStrictApproval !== requestedStrictApproval) {

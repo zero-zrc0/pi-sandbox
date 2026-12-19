@@ -817,7 +817,7 @@ describe("incremental suffix synchronization", () => {
     const select = () => {
       const captured = captureView(memory);
       return store.begin({ consumer: "reviewer", facts: { view: captured.view, mode: "auto-review",
-        revisions: { ...captured.revisions, projectRules: 0, intent: 0 } } });
+        revisions: { ...captured.revisions, configuration: 0, intent: 0 } } });
     };
     const pending = select();
     if (!pending.ok) throw new Error("selection failed");
@@ -834,7 +834,7 @@ describe("incremental suffix synchronization", () => {
     const store = createReviewerContextStore();
     const first = captureView(memory);
     const select = (capture: typeof first) => store.begin({ consumer: "reviewer", facts: {
-      view: capture.view, mode: "auto-review", revisions: { ...capture.revisions, projectRules: 0, intent: 0 },
+      view: capture.view, mode: "auto-review", revisions: { ...capture.revisions, configuration: 0, intent: 0 },
     } });
     const initial = select(first);
     state.append(messageEntry("u2", userMessage("second request")));
@@ -878,7 +878,7 @@ describe("incremental suffix synchronization", () => {
     const select = () => {
       const captured = captureView(memory);
       return store.begin({ consumer: "reviewer", facts: { view: captured.view, mode: "auto-review",
-        revisions: { ...captured.revisions, projectRules: 0, intent: 0 } } });
+        revisions: { ...captured.revisions, configuration: 0, intent: 0 } } });
     };
     expect(select().ok).toBe(true);
     state.append(messageEntry("u2", userMessage([{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }])));

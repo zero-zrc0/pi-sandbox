@@ -123,7 +123,6 @@ function findUniqueTool(api: ExtensionAPI, name: string): ToolInfo | undefined {
 
 export function createSandboxBypass(api: ExtensionAPI, options: SandboxBypassOptions) {
   const { execution, reviewer } = options;
-  const usedCalls = new Map<string, Set<string>>();
 
   function recordExecution(input: Parameters<SandboxBypassOptions["recordExecution"]>[0]): void {
     try {
@@ -172,9 +171,6 @@ export function createSandboxBypass(api: ExtensionAPI, options: SandboxBypassOpt
       return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
     }
     const sessionId = ctx.sessionManager.getSessionId();
-    if (usedCalls.get(sessionId)?.has(toolCallId)) {
-      return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
-    }
     const target = findUniqueTool(api, input.toolName);
     if (target === undefined) {
       return { block: true, reason: execution.renderReason("UNKNOWN_DENIED") };
@@ -249,9 +245,6 @@ export function createSandboxBypass(api: ExtensionAPI, options: SandboxBypassOpt
       cwd: ctx.cwd,
       elevation: freezeJson(preparedElevation.elevation) as unknown as ToolElevation,
     };
-    const sessionCalls = usedCalls.get(sessionId) ?? new Set<string>();
-    sessionCalls.add(toolCallId);
-    usedCalls.set(sessionId, sessionCalls);
     return request;
   }
 
@@ -385,9 +378,6 @@ export function createSandboxBypass(api: ExtensionAPI, options: SandboxBypassOpt
       parameters,
       executionMode: "sequential" as const,
       execute,
-    },
-    clearSession(sessionId: string) {
-      usedCalls.delete(sessionId);
     },
     syncMode(mode: PermissionMode, _sessionId?: string, sandboxEnabled = true) {
       syncBypassMode(api, mode, sandboxEnabled);

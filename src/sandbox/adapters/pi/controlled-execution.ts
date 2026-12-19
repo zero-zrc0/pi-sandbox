@@ -1,4 +1,4 @@
-import { canonicalJson } from "#approve-chain/services/policy/project-rules/types";
+import { canonicalJson } from "../../../canonical-json";
 import {
   createMcpExtension, getAgentDir,
   type McpExtensionOptions,
@@ -38,7 +38,7 @@ import type { ToolElevation, ToolElevationRequest } from "#approve-chain/contrac
 import type { ChainEffectiveBaseline, EffectiveBaselineRestriction } from "#approve-chain/contracts/execution-baseline";
 import type { SandboxReviewInput } from "../../../host/review/call-review";
 import type { SandboxBypassReviewInput } from "../../../host/review/sandbox-bypass-review";
-import type { PreparedToolElevation } from "./tool-elevation";
+import { syncBypassMode, type PreparedToolElevation } from "./tool-elevation";
 import {
   createHostSandboxToolDefinition,
   type SandboxToolFailure,
@@ -80,9 +80,9 @@ function piMcpConfigLoader(agentDir: string): McpExtensionOptions["loadConfig"] 
 }
 
 export interface ControlledExecutionOptions {
-  readonly registerTool: (definition: AnyToolDefinition) => void;
+  readonly registerTool?: (definition: AnyToolDefinition) => void;
   readonly agentDir?: string;
-  readonly snapshot: (ctx: ExtensionContext) => ApprovalChainConfigSnapshot;
+  readonly prepareRuntime?: (ctx: ExtensionContext) => Promise<unknown>;
   readonly controller?: (ctx: ExtensionContext, record: (record: ExecutionRecord) => void) => ExecutionController;
   readonly mcp?: Pick<ConstructorParameters<typeof ManagedMcpTransports>[0], "runConfigCommand"> & Pick<McpExtensionOptions, "loadConfig">;
   readonly runtime?: { state(): SandboxRuntimeState };
@@ -117,23 +117,114 @@ interface ManagedToolLifecycle {
 export function createControlledExecution(api: ExtensionAPI, options: ControlledExecutionOptions) {
   const disabledShell = process.platform === "win32" ? "bash" : "powershell";
   const egress = new EgressService();
-  const sessions = new Map<string, SessionExecution>();
-  const executions = new Set<SessionExecution>();
-  const bindings = new Map<string, Map<string, ExecutionBinding>>();
-  const drainWaiters = new Map<string, Set<() => void>>();
-  const selectedFileTargets = new Map<string, Map<string, {
-    readonly toolName: string;
-    readonly requestedPath: string | undefined;
-    readonly target: ReturnType<typeof fileTarget>;
-  }>>();
-  const pendingSessions = new Map<string, Promise<SessionExecution>>();
+  let registerTool = options.registerTool;
+  const sessions = new Map<string, Sandbox>();
+
+  class Sandbox {
+    closed = false;
+    mcpRevision = 0;
+    readonly drainWaiters = new Set<() => void>();
+    readonly selectedFileTargets = new Map<string, {
+      readonly toolName: string;
+      readonly requestedPath: string | undefined;
+      readonly target: ReturnType<typeof fileTarget>;
+    }>();
+    revision?: { readonly inputs: string; readonly revision: string };
+    current?: SessionExecution;
+    pending?: Promise<SessionExecution>;
+    readonly executions = new Set<SessionExecution>();
+    readonly bindings = new Map<string, ExecutionBinding>();
+
+    snapshot: ApprovalChainConfigSnapshot;
+
+    constructor(readonly id: string, snapshot: ApprovalChainConfigSnapshot) {
+      if (sessions.has(id)) throw new Error("sandbox already exists");
+      this.snapshot = this.validate(snapshot);
+      sessions.set(id, this);
+    }
+
+    private validate(next: ApprovalChainConfigSnapshot) {
+      if (next.sessionId !== undefined && next.sessionId !== this.id) throw new Error("sandbox session mismatch");
+      return next;
+    }
+
+    updateConfig(next: ApprovalChainConfigSnapshot) {
+      this.snapshot = this.validate(next);
+    }
+
+    transportRevision(plan = revision(this.snapshot, this.id)) {
+      return `${this.id}:${plan}:${this.mcpRevision}`;
+    }
+
+    async prepareRuntime(ctx: ExtensionContext, retry = false) {
+      if (this.closed || ctx.sessionManager.getSessionId() !== this.id) throw new Error("session-disposed");
+      const { mode, experimental } = this.snapshot.config;
+      syncBypassMode(api, mode, experimental.sandboxEnabled);
+      const { status } = runtimeState();
+      if (experimental.sandboxEnabled && (status === "disabled" || status === "preparing" || (retry && status === "unavailable"))) {
+        await options.prepareRuntime?.(ctx);
+      }
+    }
+
+    async start(ctx: ExtensionContext) {
+      await this.execution(ctx);
+    }
+
+    async execution(ctx: ExtensionContext): Promise<SessionExecution> {
+      if (sessions.get(this.id) !== this || this.closed || ctx.sessionManager.getSessionId() !== this.id) {
+        throw new Error("session-disposed");
+      }
+      if (this.pending) {
+        await this.pending;
+        return this.execution(ctx);
+      }
+      this.pending = createSessionExecution(ctx);
+      try {
+        return await this.pending;
+      } finally {
+        delete this.pending;
+      }
+    }
+
+    async prepareTurn(ctx: ExtensionContext) {
+      await this.prepareRuntime(ctx);
+      await mcpRefresh;
+      await this.execution(ctx);
+    }
+
+    hasBinding(call: string) {
+      return this.bindings.has(call);
+    }
+
+    async close() {
+      const { id } = this;
+      if (this.closed) return;
+      const cancelling = cancelManagedSession(id);
+      this.closed = true;
+      epochs.set(id, (epochs.get(id) ?? 0) + 1);
+      this.selectedFileTargets.clear();
+      releaseCalls(id);
+      retireExecution(this.current);
+      delete this.current;
+      const closing = [...this.executions].map(execution => execution.closing ??= execution.adapter.dispose());
+      try {
+        await Promise.all([cancelling, ...closing, this.pending?.catch(() => undefined),
+          [...sessions.values()].every(sandbox => sandbox.closed) ? mcp.close() : undefined]);
+      } finally {
+        for (const call of this.bindings.keys()) releaseCall(id, call);
+        sessions.delete(id);
+        if (activeSandbox === this) activeSandbox = [...sessions.values()].find(other => !other.closed);
+        egress.closeSession(id);
+        mcpSnapshots.delete(id);
+        pendingMcpSnapshots.delete(id);
+      }
+    }
+  }
+
   const epochs = new Map<string, number>();
-  const closedSessions = new Set<string>();
-  const revisions = new Map<string, { readonly inputs: string; readonly revision: string }>();
   let nextRevision = 0;
   const owned = new Map<string, AnyToolDefinition>();
   const mcpToolNames = new Set<string>();
-  let mcpRevisionSequence = 0;
   const hostExecutors = new Map<string, AnyToolDefinition>();
   const managedToolCancellers = new Map<string, NonNullable<ManagedToolLifecycle["cancelSession"]>>();
   const mcpCalls = new AsyncLocalStorage<{ attempted: boolean; revision?: string }>();
@@ -153,7 +244,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   const defaultExecution = new AsyncLocalStorage<import("../../execution/plan").PlanBaselineScope>();
   const agentDirectory = resolve(options.agentDir ?? getAgentDir());
   const mcpLoadConfig = options.mcp?.loadConfig ?? piMcpConfigLoader(agentDirectory);
-  let activeContext: ExtensionContext | undefined;
+  let activeSandbox: Sandbox | undefined;
   const runtimeState = () => options.runtime?.state() ?? { status: "disabled" as const };
   const readyRuntime = (): ResolvedRuntimeFiles | undefined => {
     const state = runtimeState();
@@ -167,16 +258,18 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     return "sandbox runtime is unavailable";
   };
   const revision = (snapshot: ApprovalChainConfigSnapshot, sessionId: string) => {
-    const state = runtimeState();
+    const state = snapshot.config.experimental.sandboxEnabled ? runtimeState() : undefined;
     const inputs = canonicalJson({
       config: snapshot.config,
       invalid: snapshot.source === "invalid" || snapshot.projectConfigInvalid,
       sandboxRuntime: state,
     });
-    const previous = revisions.get(sessionId);
+    const sandbox = sessions.get(sessionId);
+    if (!sandbox) throw new Error("session-disposed");
+    const previous = sandbox.revision;
     if (previous?.inputs === inputs) return previous.revision;
     const next = { inputs, revision: String(++nextRevision) };
-    revisions.set(sessionId, next);
+    sandbox.revision = next;
     return next.revision;
   };
   function sessionWorkspace(ctx: ExtensionContext): string {
@@ -234,7 +327,9 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     const temporary = join(workspace, "tmp");
     return { ...environment(), PI_SANDBOX_WORK_DIR: workspace, TEMP: temporary, TMP: temporary, TMPDIR: temporary };
   };
-  const snapshot = (ctx: ExtensionContext) => options.snapshot(ctx);
+  function snapshot(ctx: ExtensionContext) {
+    return sandboxFor(ctx).snapshot;
+  }
 
   /**
    * Preserve the model input while mapping temporary-variable paths for policy and execution.
@@ -253,10 +348,8 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   }
   const mcp = new ManagedMcpTransports({
     revision: () => {
-      if (!activeContext) throw new Error("MCP session is unavailable");
-      const current = snapshot(activeContext);
-      const id = activeContext.sessionManager.getSessionId();
-      return `${id}:${revision(current, id)}:${mcpRevisionSequence}`;
+      if (!activeSandbox) throw new Error("MCP session is unavailable");
+      return activeSandbox.transportRevision();
     },
     ...options.mcp,
     onRequest: () => { const call = mcpCalls.getStore(); if (call) call.attempted = true; },
@@ -311,7 +404,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
 
   function closeRetired(execution: SessionExecution): void {
     if (!execution.retired || execution.refs !== 0 || execution.closing !== undefined) return;
-    execution.closing = execution.adapter.dispose().finally(() => { executions.delete(execution); });
+    execution.closing = execution.adapter.dispose().finally(() => { sessions.get(execution.sessionId)?.executions.delete(execution); });
     void execution.closing.catch(() => undefined);
   }
 
@@ -322,8 +415,9 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   }
 
   function bindCall(sessionId: string, toolCallId: string, execution: SessionExecution, sourceEntryId?: string, toolName?: string): void {
-    let calls = bindings.get(sessionId);
-    if (calls === undefined) { calls = new Map(); bindings.set(sessionId, calls); }
+    const sandbox = sessions.get(sessionId);
+    if (!sandbox || sandbox.closed) throw new Error("session-disposed");
+    const calls = sandbox.bindings;
     const existing = calls.get(toolCallId);
     if (existing !== undefined) {
       if (existing.execution !== execution) throw new Error("tool call belongs to another execution snapshot");
@@ -336,7 +430,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     execution.refs += 1;
     const definition = toolName === undefined ? undefined : owned.get(toolName);
     const mcpRevision = toolName !== undefined && mcpToolNames.has(toolName)
-      ? `${sessionId}:${execution.revision}:${mcpRevisionSequence}` : undefined;
+      ? sandbox.transportRevision(execution.revision) : undefined;
     const releaseMcp = mcpRevision === undefined ? undefined : mcp.retainRevision(mcpRevision);
     calls.set(toolCallId, { execution, ...(definition === undefined ? {} : { definition }),
       ...(mcpRevision === undefined ? {} : { mcpRevision }),
@@ -345,18 +439,15 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   }
 
   function releaseCall(sessionId: string, toolCallId: string): void {
-    const selected = selectedFileTargets.get(sessionId);
-    selected?.delete(toolCallId);
-    if (selected?.size === 0) selectedFileTargets.delete(sessionId);
-    const calls = bindings.get(sessionId);
-    const binding = calls?.get(toolCallId);
-    if (binding === undefined) return;
-    calls!.delete(toolCallId);
-    if (calls!.size === 0) {
-      bindings.delete(sessionId);
-      const waiters = drainWaiters.get(sessionId);
-      drainWaiters.delete(sessionId);
-      for (const finish of waiters ?? []) finish();
+    const sandbox = sessions.get(sessionId);
+    if (!sandbox) return;
+    sandbox.selectedFileTargets.delete(toolCallId);
+    const binding = sandbox.bindings.get(toolCallId);
+    if (!binding) return;
+    sandbox.bindings.delete(toolCallId);
+    if (sandbox.bindings.size === 0) {
+      for (const finish of sandbox.drainWaiters) finish();
+      sandbox.drainWaiters.clear();
     }
     binding.releaseMcp?.();
     binding.execution.refs -= 1;
@@ -364,7 +455,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   }
 
   function releaseCalls(sessionId: string, sourceEntryId?: string): void {
-    const calls = bindings.get(sessionId);
+    const calls = sessions.get(sessionId)?.bindings;
     if (calls === undefined) return;
     for (const [toolCallId, binding] of calls) {
       if (!binding.running && (sourceEntryId === undefined || binding.sourceEntryId === sourceEntryId)) releaseCall(sessionId, toolCallId);
@@ -394,18 +485,20 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   }
 
   async function createSessionExecution(ctx: ExtensionContext): Promise<SessionExecution> {
-    activeContext = ctx;
     const id = ctx.sessionManager.getSessionId();
-    const epoch = epochs.get(id) ?? 0;
-    const current = snapshot(ctx);
+    const state = sandboxFor(ctx);
+    const switching = activeSandbox !== state;
+    activeSandbox = state;
+    const current = state.snapshot;
     if (current.config.mode !== "full-access" && current.config.experimental.sandboxEnabled) sessionWorkspace(ctx);
     const key = revision(current, id);
-    const previous = sessions.get(id);
-    if (previous?.revision === key) return previous;
-    retireExecution(previous);
+    const previous = state.current;
+    if (previous?.revision === key && !switching) return previous;
+    if (previous?.revision !== key) retireExecution(previous);
     await mcp.synchronize();
-    if (closedSessions.has(id) || epoch !== (epochs.get(id) ?? 0)) throw new Error("session-disposed: execution session changed during preparation");
+    if (state.closed || sessions.get(id) !== state) throw new Error("session-disposed: execution session changed during preparation");
     if (key !== revision(snapshot(ctx), id)) return createSessionExecution(ctx);
+    if (state.current?.revision === key) return state.current;
     const record = (record: ExecutionRecord) => api.appendEntry("permission:execution", {
       sessionId: id,
       executionMode: "sandbox",
@@ -518,8 +611,8 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       sessionId: id, revision: key, adapter, snapshot: current, refs: 0, retired: false,
       capability: { backend: runtime?.manifest.backendId ?? "unsupported-platform", available: runtime !== undefined, networkPolicy: "none" },
     };
-    executions.add(created);
-    sessions.set(id, created);
+    state.executions.add(created);
+    state.current = created;
     synchronizeSandboxTools(sandboxTools, ctx);
     return created;
   }
@@ -568,7 +661,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
         isDeclared: (callContext) => {
           const toolContext = callContext as ExtensionToolContext | undefined;
           const live = toolContext?.sessionManager === undefined
-            ? sessions.get(sessionId)?.snapshot
+            ? sessions.get(sessionId)?.current?.snapshot
             : snapshot(toolContext);
           return live !== undefined && declaresSandboxTool(live, spec.name);
         },
@@ -604,27 +697,20 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     }
   }
 
-  function session(ctx: ExtensionContext): Promise<SessionExecution> {
-    const id = ctx.sessionManager.getSessionId();
-    if (closedSessions.has(id)) return Promise.reject(new Error("session-disposed"));
-    const pending = pendingSessions.get(id);
-    if (pending) return pending.then(() => session(ctx));
-    const creating = createSessionExecution(ctx);
-    pendingSessions.set(id, creating);
-    void creating.finally(() => {
-      if (pendingSessions.get(id) === creating) pendingSessions.delete(id);
-    }).catch(() => undefined);
-    return creating;
+  function sandboxFor(ctx: ExtensionContext): Sandbox {
+    const sandbox = sessions.get(ctx.sessionManager.getSessionId());
+    if (!sandbox) throw new Error("session-disposed");
+    return sandbox;
   }
 
   async function beginToolExecution(ctx: ExtensionToolContext, toolCallId: string, name: string): Promise<ExecutionBinding> {
     const id = ctx.sessionManager.getSessionId();
-    let binding = bindings.get(id)?.get(toolCallId);
+    let binding = sessions.get(id)?.bindings.get(toolCallId);
     if (binding === undefined) {
-      const current = await session(ctx);
-      if (bindings.get(id)?.has(toolCallId)) throw new Error("tool execution is already bound");
+      const current = await sandboxFor(ctx).execution(ctx);
+      if (sessions.get(id)?.bindings.has(toolCallId)) throw new Error("tool execution is already bound");
       bindCall(id, toolCallId, current, undefined, name);
-      binding = bindings.get(id)!.get(toolCallId)!;
+      binding = sessions.get(id)!.bindings.get(toolCallId)!;
     }
     if (binding.running) throw new Error("tool execution is already running");
     binding.running = true;
@@ -680,7 +766,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
         try {
           const result = lifecycle !== undefined ? await invoke() : await mcpCalls.run(call, invoke);
           api.appendEntry("permission:execution", { ...record,
-            executionMode: lifecycle !== undefined && (pinned ?? sessions.get(sessionId))?.snapshot.config.mode !== "full-access" ? "sandbox" : "host",
+            executionMode: lifecycle !== undefined && (pinned ?? sessions.get(sessionId)?.current)?.snapshot.config.mode !== "full-access" ? "sandbox" : "host",
             started: lifecycle !== undefined || call.attempted,
             impact: lifecycle !== undefined || call.attempted ? "known" : "none",
             state: result.isError ? "failed" : "completed",
@@ -704,7 +790,8 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       execute: async () => { throw new Error(blockWithCode("HOST_EXECUTION_UNAVAILABLE").reason); },
     } : registered;
     owned.set(definition.name, exposed);
-    options.registerTool(exposed);
+    if (!registerTool) throw new Error("Missing Pi tool registrar");
+    registerTool(exposed);
   }
 
   function recordIdentity(sessionId: string, toolCallId: string, toolName: string) {
@@ -713,11 +800,13 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   }
 
   function configurationChanged(id: string): Promise<void> {
-    const previous = sessions.get(id);
-    sessions.delete(id);
+    const sandbox = sessions.get(id);
+    if (!sandbox) return Promise.resolve();
+    const previous = sandbox.current;
+    delete sandbox.current;
     retireExecution(previous);
-    mcpRevisionSequence += 1;
-    const ready = Promise.all([previous?.closing, mcp.synchronize()]).then(() => undefined);
+    sandbox.mcpRevision += 1;
+    const ready = Promise.all([previous?.closing, activeSandbox === sandbox ? mcp.synchronize() : undefined]).then(() => undefined);
     void ready.catch(() => undefined);
     return ready;
   }
@@ -749,12 +838,8 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   function selectFileTarget(event: ToolCallEvent, ctx: ExtensionContext, current: SessionExecution): ReturnType<typeof fileTarget> {
     const sessionId = ctx.sessionManager.getSessionId();
     if (!FILE_TOOL_NAMES.has(event.toolName) ||
-        (bindings.get(sessionId)?.get(event.toolCallId)?.definition === undefined && !owns(event.toolName))) return undefined;
-    let selected = selectedFileTargets.get(sessionId);
-    if (selected === undefined) {
-      selected = new Map();
-      selectedFileTargets.set(sessionId, selected);
-    }
+        (sessions.get(sessionId)?.bindings.get(event.toolCallId)?.definition === undefined && !owns(event.toolName))) return undefined;
+    const selected = sandboxFor(ctx).selectedFileTargets;
     const requestedPath = typeof (event.input as Record<string, unknown>).path === "string"
       ? (event.input as Record<string, unknown>).path as string
       : undefined;
@@ -775,7 +860,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
   }
 
   function selectedFileArguments(name: string, toolCallId: string, args: unknown, ctx: ExtensionToolContext): unknown {
-    const selected = selectedFileTargets.get(ctx.sessionManager.getSessionId())?.get(toolCallId);
+    const selected = sandboxFor(ctx).selectedFileTargets.get(toolCallId);
     if (selected === undefined) return args;
     if (selected.toolName !== name || selected.target === null) {
       throw new Error("selected file target is unavailable for this call");
@@ -815,10 +900,10 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     hostExecutionRequest?: ToolElevationRequest,
   ): ChainEffectiveBaseline | undefined {
     const sessionId = ctx.sessionManager.getSessionId();
-    const execution = bindings.get(sessionId)?.get(event.toolCallId)?.execution ?? sessions.get(sessionId);
+    const execution = sessions.get(sessionId)?.bindings.get(event.toolCallId)?.execution ?? sessions.get(sessionId)?.current;
     const current = execution?.snapshot ?? snapshot(ctx);
     if (current.config.mode === "full-access" || !current.config.experimental.sandboxEnabled ||
-        (bindings.get(sessionId)?.get(event.toolCallId)?.definition === undefined && !owns(event.toolName))) {
+        (sessions.get(sessionId)?.bindings.get(event.toolCallId)?.definition === undefined && !owns(event.toolName))) {
       return undefined;
     }
     const tier = hostExecutionRequest?.elevation.tier;
@@ -871,11 +956,11 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     ctx: ExtensionToolContext,
     toolCallId?: string,
   ): PreparedToolElevation | Block {
-    const current = (toolCallId === undefined ? undefined : bindings.get(ctx.sessionManager.getSessionId())?.get(toolCallId)?.execution.snapshot) ?? snapshot(ctx);
+    const current = (toolCallId === undefined ? undefined : sessions.get(ctx.sessionManager.getSessionId())?.bindings.get(toolCallId)?.execution.snapshot) ?? snapshot(ctx);
     if (current.config.mode === "full-access" || !current.config.experimental.sandboxEnabled) {
       return blockWithCode("MODE_ELEVATION_DENIED");
     }
-    const pinned = toolCallId === undefined ? undefined : bindings.get(ctx.sessionManager.getSessionId())?.get(toolCallId)?.definition;
+    const pinned = toolCallId === undefined ? undefined : sessions.get(ctx.sessionManager.getSessionId())?.bindings.get(toolCallId)?.definition;
     if ((pinned?.name !== name && !owns(name)) || hostExecutors.get(name) === undefined) {
       return blockWithCode("HOST_EXECUTION_UNAVAILABLE");
     }
@@ -900,16 +985,25 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     };
   }
 
+
   return {
+    state: runtimeState,
+    readyRuntime,
+    setToolRegistrar(register: NonNullable<ControlledExecutionOptions["registerTool"]>) {
+      registerTool = register;
+    },
+    createSandbox(id: string, initial: ApprovalChainConfigSnapshot) {
+      return new Sandbox(id, initial);
+    },
     renderReason,
     snapshotForCall(ctx: ExtensionContext, toolCallId: string): ApprovalChainConfigSnapshot {
-      return bindings.get(ctx.sessionManager.getSessionId())?.get(toolCallId)?.execution.snapshot ?? snapshot(ctx);
+      return sessions.get(ctx.sessionManager.getSessionId())?.bindings.get(toolCallId)?.execution.snapshot ?? snapshot(ctx);
     },
     sessionWorkspace(ctx: ExtensionContext): string { return sessionWorkspace(ctx); },
     async pinElevation(ctx: ExtensionToolContext, toolCallId: string, toolName?: string): Promise<void> {
-      const execution = await session(ctx);
+      const execution = await sandboxFor(ctx).execution(ctx);
       bindCall(ctx.sessionManager.getSessionId(), toolCallId, execution, undefined, toolName);
-      const binding = bindings.get(ctx.sessionManager.getSessionId())?.get(toolCallId);
+      const binding = sessions.get(ctx.sessionManager.getSessionId())?.bindings.get(toolCallId);
       if (binding !== undefined) binding.running = true;
     },
     releaseElevation(ctx: ExtensionToolContext, toolCallId: string): void {
@@ -920,8 +1014,8 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     },
     validateElevation(name: string, originalArgs: JsonObject, args: JsonObject, elevation: ToolElevation, ctx: ExtensionToolContext, toolCallId?: string): boolean {
       const current = prepareElevationRequest(name, originalArgs, elevation.tier, ctx, toolCallId);
-      const pinned = toolCallId === undefined ? undefined : bindings.get(ctx.sessionManager.getSessionId())?.get(toolCallId)?.definition;
-      return !closedSessions.has(ctx.sessionManager.getSessionId()) && (pinned?.name === name || owns(name)) &&
+      const pinned = toolCallId === undefined ? undefined : sessions.get(ctx.sessionManager.getSessionId())?.bindings.get(toolCallId)?.definition;
+      return sessions.get(ctx.sessionManager.getSessionId())?.closed === false && (pinned?.name === name || owns(name)) &&
         !("block" in current) &&
         ((name === "bash" || name === "powershell") || current.arguments.path === args.path);
     },
@@ -944,13 +1038,13 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     },
     async executeDefault(input: SandboxBypassReviewInput, signal: AbortSignal | undefined,
       onUpdate: Parameters<AnyToolDefinition["execute"]>[3], ctx: ExtensionToolContext) {
-      const current = bindings.get(ctx.sessionManager.getSessionId())?.get(input.toolCallId)?.execution ?? await session(ctx);
+      const current = sessions.get(ctx.sessionManager.getSessionId())?.bindings.get(input.toolCallId)?.execution ?? await sandboxFor(ctx).execution(ctx);
       if (current.snapshot.config.mode === "full-access" || !current.snapshot.config.experimental.sandboxEnabled) {
         throw new Error("elevation:default-sandbox-unavailable");
       }
       const args = input.arguments;
       if (input.elevation.tier !== "default") throw new Error("elevation:default-scope-invalidated");
-      const pinned = bindings.get(ctx.sessionManager.getSessionId())?.get(input.toolCallId)?.definition;
+      const pinned = sessions.get(ctx.sessionManager.getSessionId())?.bindings.get(input.toolCallId)?.definition;
       if (pinned?.name !== input.targetToolName && !owns(input.targetToolName)) {
         throw new Error("elevation:default-scope-invalidated");
       }
@@ -958,12 +1052,6 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       if (targetDefinition === undefined) throw new Error("elevation:controlled-executor-unavailable");
       return defaultExecution.run(sessionBaseline(ctx, "default", current.snapshot), () =>
         targetDefinition.execute(input.toolCallId, args, signal, onUpdate, ctx));
-    },
-    async disableRuntime(): Promise<void> {
-      for (const [id, execution] of sessions) {
-        sessions.delete(id);
-        retireExecution(execution);
-      }
     },
     configurationRevision(ctx: ExtensionContext): string {
       return revision(snapshot(ctx), ctx.sessionManager.getSessionId());
@@ -982,7 +1070,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       readonly planRevision?: string;
     } {
       const execution = sessionId === undefined ? undefined
-        : (toolCallId === undefined ? undefined : bindings.get(sessionId)?.get(toolCallId)?.execution) ?? sessions.get(sessionId);
+        : (toolCallId === undefined ? undefined : sessions.get(sessionId)?.bindings.get(toolCallId)?.execution) ?? sessions.get(sessionId)?.current;
       return execution === undefined
         ? { backend: "unsupported-platform", available: false, networkPolicy: "none" }
         : { ...execution.capability, planRevision: execution.revision };
@@ -1003,7 +1091,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     },
     selectFileTargets(calls: import("#approve-chain/contracts").StepInput["calls"], ctx: ExtensionContext) {
       const sessionId = ctx.sessionManager.getSessionId();
-      const current = calls.map(call => bindings.get(sessionId)?.get(call.toolCallId)?.execution).find(Boolean) ?? sessions.get(sessionId);
+      const current = calls.map(call => sessions.get(sessionId)?.bindings.get(call.toolCallId)?.execution).find(Boolean) ?? sessions.get(sessionId)?.current;
       if (current === undefined) throw new Error("sandbox session unavailable");
       const targets: Record<string, { requestedPath: string; resolvedPath: string }> = Object.create(null);
       for (const call of calls) {
@@ -1031,10 +1119,6 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       mcpSchedules.push({ ready, finish });
     },
     prepareMcpConfiguration,
-    async prepareTurn(ctx: ExtensionContext): Promise<void> {
-      await mcpRefresh;
-      await session(ctx);
-    },
     refreshMcp(ctx: ExtensionContext): Promise<void> | undefined {
       if (mcpSessionStart === undefined || mcpSessionShutdown === undefined) return;
       try {
@@ -1051,7 +1135,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
         const files = paths.map(path => ({ path, content: readConfig(path) }));
         const installed = mcpSnapshots.get(id);
         const loadedConfig = installed?.loaded ?? mcpLoadConfig?.(ctx);
-        const captured = { revision: `${id}:${revision(snapshot(ctx), id)}:${mcpRevisionSequence}`,
+        const captured = { revision: sandboxFor(ctx).transportRevision(),
           servers: installed?.servers ?? structuredClone(api.getMcpServers()),
           ...(loadedConfig === undefined ? {} : { loadedConfig: structuredClone(loadedConfig) }) };
         const previous = mcpRefresh.catch(() => undefined);
@@ -1074,23 +1158,20 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       return mcpRefresh;
     },
     async drainSession(sessionId: string): Promise<void> {
-      await pendingSessions.get(sessionId)?.catch(() => undefined);
-      if ((bindings.get(sessionId)?.size ?? 0) === 0) return;
-      await new Promise<void>(resolve => {
-        let waiters = drainWaiters.get(sessionId);
-        if (waiters === undefined) { waiters = new Set(); drainWaiters.set(sessionId, waiters); }
-        waiters.add(resolve);
-      });
+      const sandbox = sessions.get(sessionId);
+      if (!sandbox) return;
+      await sandbox.pending?.catch(() => undefined);
+      if (sandbox.bindings.size) await new Promise<void>(resolve => sandbox.drainWaiters.add(resolve));
     },
     bindBatch(event: ToolCallEvent, capture: import("#approve-chain/contracts").StepInput, ctx: ExtensionContext): void | (() => void) {
       const sessionId = ctx.sessionManager.getSessionId();
-      const calls = bindings.get(sessionId);
+      const calls = sessions.get(sessionId)?.bindings;
       const execution = calls?.get(event.toolCallId)?.execution;
       if (execution === undefined || calls === undefined) return;
       const reserved = new Map<string, ExecutionBinding>();
       const release = () => {
         for (const [id, binding] of reserved) {
-          if (bindings.get(sessionId)?.get(id) === binding && !binding.dispatched) releaseCall(sessionId, id);
+          if (sessions.get(sessionId)?.bindings.get(id) === binding && !binding.dispatched) releaseCall(sessionId, id);
         }
       };
       try {
@@ -1106,7 +1187,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       }
     },
     invalidate(sessionId: string) {
-      selectedFileTargets.delete(sessionId);
+      sessions.get(sessionId)?.selectedFileTargets.clear();
     },
     effectiveBaseline(
       event: ToolCallEvent,
@@ -1118,7 +1199,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
     async guard(event: ToolCallEvent, ctx: ExtensionContext, review: Review): Promise<ReviewOutcome> {
       if (event.toolName === disabledShell) return blockWithCode("HOST_EXECUTION_UNAVAILABLE");
       const sessionId = ctx.sessionManager.getSessionId();
-      const existing = bindings.get(sessionId)?.get(event.toolCallId);
+      const existing = sessions.get(sessionId)?.bindings.get(event.toolCallId);
       if (existing === undefined && mcpToolNames.has(event.toolName)) {
         while (mcpSchedules.length > 0) {
           const ready = mcpSchedules[0]!.ready;
@@ -1137,14 +1218,14 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
           }
         }
       }
-      const current = existing?.execution ?? await session(ctx);
+      const current = existing?.execution ?? await sandboxFor(ctx).execution(ctx);
       bindCall(sessionId, event.toolCallId, current, undefined, event.toolName);
-      const pinned = bindings.get(sessionId)?.get(event.toolCallId);
+      const pinned = sessions.get(sessionId)?.bindings.get(event.toolCallId);
       if (pinned !== undefined) pinned.dispatched = true;
       let allowed = false;
       try {
         if (existing === undefined && mcpToolNames.has(event.toolName)) {
-          const binding = bindings.get(sessionId)?.get(event.toolCallId);
+          const binding = sessions.get(sessionId)?.bindings.get(event.toolCallId);
           if (!await waitForMcpRefresh(ctx.signal, binding?.mcpRevision)) return { block: true, reason: "Operation aborted" };
           if (binding?.mcpRevision !== undefined) {
             binding.definition = owned.get(event.toolName);
@@ -1202,14 +1283,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
         if (!allowed) releaseCall(sessionId, event.toolCallId);
       }
     },
-    hasBinding(id: string, toolCallId: string) {
-      return bindings.get(id)?.has(toolCallId) === true;
-    },
     registerBuiltin(definition: AnyToolDefinition) { register(definition, true); },
-    async startSession(ctx: ExtensionContext) {
-      closedSessions.delete(ctx.sessionManager.getSessionId());
-      await session(ctx);
-    },
     releaseCall,
     releaseCalls,
     cancelManagedSession,
@@ -1217,28 +1291,12 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
       if (mcpSchedules[0] !== undefined && mcpSchedules[0].ready === undefined) return;
       return configurationChanged(id);
     },
-    async closeSession(id: string) {
-      const cancelling = cancelManagedSession(id);
-      closedSessions.add(id);
-      epochs.set(id, (epochs.get(id) ?? 0) + 1);
-      selectedFileTargets.delete(id);
-      releaseCalls(id);
-      const previous = sessions.get(id); sessions.delete(id);
-      retireExecution(previous);
-      const closing = [...executions].filter(execution => execution.sessionId === id)
-        .map(execution => execution.closing ?? execution.adapter.dispose());
-      await Promise.all([cancelling, ...closing, pendingSessions.get(id)?.catch(() => undefined), mcp.close()]);
-      egress.closeSession(id);
-      revisions.delete(id);
-      mcpSnapshots.delete(id);
-      pendingMcpSnapshots.delete(id);
-    },
     registerMcp() {
       const pi = api;
       const mcpApi = Object.create(pi) as ExtensionAPI;
       mcpApi.registerTool = definition => { mcpToolNames.add(definition.name); register(definition, false); };
       mcpApi.getMcpServers = () => mcpChanges.getStore()?.servers ??
-        (activeContext === undefined ? undefined : mcpSnapshots.get(activeContext.sessionManager.getSessionId())?.servers) ??
+        (activeSandbox === undefined ? undefined : mcpSnapshots.get(activeSandbox.id)?.servers) ??
         pi.getMcpServers();
       const on = pi.on.bind(pi) as (event: string, handler: (event: any, ctx: ExtensionContext) => unknown) => () => void;
       mcpApi.on = ((event: string, handler: (event: any, ctx: ExtensionContext) => unknown) => {
@@ -1251,7 +1309,7 @@ export function createControlledExecution(api: ExtensionAPI, options: Controlled
           try {
             const id = ctx.sessionManager.getSessionId();
             const captured = {
-              revision: `${id}:${revision(snapshot(ctx), id)}:${mcpRevisionSequence}`,
+              revision: sandboxFor(ctx).transportRevision(),
               servers: mcpSnapshots.get(id)?.servers ?? structuredClone(pi.getMcpServers()),
             };
             const previous = mcpRefresh.catch(() => undefined);

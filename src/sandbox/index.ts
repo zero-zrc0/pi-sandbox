@@ -1,4 +1,5 @@
-export { createControlledExecution} from "./adapters/pi/controlled-execution";
+export { createSandboxTools, type Sandbox, type SandboxTools } from "./adapters/pi/sandbox";
+export { createControlledExecution } from "./adapters/pi/controlled-execution";
 export { createSandboxBypass, SANDBOX_BYPASS_TOOL_NAME } from "./adapters/pi/tool-elevation";
 export { createCodemodeHostToolExecutor } from "./codemode/host-execution";
 export { createManagedCodemodeExtension } from "./codemode/tool-adapter";

@@ -17,7 +17,7 @@ import {
   type StepHandle,
   type StepOutcome,
   type StepRunner,
-  type StepRunnerLearningPort,
+  type StepRunnerSessionMemoryPort,
   type StepRunnerOptions,
 } from "#approve-chain/runtime/step-runner";
 import type {
@@ -40,7 +40,7 @@ import { prepareAnalyzedCalls } from "#approve-chain/contracts/prepare";
 import { runStepChain } from "#approve-chain/runtime/run-step-chain";
 import { recordStepAudit, type ApprovalChainAuditEvent } from "#approve-chain/services/audit/audit";
 import type {
-  LearningFinalizeInput,
+  SessionMemoryFinalizeInput,
   ReviewerMode,
   ReviewerSessionFacts,
 } from "#approve-chain/services/context/types";
@@ -132,7 +132,7 @@ function makeFacts(owner = "owner-a"): ReviewerSessionFacts {
       authorization: [],
       degraded: false,
     },
-    revisions: { owner: 1, navigation: 2, authorization: 3, projectRules: 4, intent: 5 },
+    revisions: { owner: 1, navigation: 2, authorization: 3, configuration: 4, intent: 5 },
     mode: "auto-review",
   } as unknown as ReviewerSessionFacts;
 }
@@ -250,14 +250,14 @@ function createInlineChain(
 }
 
 interface FakeLearning {
-  readonly port: StepRunnerLearningPort;
-  readonly finalized: LearningFinalizeInput[];
+  readonly port: StepRunnerSessionMemoryPort;
+  readonly finalized: SessionMemoryFinalizeInput[];
   readonly discarded: string[];
   readonly disposeCount: () => number;
 }
 
 function createLearning(): FakeLearning {
-  const finalized: LearningFinalizeInput[] = [];
+  const finalized: SessionMemoryFinalizeInput[] = [];
   const discarded: string[] = [];
   let disposeCount = 0;
   return {
@@ -289,7 +289,7 @@ function makeRunner(
   options: {
     readonly clock?: TestClock;
 
-    readonly learning?: StepRunnerLearningPort;
+    readonly sessionMemory?: StepRunnerSessionMemoryPort;
     readonly chain?: FakeChain;
   } = {},
 ): RunnerHarness {
@@ -297,7 +297,7 @@ function makeRunner(
   const chain = options.chain ?? createChain();
   const runner = createStepRunner({
     runChain: chain.runChain,
-    learning: options.learning,
+    sessionMemory: options.sessionMemory,
   } satisfies StepRunnerOptions);
   return { runner, clock, chain };
 }
@@ -1187,7 +1187,7 @@ describe("createStepRunner: invalidate and dispose", () => {
 
   it("disposes idempotently, blocks active calls as disposed and releases learning once", async () => {
     const learning = createLearning();
-    const { runner, chain } = makeRunner({ learning: learning.port });
+    const { runner, chain } = makeRunner({ sessionMemory: learning.port });
     const handle = beginOk(runner);
     const join = handle.join("call-1");
 
@@ -1230,9 +1230,9 @@ describe("createStepRunner: duplicate step", () => {
 describe("createStepRunner: deferred learning", () => {
   it("finalizes allowed and denied calls after the join was delivered", async () => {
     const order: string[] = [];
-    const finalized: LearningFinalizeInput[] = [];
+    const finalized: SessionMemoryFinalizeInput[] = [];
     const dropped: string[] = [];
-    const learning: StepRunnerLearningPort = {
+    const learning: StepRunnerSessionMemoryPort = {
       finalize: (input) => {
         order.push("finalize");
         finalized.push(input);
@@ -1242,7 +1242,7 @@ describe("createStepRunner: deferred learning", () => {
         dropped.push(toolCallId);
       },
     };
-    const { runner, chain } = makeRunner({ learning });
+    const { runner, chain } = makeRunner({ sessionMemory: learning });
     const facts = makeFacts("owner-a");
     const toolCallIds = ["call-1", "call-2"];
     const handle = beginOk(runner, {
@@ -1274,27 +1274,24 @@ describe("createStepRunner: deferred learning", () => {
           toolName: "bash",
           arguments: {},
 
-          units: state.calls[0].units,
           decision: "allow",
         },
         {
           toolCallId: "call-2",
           toolName: "bash",
           arguments: {},
-          units: state.calls[1].units,
           decision: "deny",
         },
       ],
       mode: "auto-review",
       revisions: facts.revisions,
       signal: chain.runs[0].input.step.signal,
-      deadline: null,
     });
   });
 
   it("discards blocked calls and never finalizes when no call ended allow", async () => {
     const learning = createLearning();
-    const { runner, chain } = makeRunner({ learning: learning.port });
+    const { runner, chain } = makeRunner({ sessionMemory: learning.port });
     const toolCallIds = ["call-1", "call-2"];
     const handle = beginOk(runner, {
       step: makeCapture({ toolCallIds }),
@@ -1310,13 +1307,13 @@ describe("createStepRunner: deferred learning", () => {
   });
 
   it("keeps a throwing or rejecting finalize from changing the delivered outcome", async () => {
-    const throwing: StepRunnerLearningPort = {
+    const throwing: StepRunnerSessionMemoryPort = {
       finalize: () => {
         throw new Error("finalize threw");
       },
       discard: () => undefined,
     };
-    const { runner, chain } = makeRunner({ learning: throwing });
+    const { runner, chain } = makeRunner({ sessionMemory: throwing });
     const handle = beginOk(runner);
     const join = handle.join("call-1");
     const results = [makeFinalResult("call-1", "allow")];
@@ -1326,11 +1323,11 @@ describe("createStepRunner: deferred learning", () => {
     await flushAsync();
     expect(runner.state()).toEqual({ activeSteps: 0, pendingCalls: 0 });
 
-    const rejecting: StepRunnerLearningPort = {
+    const rejecting: StepRunnerSessionMemoryPort = {
       finalize: () => Promise.reject(new Error("commit down")),
       discard: () => undefined,
     };
-    const { runner: rejectingRunner, chain: rejectingChain } = makeRunner({ learning: rejecting });
+    const { runner: rejectingRunner, chain: rejectingChain } = makeRunner({ sessionMemory: rejecting });
     const rejectingHandle = beginOk(rejectingRunner);
     const rejectingJoin = rejectingHandle.join("call-1");
     rejectingChain.runs[0].resolve(

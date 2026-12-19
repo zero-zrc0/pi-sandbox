@@ -45,7 +45,7 @@ function nonNegativeInteger(value: unknown): value is number {
 function validRevisions(value: unknown): value is ReviewRevisions {
   return isObject(value) && nonNegativeInteger(value.owner) &&
     nonNegativeInteger(value.navigation) && nonNegativeInteger(value.authorization) &&
-    nonNegativeInteger(value.projectRules) && nonNegativeInteger(value.intent);
+    nonNegativeInteger(value.configuration) && nonNegativeInteger(value.intent);
 }
 
 function authorizationMap(view: ReviewView): Map<string, AuthorizationEvidence> {

@@ -63,7 +63,7 @@ const revisions: ReviewRevisions = {
   owner: 1,
   navigation: 1,
   authorization: 1,
-  projectRules: 1,
+  configuration: 1,
   intent: 1,
 };
 

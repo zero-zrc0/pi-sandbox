@@ -1,4 +1,4 @@
-import type { createControlledExecution } from "#sandbox/index";
+import type { SandboxTools } from "#sandbox/index";
 import { registerExecutionEvents } from "#sandbox/adapters/pi/registration";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SessionRegistry } from "../session/registry";
@@ -7,7 +7,7 @@ import { modeReminderText } from "../session/mode-reminder";
 export function registerEvents(
   api: ExtensionAPI,
   sessions: SessionRegistry,
-  sandbox?: ReturnType<typeof createControlledExecution>,
+  sandbox?: SandboxTools,
   now = Date.now,
 ): void {
   const find = (ctx: ExtensionContext) => sessions.find(ctx.sessionManager.getSessionId());

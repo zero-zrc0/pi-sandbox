@@ -12,7 +12,7 @@ describe("real Pi user context edits", () => {
     const captured = createReviewerSessionMemory({ host }).capture("owner");
     if (!captured.ok) throw new Error(captured.reason);
     const result = createReviewerContextStore().begin({ consumer: "reviewer", facts: {
-      view: captured.view, revisions: { ...captured.revisions, projectRules: 0, intent: 0 }, mode: "auto-review",
+      view: captured.view, revisions: { ...captured.revisions, configuration: 0, intent: 0 }, mode: "auto-review",
     } });
     if (!result.ok) throw new Error(result.reason);
     expect(result.selection.evidence.filter(e => e.source === "user").map(e => e.text))
@@ -29,7 +29,7 @@ describe("real Pi user context edits", () => {
       if (!captured.ok) throw new Error(captured.reason);
       const result = store.begin({ consumer: "reviewer", facts: {
         view: captured.view,
-        revisions: { ...captured.revisions, projectRules: 0, intent: 0 },
+        revisions: { ...captured.revisions, configuration: 0, intent: 0 },
         mode: "auto-review",
       } });
       if (!result.ok) throw new Error(result.reason);

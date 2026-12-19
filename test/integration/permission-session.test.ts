@@ -343,33 +343,22 @@ it("reviews one Pi batch once and delivers each call's own result", { timeout: 3
   expect(errors).toEqual([]);
 });
 
-it("learns an exact project rule in a Pi session and reuses it for a later batch", { timeout: 30_000 }, async t => {
+it("remembers an LLM suggestion only for the current session", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("pi-project-rule-session");
   t.onTestFinished(() => removeTestLayout(layout));
   vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
   t.onTestFinished(() => { vi.unstubAllEnvs(); });
-  const { session, model, errors } = await openSession(layout, { mode: "auto-review", learning: { enabled: true },
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review",
     policy: { tool: { write: "ask" } }, approver: { provider: "faux", model: "faux-1" },
     approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
   t.onTestFinished(() => session.dispose());
   const path = join(layout.workspace, "notes.txt");
-  const quote = `以后允许写入 ${path}`;
+  const quote = `请写入 ${path}`;
   const rulesFile = join(layout.root, "project-rules.json");
   model.setResponses([
     fauxAssistantMessage(fauxToolCall("write", { path, content: "same" }, { id: "learn-first" }), { stopReason: "toolUse" }),
-    context => {
-      const material = JSON.parse(context.messages.at(-1)?.content as string);
-      const messages = material.messages as Array<{ source: string; sourceEntryId: string; text: string }>;
-      const source = messages.find(entry => entry.source === "user" && entry.text.includes(quote));
-      if (source === undefined) throw new Error("user authorization was not sent to the reviewer");
-      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "learn-first", verdict: "approve",
-        learning: { create: [{ effect: "allow", scope: "exact_action", actionRef: "current-action",
-          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
-    },
-    async () => {
-      await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
-      return fauxAssistantMessage(fauxToolCall("write", { path, content: "same" }, { id: "learn-second" }), { stopReason: "toolUse" });
-    },
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "learn-first", verdict: "approve", remember: true }] })),
+    fauxAssistantMessage(fauxToolCall("write", { path, content: "same" }, { id: "learn-second" }), { stopReason: "toolUse" }),
     fauxAssistantMessage(fauxToolCall("write", { path, content: "different" }, { id: "learn-changed" }), { stopReason: "toolUse" }),
     fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "learn-changed", verdict: "deny", reason: "different input" }] })),
     fauxAssistantMessage("Done"),
@@ -380,10 +369,63 @@ it("learns an exact project rule in a Pi session and reuses it for a later batch
     { toolCallId: "learn-changed", isError: true },
   ]);
   expect(model.state.callCount).toBe(6);
+  expect(existsSync(rulesFile)).toBe(false);
+  expect(errors).toEqual([]);
+
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path, content: "same" }, { id: "next-turn" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("再写一次。");
+  expect(session.messages.filter(message => message.role === "toolResult").at(-1)).toMatchObject({
+    toolCallId: "next-turn", isError: false,
+  });
+  expect(model.state.callCount).toBe(8);
+
+  const legacy = '{"legacy":"preserve existing data"}';
+  writeFileSync(rulesFile, legacy);
+  const next = await openSession(layout, { mode: "auto-review", learning: { enabled: true },
+    policy: { tool: { write: "ask" } }, approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => next.session.dispose());
+  next.model.setResponses([
+    fauxAssistantMessage(fauxToolCall("write", { path, content: "same" }, { id: "next-session" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "next-session", verdict: "deny", reason: "new session" }] })),
+    fauxAssistantMessage("Done"),
+  ]);
+  await next.session.prompt(`写入 ${path}`);
+  expect(next.session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "next-session", isError: true },
+  ]);
+  expect(next.model.state.callCount).toBe(3);
+  expect(readFileSync(rulesFile, "utf8")).toBe(legacy);
+  expect(next.errors).toEqual([]);
+});
+
+it.skipIf(process.platform === "win32")("remembers a completely analyzed shell command with no file targets", { timeout: 30_000 }, async t => {
+  const layout = createTestLayout("pi-session-memory-shell");
+  t.onTestFinished(() => removeTestLayout(layout));
+  vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
+  t.onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { session, model, errors } = await openSession(layout, { mode: "auto-review",
+    policy: { tool: { bash: "ask" } }, approver: { provider: "faux", model: "faux-1" },
+    approval: { nodes: { "builtin/llm-approver": { enabled: true }, "builtin/classifier-approver": { enabled: false } } } });
+  t.onTestFinished(() => session.dispose());
+  model.setResponses([
+    fauxAssistantMessage(fauxToolCall("bash", { command: "pwd" }, { id: "shell-first" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "shell-first", verdict: "approve", remember: true }] })),
+    fauxAssistantMessage(fauxToolCall("bash", { command: "pwd" }, { id: "shell-second" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await session.prompt("打印两次当前目录。");
+  expect(session.messages.filter(message => message.role === "toolResult")).toMatchObject([
+    { toolCallId: "shell-first", isError: false }, { toolCallId: "shell-second", isError: false },
+  ]);
+  expect(model.state.callCount).toBe(4);
   expect(errors).toEqual([]);
 });
 
-it("does not reuse a learned Pi file rule after its symlink changes target", { timeout: 30_000 }, async t => {
+it("does not reuse a session decision after its file symlink changes target", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("pi-project-rule-symlink");
   t.onTestFinished(() => removeTestLayout(layout));
   vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
@@ -401,19 +443,10 @@ it("does not reuse a learned Pi file rule after its symlink changes target", { t
   symlinkSync(first, link, process.platform === "win32" ? "junction" : "dir");
   const path = join(link, "file.txt");
   const quote = `以后允许读取 ${path}`;
-  const rulesFile = join(layout.root, "project-rules.json");
   model.setResponses([
     fauxAssistantMessage(fauxToolCall("read", { path }, { id: "link-first" }), { stopReason: "toolUse" }),
-    context => {
-      const material = JSON.parse(context.messages.at(-1)?.content as string);
-      const source = (material.messages as Array<{ source: string; sourceEntryId: string; text: string }>).find(entry => entry.source === "user" && entry.text.includes(quote));
-      if (source === undefined) throw new Error("missing authorization");
-      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "link-first", verdict: "approve",
-        learning: { create: [{ effect: "allow", scope: "exact_action", actionRef: "current-action",
-          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
-    },
-    async () => {
-      await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "link-first", verdict: "approve", remember: true }] })),
+    () => {
       unlinkSync(link);
       symlinkSync(second, link, process.platform === "win32" ? "junction" : "dir");
       return fauxAssistantMessage(fauxToolCall("read", { path }, { id: "link-second" }), { stopReason: "toolUse" });
@@ -436,7 +469,7 @@ const linkShell = process.platform === "win32"
 
 it(process.platform === "win32"
   ? "reviews uncertain PowerShell reads again before and after a junction changes target"
-  : "does not reuse a learned Pi shell rule after its symlink changes target", { timeout: 30_000 }, async t => {
+  : "does not reuse a remembered shell decision after its symlink changes target", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("pi-project-rule-shell-symlink");
   t.onTestFinished(() => removeTestLayout(layout));
   vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
@@ -455,7 +488,6 @@ it(process.platform === "win32"
   const path = join(link, "file.txt");
   const { command } = linkShell;
   const quote = `Always allow ${command} on ${path}`;
-  const rulesFile = join(layout.root, "project-rules.json");
   let sameAttempts = 0;
   let lastSameReviewed = false;
   let retargeted = false;
@@ -463,9 +495,6 @@ it(process.platform === "win32"
   const followUp = (context: Parameters<Extract<Parameters<typeof model.setResponses>[0][number], (...args: any[]) => unknown>>[0]) => {
     let material: any;
     try { material = JSON.parse(context.messages.at(-1)?.content as string); } catch { material = undefined; }
-    if (Array.isArray(material?.rules) && Array.isArray(material?.authorization) && !material.pendingCalls) {
-      return fauxAssistantMessage(JSON.stringify({ outcome: "still-applicable", confidence: 1 }));
-    }
     if (Array.isArray(material?.pendingCalls)) {
       const id = material.pendingCalls[0].toolCallId as string;
       reviewed.push(id);
@@ -485,18 +514,8 @@ it(process.platform === "win32"
   };
   model.setResponses([
     fauxAssistantMessage(fauxToolCall(linkShell.name, { command }, { id: "link-first" }), { stopReason: "toolUse" }),
-    context => {
-      const material = JSON.parse(context.messages.at(-1)?.content as string);
-      const source = (material.messages as Array<{ source: string; sourceEntryId: string; text: string }>).find(entry => entry.source === "user" && entry.text.includes(quote));
-      if (source === undefined) throw new Error("missing authorization");
-      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "link-first", verdict: "approve",
-        learning: { create: [{ effect: "allow", scope: "exact_action", actionRef: "current-action",
-          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
-    },
-    async () => {
-      if (process.platform !== "win32") {
-        await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
-      }
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "link-first", verdict: "approve", remember: true }] })),
+    () => {
       sameAttempts = 1;
       return fauxAssistantMessage(fauxToolCall(linkShell.name, { command }, { id: "link-same-1" }), { stopReason: "toolUse" });
     },
@@ -547,7 +566,7 @@ it("blocks a shell call when its target changes while approval is pending", { ti
   expect(errors).toEqual([]);
 });
 
-it("learns an explicit project denial and applies it to the next Pi batch", { timeout: 30_000 }, async t => {
+it("remembers an LLM denial for the next Pi batch without saving a project rule", { timeout: 30_000 }, async t => {
   const layout = createTestLayout("pi-project-rule-deny");
   t.onTestFinished(() => removeTestLayout(layout));
   vi.stubEnv("PI_CODING_AGENT_DIR", layout.agent);
@@ -562,18 +581,8 @@ it("learns an explicit project denial and applies it to the next Pi batch", { ti
   const rulesFile = join(layout.root, "project-rules.json");
   model.setResponses([
     fauxAssistantMessage(fauxToolCall("read", { path }, { id: "deny-first" }), { stopReason: "toolUse" }),
-    context => {
-      const material = JSON.parse(context.messages.at(-1)?.content as string);
-      const source = (material.messages as Array<{ source: string; sourceEntryId: string; text: string }>).find(entry => entry.source === "user" && entry.text.includes(quote));
-      if (source === undefined) throw new Error("user authorization was not sent to the reviewer");
-      return fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "deny-first", verdict: "deny", reason: "user prohibition",
-        learning: { create: [{ effect: "deny", scope: "exact_action", actionRef: "current-action",
-          sourceEntryId: source.sourceEntryId, quote, confidence: 0.95 }] } }] }));
-    },
-    async () => {
-      await vi.waitFor(() => expect(existsSync(rulesFile)).toBe(true), { timeout: 5_000 });
-      return fauxAssistantMessage(fauxToolCall("read", { path }, { id: "deny-second" }), { stopReason: "toolUse" });
-    },
+    fauxAssistantMessage(JSON.stringify({ results: [{ toolCallId: "deny-first", verdict: "deny", reason: "user prohibition", remember: true }] })),
+    fauxAssistantMessage(fauxToolCall("read", { path }, { id: "deny-second" }), { stopReason: "toolUse" }),
     fauxAssistantMessage("Done"),
   ]);
   await session.prompt(quote);
@@ -581,6 +590,7 @@ it("learns an explicit project denial and applies it to the next Pi batch", { ti
     { toolCallId: "deny-first", isError: true }, { toolCallId: "deny-second", isError: true },
   ]);
   expect(model.state.callCount).toBe(4);
+  expect(existsSync(rulesFile)).toBe(false);
   expect(errors).toEqual([]);
 });
 
@@ -812,6 +822,7 @@ it("loads an ApprovalNode from a separate SDK copy through a real Pi session", {
   cpSync(fileURLToPath(new URL("../../src/approve-chain", import.meta.url)), join(copyRoot, "src", "approve-chain"), { recursive: true });
   cpSync(fileURLToPath(new URL("../../src/sdk", import.meta.url)), join(copyRoot, "src", "sdk"), { recursive: true });
   copyFileSync(fileURLToPath(new URL("../../src/json.ts", import.meta.url)), join(copyRoot, "src", "json.ts"));
+  copyFileSync(fileURLToPath(new URL("../../src/canonical-json.ts", import.meta.url)), join(copyRoot, "src", "canonical-json.ts"));
   copyFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), join(copyRoot, "package.json"));
   const sdkUrl = pathToFileURL(join(copyRoot, "src", "sdk", "index.ts")).href;
   writeFileSync(modulePath, [

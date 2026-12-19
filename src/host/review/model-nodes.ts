@@ -1,4 +1,5 @@
 import { resolveSessionFor, verifyFactsFor, type ReviewEvidence } from "#approve-chain/services/context/review-evidence";
+import type { ModelSessionMemory } from "#approve-chain/nodes/session-memory/model-memory";
 /**
  * Model-node assembly.
  *
@@ -23,17 +24,13 @@ import type { EffectiveNode } from "#approve-chain/contracts";
 import type { ChainNode, NodeBinding } from "#approve-chain/runtime/run-step-chain";
 import type {
   ReviewerContextStore,
-  ReviewerLearningLifecycle,
   ReviewerMode,
-  ReviewRevisions,
-  ReviewView,
 } from "#approve-chain/services/context";
 import type {
   LlmApproverNodeDependencies,
   LlmCompleteFn,
   LlmGuidance,
   LlmNodeEvent,
-  LlmProjectRulesSnapshot,
 } from "#approve-chain/nodes/llm-approver/types";
 import type {
   DecisionApproverNodeDependencies,
@@ -85,17 +82,6 @@ export function captureModelRegistry(
     find: (provider, modelId) => model?.provider === provider && model.modelId === modelId ? frozenModel : undefined,
     findClassifier: (provider, modelId) => classifier?.provider === provider && classifier.modelId === modelId ? frozenClassifier : undefined,
   };
-}
-
-/** Project-rule snapshot seam; resolves at evaluation time, never at assembly. */
-export interface ProjectRulesPort {
-  snapshot(input: {
-    readonly owner: string;
-    readonly mode: ReviewerMode;
-    readonly view: ReviewView;
-    readonly revisions: ReviewRevisions;
-    readonly signal?: AbortSignal;
-  }): LlmProjectRulesSnapshot | undefined | Promise<LlmProjectRulesSnapshot | undefined>;
 }
 
 export type LlmNodeFactory = (
@@ -151,8 +137,7 @@ export interface ModelAssemblyInput {
   readonly registry: ModelRegistryPort;
   readonly context: ReviewerContextStore;
   readonly evidence: ReviewEvidence;
-  readonly learning?: ReviewerLearningLifecycle;
-  readonly projectRules?: ProjectRulesPort;
+  readonly sessionMemory?: Pick<ModelSessionMemory, "stage">;
   readonly complete: LlmCompleteFn;
   readonly classify: (
     model: ClassifierModel<ClassifierApi>,
@@ -254,10 +239,7 @@ function llmDependencies(input: ModelAssemblyInput): LlmApproverNodeDependencies
     resolveModel: (profile) => input.registry.find(profile.provider, profile.modelId),
     complete: input.complete,
     verifyFacts: facts => verifyFactsFor(input.evidence, facts),
-    ...(input.projectRules === undefined
-      ? {}
-      : { resolveProjectRules: (request) => input.projectRules?.snapshot(request) }),
-    ...(input.learning === undefined ? {} : { learning: input.learning }),
+    ...(input.sessionMemory === undefined ? {} : { sessionMemory: input.sessionMemory }),
     ...(input.now === undefined ? {} : { now: input.now }),
     ...(onEvent === undefined ? {} : { onEvent }),
   };
@@ -329,9 +311,6 @@ function classifierDependencies(
     resolveGuidance: () => ({ included: (input.guidance ?? []).map(entry => ({
       path: entry.path, content: entry.content, isGlobal: false, trusted: entry.trusted,
     })) }),
-    ...(input.projectRules === undefined
-      ? {}
-      : { resolveProjectRules: (request) => input.projectRules?.snapshot(request) }),
     ...(input.approver.decisionContextAcquisition === undefined
       ? {}
       : { contextAcquisition: input.approver.decisionContextAcquisition }),

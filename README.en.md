@@ -48,6 +48,8 @@ A call starts `unknown` and ends in one of the following states:
 
 `deny` is terminal. `allow`, `ask`, and `escalate` can overwrite each other, except that `escalate` is never downgraded to `ask`. `llm-approver`, `classifier-approver`, and `human` may approve an escalation; `session-memory` may only deny one.
 
+In `auto-review` mode, the LLM may suggest remembering an allow or deny for the current session. The decision is remembered only if the final approval agrees, and may be reused for an exact match of tool, arguments, target, and execution configuration. It is cleared when the session ends. Persistent project-rule learning has been removed; the legacy `learning.enabled` setting is accepted but does not control session memory.
+
 #### Pipeline design goals
 
 - **Handle different evidence separately.** Rule nodes apply explicit policy; analysis nodes identify paths, commands, and access targets; a model or person reviews requests that still need judgment.

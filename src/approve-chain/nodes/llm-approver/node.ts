@@ -38,7 +38,6 @@ import {
   boundedInteger,
   captureModel,
   captureProfile,
-  captureProjectRules,
 } from "#approve-chain/nodes/llm-approver/profile";
 import {
   awaitSignal,
@@ -50,7 +49,6 @@ import {
 import type {
   LlmApproverNodeDependencies,
   LlmNodeEvent,
-  LlmProjectRulesSnapshot,
   LlmReviewerProfile,
 } from "#approve-chain/nodes/llm-approver/types";
 
@@ -87,7 +85,6 @@ interface RoundScope {
   readonly calls: readonly CallState[];
   readonly profile: LlmReviewerProfile;
   readonly model: Model<Api>;
-  readonly projectRules: LlmProjectRulesSnapshot | undefined;
   readonly consumer: string;
   readonly revision: number;
 }
@@ -211,7 +208,6 @@ export function createLlmApproverNode(
     readonly facts: ReviewerSessionFacts;
     readonly revision: number;
     readonly profile: LlmReviewerProfile;
-    readonly projectRules: LlmProjectRulesSnapshot | undefined;
     readonly historyEvidence: ContextSelection["evidence"];
     readonly historyOmitted: boolean;
     readonly authorizationOmitted: boolean;
@@ -227,11 +223,11 @@ export function createLlmApproverNode(
       revision: input.revision,
       representation: input.selection.mode,
       mode: input.facts.mode,
+      sessionMemory: deps.sessionMemory !== undefined,
       ...(input.facts.execution === undefined ? {} : { execution: input.facts.execution }),
       authorization: input.selection.authorization,
       ...(input.imageSourceEntryIds === undefined ? {} : { imageSourceEntryIds: input.imageSourceEntryIds }),
       guidance: input.profile.guidance,
-      ...(input.projectRules === undefined ? {} : { projectRules: input.projectRules }),
       historyEvidence: input.historyEvidence,
       historyOmitted: input.historyOmitted || input.selection.historyOmitted,
       authorizationOmitted: input.authorizationOmitted,
@@ -339,7 +335,6 @@ export function createLlmApproverNode(
           facts: scope.facts,
           revision: scope.revision,
           profile: scope.profile,
-          projectRules: scope.projectRules,
           historyEvidence,
           historyOmitted,
           authorizationOmitted: selection.authorizationOmitted,
@@ -431,43 +426,27 @@ export function createLlmApproverNode(
     }
   }
 
-  function acceptRoundLearning(scope: RoundScope, items: readonly LlmVerdictItem[]): void {
-    if (deps.learning === undefined) return;
+  function rememberRoundDecisions(scope: RoundScope, items: readonly LlmVerdictItem[]): void {
+    if (deps.sessionMemory === undefined) return;
     for (const item of items) {
+      if (item.remember !== true || item.verdict === "defer") continue;
       const call = scope.calls.find((candidate) => candidate.toolCallId === item.toolCallId);
       if (call === undefined) continue;
       if (call.decision === "escalate" || call.hostExecutionRequest !== undefined) continue;
-      const attemptId = deps.learning.beginAttempt();
-      let staged = 0;
-      if (item.learning !== undefined) {
-        try {
-          staged = deps.learning.stage(attemptId, item.toolCallId, item.learning);
-        } catch {
-          staged = 0;
-        }
-      }
-      if (staged === 0) {
-        deps.learning.discardAttempt(attemptId);
-        continue;
-      }
       try {
-        deps.learning.accept({
-          attemptId,
+        deps.sessionMemory.stage({
           stepKey: scope.step.state.stepKey,
           sessionId: scope.step.state.sessionId,
+          owner: scope.facts.view.owner,
           call,
-          view: scope.facts.view,
+          cwd: scope.step.cwd ?? "",
+          scope: scope.facts.sessionMemoryScopes?.get(call.toolCallId),
           revisions: scope.facts.revisions,
           mode: scope.facts.mode,
-          verdict: item.verdict === "approve"
-            ? "allow"
-            : item.verdict === "defer"
-              ? "ask"
-              : "deny",
+          verdict: item.verdict === "approve" ? "allow" : "deny",
+          ...(item.reason === undefined ? {} : { reason: item.reason }),
         });
-      } catch {
-        deps.learning.discardAttempt(attemptId);
-      }
+      } catch { /* A memory suggestion cannot change the verdict. */ }
     }
   }
 
@@ -533,7 +512,7 @@ export function createLlmApproverNode(
         owner: scope.facts.view.owner, stepKey: scope.step.state.stepKey, toolCallId: item.toolCallId,
         verdict: item.verdict, ...(item.reason === undefined ? {} : { reason: item.reason }) });
 
-      acceptRoundLearning(scope, parsed.items);
+      rememberRoundDecisions(scope, parsed.items);
 
       return result;
     } finally {
@@ -571,33 +550,6 @@ export function createLlmApproverNode(
         const model = captureModel(deps.resolveModel(profile), profile);
         if (model === undefined) throw new Error("judge-unavailable");
 
-        let projectRules: LlmProjectRulesSnapshot | undefined;
-        if (deps.resolveProjectRules !== undefined) {
-          let resolved: LlmProjectRulesSnapshot | undefined;
-          try {
-            resolved = await awaitSignal(
-              Promise.resolve(deps.resolveProjectRules({
-                owner: facts.view.owner,
-                mode: facts.mode,
-                view: facts.view,
-                revisions: facts.revisions,
-                ...(linked.signal === undefined ? {} : { signal: linked.signal }),
-              })),
-              linked.signal,
-            );
-          } catch {
-            throw new Error("project-rules-unavailable");
-          }
-          projectRules = captureProjectRules(resolved);
-          if (projectRules === undefined) throw new Error("project-rules-invalid");
-          if (
-            projectRules.rulesRevision !== facts.revisions.projectRules ||
-            projectRules.intentRevision !== facts.revisions.intent
-          ) {
-            throw new Error("stale-input");
-          }
-        }
-
         const consumer = `${LLM_APPROVER_NODE_ID}\u0000${facts.view.sessionId}\u0000${facts.view.owner}`;
 
         return await runRound({
@@ -607,7 +559,6 @@ export function createLlmApproverNode(
           calls,
           profile,
           model,
-          projectRules,
           consumer,
           revision: step.state.revision,
         });

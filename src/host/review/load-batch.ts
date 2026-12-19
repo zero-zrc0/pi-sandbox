@@ -1,3 +1,5 @@
+import { AuditService } from "../../audit";
+import type { AuditEvent } from "../../audit-events";
 import type { SandboxRunCapability } from "#approve-chain/nodes/policy";
 import type { ChainEffectiveBaseline } from "#approve-chain/contracts/execution-baseline";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -10,17 +12,17 @@ import type { LoadBatchInput, ReviewHost } from "./call-review";
 
 import { pinReviewFacts } from "#approve-chain/services/context/review-evidence";
 import { resolveOwner } from "../session/active-agent";
+import { canonicalJson } from "../../canonical-json";
 
 export async function loadBatch(
-  { options, audit: { write: audit, error: auditError }, text, pi }: ReviewHost,
+  { options, audit: auditOptions, text, pi }: ReviewHost,
   session: SessionState,
   ctx: ExtensionContext,
   preparing: LoadBatchInput,
 ): Promise<BatchFacts | undefined> {
+  const audit = (event: AuditEvent) => AuditService.write(event, auditOptions);
   const { approval, request, event } = preparing;
   const { signal } = approval;
-  let transferred = false;
-  let abandonProjectRules: (() => void) | undefined;
   try {
     if (signal.aborted) return;
     const release = options.sandbox?.bindBatch?.(event, approval, ctx);
@@ -39,9 +41,6 @@ export async function loadBatch(
     }
     const resources = options.resources(session.id);
     if (resources === undefined) return;
-    const projectRules = await session.learning.policyForStep?.({ ctx, capture: approval,
-      publication: preparing.publication, mode: preparing.mode, view: preparing.captured.view });
-    abandonProjectRules = projectRules?.dispose;
     // Reuse exactly the per-call reach read by policy, without querying the live sandbox again.
     const baselines = new Map<string, ChainEffectiveBaseline>();
     const readBaseline = preparing.executionBaseline;
@@ -59,6 +58,25 @@ export async function loadBatch(
         });
       }
     }
+    const memoryScopes = new Map<string, string>();
+    try {
+      const tools = pi.getAllTools();
+      for (const call of approval.calls) {
+        const matches = tools.filter(tool => tool.name === call.toolName);
+        if (matches.length !== 1 || !matches[0]?.sourceInfo?.path) continue;
+        const tool = matches[0];
+        memoryScopes.set(call.toolCallId, canonicalJson({
+          tool: { name: tool.name, description: tool.description, parameters: tool.parameters,
+            sourceInfo: tool.sourceInfo, exposure: tool.exposure,
+            namespace: tool.namespace, annotations: tool.annotations, promptGuidelines: tool.promptGuidelines,
+            reachesTools: typeof tool.reachesTools === "function" ? Function.prototype.toString.call(tool.reachesTools) : tool.reachesTools },
+          capability: options.sandbox?.sandboxCapability?.(session.id, call.toolCallId),
+          configuration: preparing.publication.configurationRevision,
+          intentRevision: preparing.publication.intentRevision,
+          owner: preparing.owner,
+        }));
+      }
+    } catch { /* Missing registry information cannot establish an exact match. */ }
     const input: BatchFacts["input"] = {
       sandboxCapabilities,
       analysis: resources.analysis,
@@ -83,6 +101,8 @@ export async function loadBatch(
         cwd: ctx.cwd,
         askDecisions: session.askDecisions,
         commandGrants: session.commandGrants,
+        modelDecisions: session.modelMemory,
+        modelScopes: memoryScopes,
         audit,
         ...(request.hostExecutionRequest === undefined ? {} : { elevationCallId: event.toolCallId }),
       },
@@ -96,7 +116,6 @@ export async function loadBatch(
       tempDir: resources.tempDir,
       signal,
       ...(readBaseline === undefined ? {} : { executionBaseline }),
-      ...(projectRules?.policy === undefined ? {} : { projectRules: projectRules.policy }),
       cancelled: () => approval.signal.aborted,
       isCurrent: () => !session.disposed && !signal.aborted && resolveOwner(session) === preparing.owner,
       evidenceCurrent: () =>
@@ -108,20 +127,16 @@ export async function loadBatch(
       view: preparing.captured.view,
       revisions: {
         ...preparing.captured.revisions,
-        projectRules: projectRules?.rulesRevision ?? preparing.publication.rulesRevision,
-        intent: projectRules?.intentRevision ?? preparing.publication.intentRevision,
+        configuration: preparing.publication.configurationRevision,
+        intent: preparing.publication.intentRevision,
       },
       mode: preparing.mode,
+      sessionMemoryScopes: memoryScopes,
       execution: { cwd: preparing.cwd, workspace: resources.workspaceDir, baselines },
     };
     pinReviewFacts(session.pinned, approval, preparing.owner, sessionFacts);
-    transferred = true;
-    return { input, sessionFacts, abandon: abandonProjectRules };
+    return { input, sessionFacts };
   } catch (error) {
-    auditError(session.id, "preparation", error);
-  } finally {
-    if (!transferred) {
-      try { abandonProjectRules?.(); } catch { /* Learning cleanup is advisory. */ }
-    }
+    AuditService.error(session.id, "preparation", error, auditOptions);
   }
 }

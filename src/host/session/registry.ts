@@ -4,9 +4,7 @@ import { Session, type SessionDependencies } from "./session";
 export class SessionRegistry {
   private readonly sessions = new Map<string, Session>();
 
-  constructor(private readonly dependencies: SessionDependencies) {
-    dependencies.audit.onFailure = id => this.find(id)?.warnAuditFailure();
-  }
+  constructor(private readonly dependencies: SessionDependencies) {}
 
   get(ctx: ExtensionContext): Session {
     const id = ctx.sessionManager.getSessionId();

@@ -1,6 +1,5 @@
 import type { PinnedReview } from "#approve-chain/services/context/review-evidence";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Api, Model } from "@earendil-works/pi-ai";
 import type {
   ReviewerContextStore,
   ReviewerMode,
@@ -13,7 +12,7 @@ import type { SessionCommandGrants } from "#approve-chain/services/policy/sessio
 import type { HumanPromptTarget } from "#approve-chain/nodes/human";
 import type { ModeReminder } from "./mode-reminder";
 import type { StepRunner } from "#approve-chain/index";
-import type { LearningPort } from "../pi/extension-ports";
+import type { ModelSessionMemory } from "#approve-chain/nodes/session-memory/model-memory";
 
 export type PermissionMode = ReviewerMode;
 
@@ -25,11 +24,8 @@ export interface PermissionPublication {
    */
   readonly judgmentInputs: JudgmentInputs;
   readonly mode: PermissionMode;
-  readonly rulesRevision: number;
+  readonly configurationRevision: number;
   readonly intentRevision: number;
-  readonly learningEnabled: boolean;
-  /** Judge selected for this publication's model-based rule learning. */
-  readonly learningModel?: Model<Api>;
   dispose(): void | Promise<void>;
 }
 
@@ -47,7 +43,7 @@ export interface SessionState {
   readonly askDecisions: AskSessionMemory;
   readonly commandGrants: SessionCommandGrants;
   readonly context: ReviewerContextStore;
-  readonly learning: ReturnType<LearningPort["create"]>;
+  readonly modelMemory: ModelSessionMemory;
   readonly runner: StepRunner;
   readonly reminder: ModeReminder;
   readonly humanQueue: import("#approve-chain/nodes/human").HumanApprovalQueue;
